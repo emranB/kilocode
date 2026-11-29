@@ -62,6 +62,13 @@ const RECOMMENDED_KEY = "recommended"
 const MOST_USED_KEY = "most-used"
 const EMPTY = new Map<string, never>()
 
+function availabilityMessage(model: EnrichedModel | undefined) {
+  if (model?.availability === "unreachable") return "Cannot access Ollama. Check that the configured server is running."
+  if (model?.availability === "missing") return `Model ${model.id} is not installed in Ollama.`
+  return ""
+}
+
+
 function modelKey(providerID: string, modelID: string) {
   return `${providerID}/${modelID}`
 }
@@ -841,7 +848,8 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
     )
   }
   const label = () => props.label ?? language.t("dialog.model.select.title")
-  const controlLabel = () => `${label()}: ${triggerLabel()}`
+  const unavailable = () => availabilityMessage(activeModel())
+  const controlLabel = () => [`${label()}: ${triggerLabel()}`, unavailable()].filter(Boolean).join(". ")
   const searchLabel = () => `${controlLabel()}. ${language.t("dialog.model.search.placeholder")}`
   const describedBy = () => (props.description ? descriptionID : undefined)
   const freeLabel = () => language.t("model.tag.free")
@@ -860,7 +868,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
           {props.description}
         </span>
       </Show>
-      <Tooltip value={activeModel()?.id ?? ""} placement="top" openDelay={0} inactive={!activeModel()}>
+      <Tooltip value={unavailable() || (activeModel()?.id ?? "")} placement="top" openDelay={0} inactive={!activeModel()}>
         <PopupSelector
           expanded={expanded()}
           preferredWidth={350}
@@ -875,6 +883,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
           onOpenChange={(value) => {
             if (value && props.blocked) return
             setOpen(value)
+            if (value && activeModel()?.providerID === "ollama") vscode.postMessage({ type: "requestProviders" })
           }}
           triggerAs={Button}
           triggerProps={{
@@ -894,7 +903,10 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
             <>
               {/* Keyed so the label remounts on change and the prompt pill can animate it. */}
               <Show when={triggerLabel()} keyed>
-                {(label) => <span class="model-selector-trigger-label">{label}</span>}
+                {(label) => <span class="model-selector-trigger-label" style={{ opacity: unavailable() ? 0.6 : undefined }}>{label}</span>}
+              </Show>
+              <Show when={unavailable()}>
+                <Icon name="warning-filled" size="small" />
               </Show>
               <Show when={activeCollectsData()}>
                 <Tooltip value={dataLabel()} placement="top" openDelay={0}>
@@ -1103,7 +1115,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                 }}
                               >
                                 <div class="model-selector-item-left">
-                                  <span class="model-selector-item-name">
+                                  <span class="model-selector-item-name" style={{ opacity: availabilityMessage(model) ? 0.6 : undefined }}>
                                     {(() => {
                                       const full = sanitizeName(model.name)
                                       const sep = full.indexOf(": ")
@@ -1116,6 +1128,13 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                       )
                                     })()}
                                   </span>
+                                  <Show when={availabilityMessage(model)}>
+                                    {(message) => (
+                                      <Tooltip value={message()} placement="top">
+                                        <span aria-label={message()}><Icon name="warning-filled" size="small" /></span>
+                                      </Tooltip>
+                                    )}
+                                  </Show>
                                   <Show when={isAuto(model)}>
                                     <Tooltip value={autoLabel(model)} placement="top">
                                       <span class="model-selector-auto-icon" aria-label={autoLabel(model)}>

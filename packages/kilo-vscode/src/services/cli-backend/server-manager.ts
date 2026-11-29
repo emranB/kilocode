@@ -143,10 +143,12 @@ export class ServerManager {
           console.error("[Kilo New] Unable to update Sovereign model routing", error)
         }
       })
+      const localConfig = path.join(this.context.extensionPath, "sovereign.local.jsonc")
       const serverProcess = spawn(cliPath, ["serve", "--port", "0"], {
         cwd: spawnCwd,
         env: {
           NODE_USE_SYSTEM_CA: "1",
+          ...(fs.existsSync(localConfig) && !process.env.KILO_CONFIG && { KILO_CONFIG: localConfig }),
           ...(extraCaCerts && { NODE_EXTRA_CA_CERTS: extraCaCerts }),
           ...(!proxyStrictSSL && { NODE_TLS_REJECT_UNAUTHORIZED: "0" }),
           ...resolveManagedServerEnv(process.env),

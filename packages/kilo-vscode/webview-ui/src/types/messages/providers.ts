@@ -3,6 +3,7 @@
 export interface ProviderModel {
   id: string
   name: string
+  availability?: "missing" | "unreachable"
   inputPrice?: number
   outputPrice?: number
   contextLength?: number

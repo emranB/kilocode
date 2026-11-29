@@ -165,6 +165,7 @@ import {
   resolveStoredKey,
 } from "./provider-actions"
 import type { StoredProviderKey } from "./provider-actions"
+import { ollamaAvailability } from "./shared/ollama-availability"
 import { createCatalogRetry } from "./kilo-provider/catalog-retry"
 import { AnacondaDesktopBridge } from "./anaconda-desktop/bridge"
 import { fetchOpenAIModels, FetchModelsError } from "./shared/fetch-models"
@@ -2986,6 +2987,23 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           const dir = this.settingsDirectory()
           const { response, authMethods, authStates, storedKeys, organizationId, ready, unavailable } =
             await fetchProviderData(client, dir)
+          const providers = indexProvidersById(response.all)
+          const ollama = providers.ollama
+          if (ollama) {
+            const config = (await client.config.get({ directory: dir })).data
+            const options = config?.provider?.ollama?.options
+            const availability = await ollamaAvailability(
+              Object.keys(ollama.models),
+              typeof options?.baseURL === "string" ? options.baseURL : undefined,
+              typeof options?.apiKey === "string" ? options.apiKey : undefined,
+            )
+            providers.ollama = {
+              ...ollama,
+              models: Object.fromEntries(Object.entries(ollama.models).map(([id, model]) => [
+                id, { ...model, availability: availability[id] },
+              ])),
+            }
+          }
           if (generation !== this.providersGeneration || client !== this.client) {
             if (!this.providersQueued) return
             generation = this.providersGeneration
@@ -2995,7 +3013,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           const settings = vscode.workspace.getConfiguration("kilo-code.new.model")
           const message = {
             type: "providersLoaded",
-            providers: indexProvidersById(response.all),
+            providers,
             connected: response.connected,
             defaults: response.default,
             organizationId,
