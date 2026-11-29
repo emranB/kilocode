@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { Effect, Exit, Schema } from "effect"
 import type { BackgroundJob } from "@/background/job"
 import type { SessionID } from "@/session/schema"
@@ -389,6 +390,13 @@ export namespace KiloTask {
       resume?: Session.Info["model"]
     },
   ) {
+    const routing = process.env.SOVEREIGN_AUTO_SWITCH_FILE
+    if (routing && input.parent.providerID === "ollama") {
+      const enabled = yield* Effect.try(() => readFileSync(routing, "utf8") === "true").pipe(
+        Effect.catch(() => Effect.succeed(false)),
+      )
+      if (!enabled) return { model: input.parent, variant: input.variant }
+    }
     const selection = input.selection ?? {}
     const requested = Object.values(selection).some((value) => value != null)
     if (requested && Object.values(selection).some((value) => value != null && !value.trim())) {

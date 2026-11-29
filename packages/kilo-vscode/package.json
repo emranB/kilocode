@@ -895,6 +895,12 @@
     "configuration": {
       "title": "Kilo Code",
       "properties": {
+        "kilo-code.new.sovereignAutoSwitch": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine-overridable",
+          "description": "Allow Sovereign to switch local models automatically when verification stalls. When disabled, delegated agents use the current model."
+        },
         "kilo-code.new.language": {
           "type": "string",
           "default": "",

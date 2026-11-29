@@ -126,6 +126,23 @@ export class ServerManager {
       // All three are overridable by the user's environment.
       const extraCaCerts = cfg.get<string>("extraCaCerts", "").trim()
       const proxyStrictSSL = vscode.workspace.getConfiguration("http").get<boolean>("proxyStrictSSL", true)
+      const storage = this.context.globalStorageUri.fsPath
+      fs.mkdirSync(storage, { recursive: true })
+      const routing = path.join(storage, "sovereign-model-routing-" + crypto.randomUUID())
+      const writeRouting = () => {
+        const enabled = vscode.workspace.getConfiguration("kilo-code.new").get("sovereignAutoSwitch", true)
+        fs.writeFileSync(routing + ".tmp", String(enabled), { mode: 0o600 })
+        fs.renameSync(routing + ".tmp", routing)
+      }
+      writeRouting()
+      const routingListener = vscode.workspace.onDidChangeConfiguration((event) => {
+        if (!event.affectsConfiguration("kilo-code.new.sovereignAutoSwitch")) return
+        try {
+          writeRouting()
+        } catch (error) {
+          console.error("[Kilo New] Unable to update Sovereign model routing", error)
+        }
+      })
       const serverProcess = spawn(cliPath, ["serve", "--port", "0"], {
         cwd: spawnCwd,
         env: {
@@ -147,6 +164,8 @@ export class ServerManager {
           // See oven-sh/bun#18265 and Jarred's workaround note in #21560.
           MIMALLOC_PURGE_DELAY: "0",
           KILO_SERVER_PASSWORD: password,
+          SOVEREIGN_AUTO_SWITCH_FILE: routing,
+          KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS: process.env.KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS ?? "true",
           // The CLI watches this PID and exits if the extension host is hard-killed without a
           // chance to run dispose(), so it is never orphaned. See parent-watchdog.ts.
           KILO_PARENT_PID: String(process.pid),
@@ -172,6 +191,13 @@ export class ServerManager {
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       })
+      const cleanupRouting = () => {
+        routingListener.dispose()
+        fs.rmSync(routing, { force: true })
+        fs.rmSync(routing + ".tmp", { force: true })
+      }
+      serverProcess.once("exit", cleanupRouting)
+      serverProcess.once("error", cleanupRouting)
       console.log("[Kilo New] ServerManager: 📦 Process spawned with PID:", serverProcess.pid)
 
       let resolved = false
