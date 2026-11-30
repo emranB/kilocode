@@ -1723,8 +1723,8 @@ export const layer = Layer.effect(
           // setting a terminal error on the summary message: either a
           // ContextOverflowError or the empty-summary APIError; surface as turn error
           if (result === "stop") {
-            if (handle.message.error) closeReasons.set(sessionID, "error")
-            return "break" as const
+            closeReasons.set(sessionID, "error")
+            break
           }
           // kilocode_change end
           continue
@@ -1980,11 +1980,6 @@ export const layer = Layer.effect(
           // kilocode_change start
           if (result === "stop") {
             if (handle.message.error) closeReasons.set(sessionID, "error")
-            if (finished && !handle.message.error && !isLastStep &&
-                existsSync(joinPath(ctx.directory, "sovereign.verify.json"))) {
-              const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
-              if (!parts.some((part) => part.type === "tool")) return "continue" as const
-            }
             return "break" as const
           }
           // kilocode_change end
