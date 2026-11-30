@@ -862,10 +862,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return language.t("prompt.action.send")
   }
   const showStop = () =>
-    !goal.active() &&
-    (isBusy() || session.currentSession()?.goal?.active) &&
-    !hasInput() &&
-    speech.state() !== "recording"
+    session.status() !== "idle" || session.submitting() || session.currentSession()?.goal?.active === true
+  const showSend = () => !showStop() || hasInput() || goal.active() || speech.state() === "recording"
   // Stop only ends the main agent's turn. Say so while background agents run.
   const agents = useRunningAgents()
   const stopLabel = () => language.t(agents().length > 0 ? "prompt.action.stop.background" : "prompt.action.stop")
@@ -2454,45 +2452,30 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             <Show when={canUseSpeech()}>
               <SpeechToTextButton speech={speech} disabled={isDisabled()} start={startSpeech} label={language.t} />
             </Show>
-            <Show
-              when={showStop()}
-              fallback={
-                <Tooltip value={sendLabel()} placement="top" openDelay={0}>
-                  <Show
-                    when={goal.active()}
-                    fallback={
-                      <IconButton
-                        icon="send"
-                        variant="ghost"
-                        size="small"
-                        onClick={handleSendClick}
-                        disabled={!canSend()}
-                        aria-label={sendLabel()}
-                      />
-                    }
-                  >
-                    <IconButton
-                      icon="send"
-                      variant="ghost"
-                      size="small"
-                      onClick={handleSendClick}
-                      disabled={!canSend()}
-                      aria-label={sendLabel()}
-                    >
-                      {language.t("prompt.goal.start")}
-                    </IconButton>
-                  </Show>
-                </Tooltip>
-              }
-            >
+            <Show when={showStop()}>
               <Tooltip value={stopLabel()} placement="top" openDelay={0}>
                 <IconButton
+                  class="sovereign-stop"
                   icon="stop"
-                  variant="ghost"
+                  variant="secondary"
                   size="small"
                   onClick={() => session.abort()}
                   aria-label={language.t("prompt.action.stop")}
                 />
+              </Tooltip>
+            </Show>
+            <Show when={showSend()}>
+              <Tooltip value={sendLabel()} placement="top" openDelay={0}>
+                <IconButton
+                  icon="send"
+                  variant="ghost"
+                  size="small"
+                  onClick={handleSendClick}
+                  disabled={!canSend()}
+                  aria-label={sendLabel()}
+                >
+                  <Show when={goal.active()}>{language.t("prompt.goal.start")}</Show>
+                </IconButton>
               </Tooltip>
             </Show>
           </div>

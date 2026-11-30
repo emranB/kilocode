@@ -59,6 +59,35 @@ export const WriteTool = Tool.define(
           const contentOld = source.text
           const contentNew = next.text
 
+          // kilocode_change start - give the agent an actionable result for an identical write
+          if (exists && contentOld === contentNew && desiredBom === source.bom) {
+            return {
+              title: path.relative(instance.worktree, filepath),
+              metadata: { filepath, exists, diagnostics: {}, diff: "", filediff: buildFileDiff(filepath, contentOld, contentNew) },
+              output: "No change. This file already contains the requested content. Move to the next unfinished file or run the relevant check.",
+            }
+          }
+          // kilocode_change end
+
+          // kilocode_change start - stop oscillating writes until the agent runs a check or changes files
+          const turn = ctx.messages.findLastIndex((message) => message.info.role === "user")
+          const recent = ctx.messages
+            .slice(Math.max(0, turn))
+            .flatMap((message) => message.parts.filter((part) => part.type === "tool"))
+            .slice(-3)
+          if (exists && recent.length === 3 && recent.every((part) => {
+            if (part.tool !== "write" || part.state.status !== "completed") return false
+            const priorPath = part.state.input.filePath
+            return typeof priorPath === "string" && path.resolve(instance.directory, priorPath) === filepath
+          })) {
+            return {
+              title: path.relative(instance.worktree, filepath),
+              metadata: { filepath, exists, diagnostics: {}, diff: "", filediff: buildFileDiff(filepath, contentOld, contentOld) },
+              output: "Repeated write skipped. Read or verify the current file before changing it again, or continue with the next unfinished file.",
+            }
+          }
+          // kilocode_change end
+
           const diff = trimDiff(createTwoFilesPatch(filepath, filepath, contentOld, contentNew))
           const filediff = buildFileDiff(filepath, contentOld, contentNew) // kilocode_change
           yield* ctx.ask({

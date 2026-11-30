@@ -1,3 +1,6 @@
+import { verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
+import { existsSync } from "node:fs" // kilocode_change
+import { join as joinPath } from "node:path" // kilocode_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder" // kilocode_change
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
@@ -1624,6 +1627,50 @@ export const layer = Layer.effect(
           lastAssistant.parentID === lastUser.id && // kilocode_change - unrelated later assistants do not answer this turn
           userBeforeAssistant // kilocode_change - compare chronology, not generated IDs
         ) {
+          // kilocode_change start - run declared project checks before completing an editing turn
+          const turnStart = msgs.findIndex((message) => message.info.id === lastUser.id)
+          const parts = turnStart < 0 ? [] : msgs.slice(turnStart + 1)
+            .flatMap((message) => message.parts)
+            .filter((part) => part.type === "tool")
+          const isVerification = (part: SessionV1.ToolPart) =>
+            part.tool === "background_process" && part.state.input.action === "verify_project"
+          const latestVerification = parts.findLastIndex(isVerification)
+          const changed = parts.slice(latestVerification + 1).some((part) =>
+            ["write", "edit", "apply_patch", "multiedit"].includes(part.tool) &&
+            part.state.status === "completed" && !!part.state.metadata?.diff,
+          )
+          const automaticChecks = parts.filter((part) => isVerification(part) && part.state.input.automatic === true)
+          if (changed && automaticChecks.length < 2 && existsSync(joinPath(ctx.directory, "sovereign.verify.json"))) {
+            const agent = yield* agents.get(lastUser.agent)
+            if (agent) {
+              const started = Date.now()
+              const part = {
+                id: PartID.ascending(), sessionID, messageID: lastAssistant.id,
+                type: "tool" as const, tool: "background_process", callID: ulid(),
+              }
+              const args = { action: "verify_project", automatic: true }
+              yield* sessions.updatePart({ ...part, state: { status: "running", input: args, time: { start: started } } })
+              const result = yield* verifyProject({
+                sessionID, messageID: lastAssistant.id, agent: agent.name, callID: part.callID,
+                abort: AbortSignal.any([]), messages: msgs,
+                metadata: (value) => sessions.updatePart({
+                  ...part, state: { status: "running", input: args, ...value, time: { start: started } },
+                }).pipe(Effect.asVoid),
+                ask: (request) => KiloSessionPrompt.askPermission({
+                  permission, agents, sessions, agent, session,
+                  request: { ...request, sessionID, tool: { messageID: lastAssistant.id, callID: part.callID } },
+                }).pipe(Effect.asVoid, Effect.orDie),
+              }).pipe(Effect.catchCause((cause) => Effect.succeed({
+                title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
+              })))
+              yield* sessions.updatePart({
+                ...part,
+                state: { ...result, input: args, status: "completed", time: { start: started, end: Date.now() } },
+              })
+              if (result.title !== "Project verification passed" && automaticChecks.length === 0) continue
+            }
+          }
+          // kilocode_change end
           const orphan = lastAssistantMsg?.parts.find(
             (part): part is MessageV2.ToolPart => part.type === "tool" && isOrphanedInterruptedTool(part),
           )

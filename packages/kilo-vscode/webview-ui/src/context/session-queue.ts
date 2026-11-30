@@ -92,7 +92,7 @@ export function messageTurns(
       continue
     }
 
-    if (msg.role !== "assistant") continue
+    if (msg.role !== "assistant" || msg.summary === true || msg.agent === "compaction") continue
     const parent = msg.parentID ? by.get(msg.parentID) : undefined
     if (parent) {
       const turn = compact && parent.index < compact.index ? compact.turn : parent.turn

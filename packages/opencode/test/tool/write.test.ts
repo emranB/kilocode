@@ -59,6 +59,16 @@ const run = Effect.fn("WriteToolTest.run")(function* (
 })
 
 describe("tool.write", () => {
+  it.instance("reports identical rewrites as no change", () =>
+    Effect.gen(function* () {
+      const args = { filePath: "unchanged.txt", content: "same content" }
+      yield* run(args)
+      const result = yield* run(args, { ...ctx, ask: () => Effect.die("identical writes must not request edits") })
+      expect(result.output).toContain("No change")
+      expect(result.metadata.diff).toBe("")
+    }),
+  )
+
   describe("new file creation", () => {
     it.instance("writes content to new file", () =>
       Effect.gen(function* () {

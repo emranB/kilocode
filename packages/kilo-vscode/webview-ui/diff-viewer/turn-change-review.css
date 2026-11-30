@@ -46,3 +46,68 @@
 .turn-review p {
   margin: 4px 0;
 }
+
+.turn-review {
+  padding-block-start: 0;
+  scrollbar-gutter: stable;
+}
+
+.turn-review-toolbar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  background: var(--vscode-editor-background);
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.turn-review-summary,
+.turn-review-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.turn-review-summary span,
+.turn-review-state {
+  color: var(--vscode-descriptionForeground);
+}
+
+.turn-review-file {
+  scroll-margin-block-start: 72px;
+}
+
+.turn-review-path[aria-expanded="true"] {
+  font-weight: 600;
+  color: var(--vscode-textLink-foreground);
+}
+
+.turn-review-path:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.turn-review-toolbar p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.turn-review-toolbar p:empty {
+  display: none;
+}
+
+@media (max-width: 520px) {
+  .turn-review-row {
+    flex-wrap: wrap;
+  }
+
+  .turn-review-row code {
+    flex-basis: calc(100% - 64px);
+  }
+
+  .turn-review-row .turn-review-actions {
+    margin-inline-start: auto;
+  }
+}

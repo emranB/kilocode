@@ -706,6 +706,52 @@ export function trimDiff(diff: string): string {
   return trimmedLines.join("\n")
 }
 
+// kilocode_change start - recognize verified line annotations copied from Read
+function numberedLines(input: string) {
+  const lines = input.split(/\r?\n/)
+  const trailing = lines.at(-1) === ""
+  if (trailing) lines.pop()
+  const first = /^(\d+): /.exec(lines[0] ?? "")
+  if (!first) return undefined
+  const start = Number(first[1])
+  if (!Number.isSafeInteger(start) || start < 1) return undefined
+  const text: string[] = []
+  for (const [index, line] of lines.entries()) {
+    const label = `${start + index}: `
+    if (!line.startsWith(label)) return undefined
+    text.push(line.slice(label.length))
+  }
+  return { start, text, trailing }
+}
+
+function replaceNumberedLines(content: string, oldString: string, newString: string, replaceAll: boolean) {
+  if (content.includes(oldString)) return undefined
+  const old = numberedLines(oldString)
+  if (!old) return undefined
+  if (replaceAll) throw new Error("Remove Read line prefixes before using replaceAll.")
+
+  const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  const start = old.start - 1
+  const end = start + old.text.length
+  const matched = lines.slice(start, end)
+  if (matched.length !== old.text.length || matched.some((line, i) => line.replace(/\r?\n$/, "") !== old.text[i])) {
+    throw new Error("The numbered edit no longer matches those lines. Re-read the file and omit the Read line prefixes.")
+  }
+  const next = numberedLines(newString)
+  if (next && next.start !== old.start) {
+    throw new Error("Replacement line numbers must start at the same line. Omit Read line prefixes in newString.")
+  }
+  const ending = detectLineEnding(content)
+  const replacement = next ? next.text.join(ending) + (next.trailing ? ending : "") : newString
+  const last = matched.at(-1) ?? ""
+  const newline = /\r?\n$/.exec(last)?.[0] ?? ""
+  const current = matched.join("")
+  const tail = old.trailing ? "" : newline
+  if (replacement + tail === current) throw new Error("No changes to apply after removing Read line prefixes.")
+  return lines.slice(0, start).join("") + replacement + tail + lines.slice(end).join("")
+}
+// kilocode_change end
+
 export function replace(content: string, oldString: string, newString: string, replaceAll = false): string {
   if (oldString === newString) {
     throw new Error("No changes to apply: oldString and newString are identical.")
@@ -715,6 +761,11 @@ export function replace(content: string, oldString: string, newString: string, r
       "oldString cannot be empty when editing an existing file. Provide the exact text to replace, or use write for an intentional full-file replacement.",
     )
   }
+
+  // kilocode_change start
+  const numbered = replaceNumberedLines(content, oldString, newString, replaceAll)
+  if (numbered !== undefined) return numbered
+  // kilocode_change end
 
   let notFound = true
 

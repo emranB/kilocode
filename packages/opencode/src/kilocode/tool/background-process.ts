@@ -10,8 +10,9 @@ import { Effect, Schema } from "effect"
 import { enabled as sandboxed } from "@kilocode/sandbox"
 import DESCRIPTION from "./background-process.txt"
 import path from "path"
+import { readFile, realpath } from "node:fs/promises"
 
-const Action = Schema.Literals(["start", "monitor", "list", "status", "logs", "stop", "restart"])
+const Action = Schema.Literals(["start", "monitor", "verify", "verify_project", "list", "status", "logs", "stop", "stop_all", "restart"])
 type Action = Schema.Schema.Type<typeof Action>
 
 const MONITOR_LINES = 200
@@ -27,15 +28,15 @@ const STOPPED: readonly BackgroundProcess.Status[] = ["exited", "failed", "stopp
 export const Params = Schema.Struct({
   action: Action.annotate({ description: "Operation to perform" }),
   command: Schema.optional(Schema.String).annotate({
-    description: "Required for start and monitor. Command to run as a tracked background process.",
+    description: "Required for start, monitor, and verify. Command to run as a tracked background process.",
   }),
   id: Schema.optional(BackgroundProcess.ID.annotate({ description: "Required for status, logs, stop, and restart" })),
   workdir: Schema.optional(Schema.String).annotate({
-    description: "Working directory for start and monitor. Defaults to the project directory.",
+    description: "Working directory for start, monitor, and verify. Defaults to the project directory.",
   }),
   description: Schema.optional(Schema.String).annotate({ description: "Short label shown in the sidebar" }),
   ready: Schema.optional(BackgroundProcess.Ready).annotate({
-    description: "Optional readiness probe for start and monitor",
+    description: "Optional readiness probe for start, monitor, and verify",
   }),
   lines: Schema.optional(PositiveInt).annotate({
     description: `For monitor: maximum output lines to capture (default ${MONITOR_LINES}, clamped to ${MONITOR_LINES_MIN}..${MONITOR_LINES_MAX})`,
@@ -64,11 +65,11 @@ export const Params = Schema.Struct({
         return "command is required when action is start"
       }
       if (params.inherit || params.persistent) return "inherit and persistent are only valid when action is start"
-      if (params.action === "monitor") {
+      if (params.action === "monitor" || params.action === "verify") {
         if (params.command?.trim()) return undefined
-        return "command is required when action is monitor"
+        return "command is required for monitor or verify"
       }
-      if (params.action === "list") return undefined
+      if (params.action === "list" || params.action === "stop_all" || params.action === "verify_project") return undefined
       if (params.id) return undefined
       return "id is required when action is status, logs, stop, or restart"
     },
@@ -85,6 +86,7 @@ type Meta = {
   output?: string
   reason?: Reason
   lines?: number
+  checks?: { name: string; passed: boolean; output: string }[]
 }
 
 function title(info: BackgroundProcess.Info) {
@@ -221,6 +223,81 @@ function monitor(params: Params, ctx: Tool.Context<Meta>, info: BackgroundProces
   })
 }
 
+function verify(params: Params, info: BackgroundProcess.Info) {
+  const timeout = clamp(params.timeout, MONITOR_TIMEOUT_MIN_MS, MONITOR_TIMEOUT_MAX_MS, MONITOR_TIMEOUT_MS)
+  const deadline = Date.now() + timeout
+  return Effect.gen(function* () {
+    while (true) {
+      const current = yield* Effect.promise(() => BackgroundProcess.get(info.id))
+      if (!current || STOPPED.includes(current.status) || Date.now() >= deadline) {
+        const passed = current?.status === "exited" && current.exitCode === 0
+        return {
+          title: passed ? "Verification passed" : "Verification failed",
+          output: (passed ? "PASS (exit code 0)" : "FAIL (no successful exit)") + "\n" +
+            (current ? format(current) + "\n" + current.output : ""),
+          metadata: { processID: info.id, status: current?.status },
+        }
+      }
+      yield* Effect.sleep("200 millis")
+    }
+  }).pipe(Effect.ensuring(Effect.promise(async () => {
+    const current = await BackgroundProcess.get(info.id)
+    if (current && !STOPPED.includes(current.status)) await BackgroundProcess.stop(info.id)
+  })))
+}
+
+const ProjectChecks = Schema.Struct({
+  build: Schema.optional(Schema.String),
+  test: Schema.optional(Schema.String),
+  browser: Schema.optional(Schema.String),
+})
+
+export function verifyProject(ctx: Tool.Context<Meta>) {
+  return Effect.gen(function* () {
+    if (yield* sandboxed) return invalid("verify_project", "Project verification is unavailable while the sandbox is enabled")
+    const inst = yield* InstanceState.context
+    const file = path.join(inst.directory, "sovereign.verify.json")
+    const config = yield* Effect.tryPromise(async () => {
+      const resolved = await realpath(file)
+      if (!containsPath(resolved, inst)) throw new Error("Project verification file resolves outside the workspace")
+      return JSON.parse(await readFile(resolved, "utf8")) as unknown
+    }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ProjectChecks)), Effect.result)
+    if (config._tag === "Failure") {
+      return { title: "Project verification unavailable", output: "Provide a valid sovereign.verify.json in the workspace root.", metadata: {} }
+    }
+
+    const names = ["build", "test", "browser"] as const
+    const checks: NonNullable<Meta["checks"]> = []
+    for (const name of names) {
+      const command = config.success[name]?.trim()
+      if (!command) continue
+      yield* ctx.ask({
+        permission: "bash",
+        patterns: [command],
+        always: [command],
+        metadata: { command, description: "Verify project " + name },
+      })
+      const process = yield* Effect.promise(() => BackgroundProcess.start({
+        sessionID: ctx.sessionID,
+        command,
+        cwd: inst.directory,
+        description: "Verify project " + name,
+      }))
+      const result = yield* verify({ action: "verify", timeout: MONITOR_TIMEOUT_MS }, process)
+      const passed = result.output.startsWith("PASS (exit code 0)")
+      checks.push({ name, passed, output: result.output.slice(-6000) })
+      yield* ctx.metadata({ metadata: { checks: [...checks] } })
+      if (!passed) break
+    }
+    const passed = checks.length > 0 && checks.every((check) => check.passed)
+    return {
+      title: passed ? "Project verification passed" : "Project verification incomplete",
+      output: checks.map((check) => check.name + "\n" + check.output).join("\n\n") || "No project checks are configured.",
+      metadata: { checks },
+    }
+  })
+}
+
 export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "background_process">(
   "background_process",
   Effect.succeed({
@@ -228,6 +305,22 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
     parameters: Params,
     execute: (params, ctx) =>
       Effect.gen(function* () {
+        if (params.action === "verify_project") {
+          return yield* verifyProject(ctx)
+        }
+        if (params.action === "stop_all") {
+          const results = yield* Effect.promise(() => BackgroundProcess.stopOwned(ctx.sessionID))
+          const passed = results.every((result) => result.ok)
+          return {
+            title: passed ? "Session cleanup passed" : "Session cleanup failed",
+            output: [
+              passed ? "PASS: managed session processes stopped" : "FAIL: session cleanup incomplete",
+              ...results.map((result) => result.id + " " + result.detail),
+            ].join("\n"),
+            metadata: { count: results.length },
+          }
+        }
+
         if (params.action === "list") {
           const list = yield* Effect.promise(() => BackgroundProcess.list({ sessionID: ctx.sessionID }))
           return {
@@ -240,13 +333,13 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
         }
 
         if (
-          (params.action === "start" || params.action === "monitor" || params.action === "restart") &&
+          (params.action === "start" || params.action === "monitor" || params.action === "verify" || params.action === "restart") &&
           (yield* sandboxed)
         ) {
           return invalid(params.action, "Background processes are unavailable while the sandbox is enabled")
         }
 
-        if (params.action !== "start" && params.action !== "monitor") {
+        if (params.action !== "start" && params.action !== "monitor" && params.action !== "verify") {
           const id = params.id
           if (!id) return invalid(params.action, "Missing id")
           const found = yield* Effect.promise(() => BackgroundProcess.get(id))
@@ -267,9 +360,12 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
                 ? yield* Effect.promise(() => BackgroundProcess.restart(id))
                 : found
           if (!info) return missing(id)
+          const released = params.action === "stop"
+            ? yield* Effect.promise(() => BackgroundProcess.portReleased(id))
+            : undefined
           return {
             title: `${params.action}: ${title(info)}`,
-            output: format(info),
+            output: format(info) + (released === undefined ? "" : "\nListener released: " + (released ? "yes" : "no")),
             metadata: { processID: info.id, status: info.status },
           }
         }
@@ -300,6 +396,7 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
           metadata: { command, description: params.description, action: "start", backgroundProcess: true },
         })
 
+        if (params.action === "verify" && params.ready) return invalid(params.action, "Readiness is only for services")
         const info = yield* Effect.promise(() =>
           BackgroundProcess.start({
             sessionID: ctx.sessionID,
@@ -311,10 +408,15 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
             parentID,
           }),
         )
+        if (params.action === "verify") return yield* verify(params, info)
         if (params.action === "monitor") return yield* monitor(params, ctx, info)
+        const failed = !!(params.ready?.port || params.ready?.pattern) && !info.ready
+        const output = failed
+          ? "Readiness check failed. Inspect the retained output and repair the launch before retrying.\n\n" + format(info)
+          : format(info)
         return {
-          title: `Started: ${title(info)}`,
-          output: format(info),
+          title: (failed ? "Readiness failed: " : "Started: ") + title(info),
+          output,
           metadata: { processID: info.id, status: info.status },
         }
       }),

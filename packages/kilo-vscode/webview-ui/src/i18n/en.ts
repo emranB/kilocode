@@ -93,6 +93,9 @@ export const dict = {
     "Conversation reverted. Workspace restoration status is unavailable for this earlier revert.",
   "revert.banner.workspace.enableSnapshots": "Enable snapshots",
   "revert.disabled.agentBusy": "Wait for agent to finish",
+  "sovereign.checkpoint.restore": "Restore Checkpoint",
+  "sovereign.checkpoint.description":
+    "Rewind this turn and later turns. Affected files can be replaced with their saved checkpoint versions. Use Redo to restore the previous state.",
   "revert.error.body": "The repository may be in use. Try again, or check the Kilo logs for details.",
   "command.session.compact": "Compact session",
   "command.session.export": "Export session transcript",

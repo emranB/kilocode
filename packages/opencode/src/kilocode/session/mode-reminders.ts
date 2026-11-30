@@ -1,4 +1,5 @@
 import { Effect } from "effect"
+import { Wildcard } from "@opencode-ai/core/util/wildcard"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Agent } from "@/agent/agent"
 import { Permission } from "@/permission"
@@ -12,12 +13,9 @@ import { KiloSessionPrompt } from "./prompt"
  *
  * Every Plan turn re-injects its planning instructions (transient). Every
  * agent change adds one persisted switch reminder that names both agents, so
- * the newest reminder always supersedes older ones, for built-in, custom, and
- * organization agents alike. The capability line is derived from the
- * permission ruleset for native agents only; their rulesets are known and a
- * catch-all edit rule describes them accurately. Custom and organization
- * agents get a neutral line, because scoped allowlists (for example
- * `docs/**`) cannot be summarised safely from a catch-all check.
+ * the newest reminder always supersedes older ones. Capability hints distinguish
+ * globally permitted edits from scoped edits. The permission system remains
+ * authoritative for each path.
  */
 export namespace KiloModeReminders {
   export type Target = Pick<Agent.Info, "name" | "displayName" | "permission" | "native">
@@ -28,13 +26,16 @@ export namespace KiloModeReminders {
   export const NEUTRAL =
     "Use the tools according to this agent's configured permissions; the permission system reports what is allowed."
 
-  export function writable(agent: Target) {
-    return Permission.evaluate("edit", "*", agent.permission).action !== "deny"
-  }
-
   export function capability(agent: Target) {
     if (agent.native !== true) return NEUTRAL
-    return writable(agent) ? WRITABLE : READONLY
+    const rule = Permission.evaluate("edit", "*", agent.permission)
+    if (rule.action !== "deny") return WRITABLE
+    // Native Plan remains a planning-only mode even when it may save a plan file.
+    if (agent.name === "plan") return READONLY
+    const scoped = agent.permission.slice(agent.permission.lastIndexOf(rule) + 1)
+    return scoped.some((item) => item.action !== "deny" && Wildcard.match("edit", item.permission))
+      ? NEUTRAL
+      : READONLY
   }
 
   /** Switch reminder text for the current turn, or undefined when the agent did not change. */
@@ -65,7 +66,13 @@ export namespace KiloModeReminders {
       }),
     )
 
-    const prior = input.messages.findLast((msg) => msg.info.id !== user.info.id)
+    // Compaction summarizes a turn without changing the user's active agent.
+    const prior = input.messages.findLast(
+      (msg) =>
+        msg.info.id !== user.info.id &&
+        msg.info.agent !== "compaction" &&
+        !msg.parts.some((part) => part.type === "compaction"),
+    )
     const text = transition({ current: input.agent, prior: prior?.info.agent })
     if (!text) return input.messages
     if (user.parts.some((part) => part.type === "text" && part.text === text)) return input.messages

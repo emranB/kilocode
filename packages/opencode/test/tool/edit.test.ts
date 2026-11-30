@@ -1,9 +1,9 @@
-import { afterEach, describe, expect } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import path from "path"
 import fs from "fs/promises"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
-import { EditTool } from "../../src/tool/edit"
+import { EditTool, replace } from "../../src/tool/edit"
 import { disposeAllInstances, TestInstance } from "../fixture/fixture"
 import { LSP } from "@/lsp/lsp"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -571,4 +571,22 @@ describe("tool.edit", () => {
       }),
     )
   })
+})
+
+
+test("recovers a numbered Read excerpt without changing other matches", () => {
+  const existing = "  <h1>Get started</h1>\r\n  <h1>Get started</h1>\r\n"
+  expect(replace(existing, "2:   <h1>Get started</h1>", "2:   <h1>Sovereign React Test</h1>"))
+    .toBe("  <h1>Get started</h1>\r\n  <h1>Sovereign React Test</h1>\r\n")
+})
+
+test("preserves literal prefixes, and rejects stale numbered edits", () => {
+  expect(replace("1: literal\n", "1: literal", "1: kept")).toBe("1: kept\n")
+  expect(() => replace("first\nsecond\n", "2: first", "2: changed")).toThrow("numbered edit no longer matches")
+  expect(() => replace("first\nsecond\n", "2: second", "2: changed", true)).toThrow("before using replaceAll")
+})
+
+test("recovers multiline Read excerpts and accepts plain replacement text", () => {
+  expect(replace("first\nsecond\nthird", "2: second\n3: third", "updated\nlast"))
+    .toBe("first\nupdated\nlast")
 })

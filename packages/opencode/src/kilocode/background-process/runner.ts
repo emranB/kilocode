@@ -15,6 +15,7 @@ export namespace BackgroundProcessRunner {
 
   export type Input = {
     token: string
+    scoped?: boolean
     shell: string
     args: string[]
     cwd: string
@@ -41,6 +42,7 @@ export namespace BackgroundProcessRunner {
     }
     return {
       token: value.token,
+      scoped: value.scoped === true,
       shell: value.shell,
       args: value.args.filter((item): item is string => typeof item === "string"),
       cwd: value.cwd,
@@ -198,7 +200,7 @@ export namespace BackgroundProcessRunner {
   // until the command exited and no other member is left. A stop terminates the members.
   // Once assigned, the job remains the authority even if a native call temporarily fails.
   // A process-table walk cannot recover detached members or safely invent an exit bound.
-  export async function contained(input: Input, job: BackgroundProcessWindows.Job, done: Promise<number>) {
+  export async function contained(input: Input, job: BackgroundProcessWindows.Job, done: Promise<number>, ownerClosed = () => false) {
     let code: number | undefined
     let failure: unknown
     void done.then(
@@ -226,7 +228,7 @@ export namespace BackgroundProcessRunner {
     const empty = () => call("query", () => job.members())?.value.length === 0
     while (true) {
       if (failure) throw failure
-      const requested = await stop.exists()
+      const requested = ownerClosed() || (!input.scoped && await stop.exists())
       if (requested) {
         const end = Date.now() + 5_000
         while (Date.now() < end) {
@@ -235,12 +237,12 @@ export namespace BackgroundProcessRunner {
           await Bun.sleep(50)
         }
         if (code !== undefined && empty()) {
-          await stop.clear()
-          return code
+          if (!input.scoped) await stop.clear()
+          return input.scoped ? 0 : code
         }
         // Keep guarding what could not be ended. Serve then reports the stop as failed instead
         // of seeing the runner disappear while the command keeps running.
-        const cleared = await stop.clear()
+        const cleared = input.scoped || await stop.clear()
         if (!warned) note("could not end every process of the command, still guarding it")
         warned = !cleared
         continue
@@ -258,7 +260,7 @@ export namespace BackgroundProcessRunner {
   const GRACE = 1_000
   const GUARD = 30_000
 
-  async function windows(input: Input, child: ReturnType<typeof spawn>, done: Promise<number>, start: number) {
+  async function windows(input: Input, child: ReturnType<typeof spawn>, done: Promise<number>, start: number, ownerClosed: () => boolean) {
     const pid = child.pid
     if (!pid) throw new Error("Background process runner child did not provide a pid")
     let code: number | undefined
@@ -287,7 +289,7 @@ export namespace BackgroundProcessRunner {
         : undefined
     while (true) {
       if (failure) throw failure
-      if (await Bun.file(input.control).exists()) {
+      if (ownerClosed() || (!input.scoped && await Bun.file(input.control).exists())) {
         deadline ??= Date.now() + GUARD
         // Only pids a walk verified: the leader while it is alive, and descendants whose creation
         // time matched. No `/t`, because taskkill would walk parent pids on its own without that
@@ -300,8 +302,8 @@ export namespace BackgroundProcessRunner {
           trusted = next.ok
           seen = next.seen
           if (code !== undefined && next.ok && seen.size === 0) {
-            await rm(input.control, { force: true })
-            return code
+            if (!input.scoped) await rm(input.control, { force: true })
+            return input.scoped ? 0 : code
           }
           const remaining = end - Date.now()
           if (remaining > 0)
@@ -355,9 +357,23 @@ export namespace BackgroundProcessRunner {
   async function run(input: Input) {
     process.stdout.on("error", () => process.stdout.destroy())
     process.stderr.on("error", () => process.stderr.destroy())
-    await mkdir(path.dirname(input.log), { recursive: true, mode: 0o700 })
-    await Promise.all([Filesystem.write(input.log, "", MODE), rm(input.control, { force: true })])
-    const output = await writer(input)
+    let closed = false
+    const close = () => { closed = true }
+    if (input.scoped) {
+      process.stdin.once("end", close)
+      process.stdin.once("error", close)
+      process.stdin.resume()
+    }
+    const output = input.scoped
+      ? {
+          append: (chunk: Buffer) => { if (!process.stdout.destroyed) process.stdout.write(chunk) },
+          close: async () => { process.stdin.pause() },
+        }
+      : await (async () => {
+          await mkdir(path.dirname(input.log), { recursive: true, mode: 0o700 })
+          await Promise.all([Filesystem.write(input.log, "", MODE), rm(input.control, { force: true })])
+          return writer(input)
+        })()
     // Join the job before starting the command so that it and every descendant are members
     // from the moment they exist. Without a job, fall back to walking the process table.
     const job = process.platform === "win32" ? await BackgroundProcessWindows.job() : undefined
@@ -376,8 +392,8 @@ export namespace BackgroundProcessRunner {
       child.once("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)))
     })
     try {
-      if (job?.job) return await contained(input, job.job, done)
-      if (process.platform === "win32") return await windows(input, child, done, start)
+      if (job?.job) return await contained(input, job.job, done, () => closed)
+      if (process.platform === "win32") return await windows(input, child, done, start, () => closed)
       return await done
     } finally {
       await output.close()

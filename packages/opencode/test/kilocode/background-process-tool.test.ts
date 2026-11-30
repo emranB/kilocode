@@ -12,12 +12,13 @@ describe("BackgroundProcessTool", () => {
     expect(json.type).toBe("object")
     expect(json.anyOf).toBeUndefined()
     expect(json.properties?.action).toEqual(
-      expect.objectContaining({ enum: ["start", "monitor", "list", "status", "logs", "stop", "restart"] }),
+      expect.objectContaining({ enum: ["start", "monitor", "verify", "verify_project", "list", "status", "logs", "stop", "stop_all", "restart"] }),
     )
   })
 
   test("validates action-specific required fields", () => {
     expect(accepts({ action: "list" })).toBe(true)
+    expect(accepts({ action: "stop_all" })).toBe(true)
     expect(accepts({ action: "start", command: "bun run dev", ready: { pattern: "ready" } })).toBe(true)
     expect(accepts({ action: "start", command: "bun run dev", inherit: true })).toBe(true)
     expect(accepts({ action: "start", command: "bun run dev", persistent: true })).toBe(true)

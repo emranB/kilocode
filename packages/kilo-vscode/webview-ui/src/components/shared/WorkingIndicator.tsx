@@ -90,6 +90,21 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
     return `${m}m ${rem}s`
   }
 
+  const command = createMemo(() => {
+    const id = session.currentSessionID()
+    if (!id || session.statusInfo().type !== "busy") return
+    return session.getSessionToolParts(id).findLast((part) => part.tool === "bash" && part.state.status === "running")
+  })
+  const open = () => {
+    const part = command()
+    const id = session.currentSessionID()
+    if (part?.messageID && id) {
+      vscode.postMessage({ type: "openAgentCommand", sessionID: id, messageID: part.messageID, partID: part.id })
+      return
+    }
+    props.onScrollToBottom?.()
+  }
+
   const isRetrying = () => session.statusInfo().type === "retry"
 
   // The counter's slot is reserved for exactly as long as the turn is timed, so a
@@ -105,7 +120,13 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
 
   return (
     <div class="working-indicator">
-      <Button variant="ghost" size="small" class="working-indicator-scroll" onClick={() => props.onScrollToBottom?.()}>
+      <Button
+        variant="ghost"
+        size="small"
+        class="working-indicator-scroll"
+        title={command() ? "Open Command Terminal" : undefined}
+        onClick={open}
+      >
         <Spinner />
         <StatusText text={statusText()} />
         {/* Kept out of the label: a countdown inside the morphing text would swap it
@@ -120,7 +141,9 @@ export const WorkingIndicator: Component<WorkingIndicatorProps> = (props) => {
             {formatElapsed()}
           </span>
         </Show>
-        <span class="sr-only">{language.t("session.messages.scrollToBottom")}</span>
+        <span class="sr-only">
+          {command() ? "Open Command Terminal" : language.t("session.messages.scrollToBottom")}
+        </span>
       </Button>
       <Show when={isRetrying()}>
         <Button

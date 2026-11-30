@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { Button } from "@kilocode/kilo-ui/button"
 import { getReviewLines } from "../../src/diff/shared/review-lines"
 import type { ReviewDecision } from "../../src/diff/shared/turn-review"
@@ -24,7 +24,31 @@ export function TurnChangeReview(props: { scope: string; files: WorktreeFileDiff
   const [pending, setPending] = createSignal<{ id: number; decision: ReviewDecision }>()
   const [decided, setDecided] = createSignal<Record<string, ReviewDecision["action"]>>({})
   const [notice, setNotice] = createSignal("")
-  const [opened, setOpened] = createSignal<string>()
+  const [selected, setSelected] = createSignal<string>()
+  const [confirm, setConfirm] = createSignal(false)
+  const entries = createMemo(() => props.files.map((file) => ({ file, rows: fileLines(file) })))
+  const active = () => selected() ?? entries().at(0)?.file.file
+  const index = () => entries().findIndex(({ file }) => file.file === active())
+  const focused = () => Math.max(0, index())
+  const counts = createMemo(() =>
+    entries().map(({ file, rows }) => {
+      const decisions = rows.length ? rows.map((row) => status(file, row.id)) : [status(file, "file")]
+      return {
+        pending: decisions.filter((item) => !item).length,
+        accepted: decisions.includes("accept"),
+        rejected: decisions.includes("reject"),
+      }
+    }),
+  )
+  const remaining = () => counts().reduce((sum, item) => sum + item.pending, 0)
+  const elements = new Map<string, HTMLElement>()
+
+  function move(offset: number) {
+    const next = entries().at(focused() + offset)?.file.file
+    if (!next) return
+    setSelected(next)
+    elements.get(next)?.scrollIntoView({ block: "nearest" })
+  }
 
   const receive = (event: MessageEvent) => {
     const message = event.data
@@ -65,54 +89,107 @@ export function TurnChangeReview(props: { scope: string; files: WorktreeFileDiff
     return decided()[key(file.file, id)] ?? file.reviewDecisions?.[id]
   }
 
-  function controls(scope: string, file?: string, line?: string, done?: ReviewDecision["action"]) {
+  function controls(scope: string, file?: string, line?: string) {
     return (
       <div class="turn-review-actions">
-        <Show when={done} fallback={
-          <>
-            <Button size="small" variant="secondary" disabled={!!pending()} onClick={() => decide("accept", file, line)}>
-              Accept {scope}
-            </Button>
-            <Button size="small" variant="secondary" disabled={!!pending()} onClick={() => decide("reject", file, line)}>
-              Reject {scope}
-            </Button>
-          </>
-        }>
-          {(value) => <span>{value() === "accept" ? "Accepted" : "Rejected"}</span>}
-        </Show>
+        <Button size="small" variant="secondary" disabled={!!pending()} onClick={() => decide("accept", file, line)}>
+          Accept {scope}
+        </Button>
+        <Button
+          size="small"
+          variant="ghost"
+          disabled={!!pending()}
+          onClick={() => (scope === "all" ? setConfirm(true) : decide("reject", file, line))}
+        >
+          Reject {scope}
+        </Button>
       </div>
     )
   }
 
   return (
-    <section class="turn-review" aria-label="Review agent changes" data-source={props.scope}>
-      <header>
-        <strong>Review agent changes</strong>
-        {controls("all")}
-      </header>
-      <Show when={notice()}><p role="status">{notice()}</p></Show>
-      <For each={props.files}>
-        {(file) => (
-          <div class="turn-review-file">
-            <header>
-              <button class="turn-review-path" aria-expanded={opened() === file.file} onClick={() => setOpened(opened() === file.file ? undefined : file.file)}>
-                {file.file}
-              </button>
-              {controls("file", file.file, undefined, status(file, "file"))}
-            </header>
-            <Show when={opened() === file.file}>
-              <For each={fileLines(file)} fallback={<p>Review this change as a whole file.</p>}>
-                {(row) => (
-                  <div class="turn-review-row" data-kind={row.kind}>
-                    <span class="turn-review-gutter">{row.kind === "addition" ? "+" : "−"} {row.line}</span>
-                    <code>{row.text}</code>
-                    {controls("line", file.file, row.id, status(file, row.id))}
-                  </div>
-                )}
-              </For>
-            </Show>
+    <section class="turn-review" aria-label="Review agent changes" data-source={props.scope} aria-busy={!!pending()}>
+      <header class="turn-review-toolbar">
+        <div class="turn-review-summary">
+          <strong>Review agent changes</strong>
+          <span>{remaining() ? remaining() + " pending" : "Review complete"}</span>
+        </div>
+        <div class="turn-review-actions" aria-label="Changed file navigation">
+          <Button size="small" variant="ghost" disabled={focused() <= 0} onClick={() => move(-1)}>
+            Previous file
+          </Button>
+          <span>
+            {focused() + 1} of {entries().length}
+          </span>
+          <Button size="small" variant="ghost" disabled={focused() >= entries().length - 1} onClick={() => move(1)}>
+            Next file
+          </Button>
+        </div>
+        <Show when={remaining() > 0 && !confirm()}>{controls("all")}</Show>
+        <Show when={confirm()}>
+          <div class="turn-review-confirm" role="group" aria-label="Confirm reject all pending changes">
+            <span>Reject all pending changes in this turn?</span>
+            <Button size="small" variant="secondary" onClick={() => setConfirm(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="small"
+              variant="primary"
+              disabled={!!pending() || remaining() === 0}
+              onClick={() => {
+                setConfirm(false)
+                decide("reject")
+              }}
+            >
+              Reject pending changes
+            </Button>
           </div>
-        )}
+        </Show>
+        <p role="status">{pending() ? "Applying review decision…" : notice()}</p>
+      </header>
+      <For each={entries()}>
+        {({ file, rows }, at) => {
+          const state = () => counts().at(at())
+          return (
+            <div class="turn-review-file" ref={(el) => elements.set(file.file, el)}>
+              <header>
+                <button
+                  type="button"
+                  class="turn-review-path"
+                  aria-expanded={active() === file.file}
+                  title={file.file}
+                  onClick={() => setSelected(active() === file.file ? "" : file.file)}
+                >
+                  {file.file}
+                </button>
+                <Show when={state()?.pending}>{controls("file", file.file)}</Show>
+                <Show when={state() && !state()?.pending}>
+                  <span class="turn-review-state">
+                    {state()?.accepted && state()?.rejected ? "Reviewed" : state()?.accepted ? "Accepted" : "Rejected"}
+                  </span>
+                </Show>
+              </header>
+              <Show when={active() === file.file}>
+                <For each={rows} fallback={<p>Review this change as a whole file.</p>}>
+                  {(row) => (
+                    <div class="turn-review-row" data-kind={row.kind}>
+                      <span class="turn-review-gutter">
+                        <span class="sr-only">{row.kind === "addition" ? "Added line" : "Removed line"}</span>
+                        {row.kind === "addition" ? "+" : "−"} {row.line}
+                      </span>
+                      <code>{row.text}</code>
+                      <Show when={status(file, row.id)} fallback={controls("line", file.file, row.id)}>
+                        {(value) => (
+                          <span class="turn-review-state">{value() === "accept" ? "Accepted" : "Rejected"}</span>
+                        )}
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </div>
+          )
+        }}
       </For>
     </section>
   )

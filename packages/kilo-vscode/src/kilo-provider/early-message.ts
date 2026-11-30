@@ -29,12 +29,29 @@ type Ctx = {
   cancelBackgroundJob: (jobID: string, sessionID: string, requestID: string) => Promise<void>
   promoteBackgroundJob: (jobID: string, sessionID: string) => Promise<void>
   caffeination: () => void
+  stopAgentServices?: (sessionID: string) => Promise<void>
+  openAgentCommand?: (sessionID: string, messageID: string, partID: string) => void
 }
 
 async function routeBackgroundMessage(
   message: { type: string; sessionID?: unknown; jobID?: unknown; requestID?: unknown },
   ctx: Ctx,
 ): Promise<boolean | undefined> {
+  if (message.type === "stopAgentServices") {
+    if (typeof message.sessionID === "string") await ctx.stopAgentServices?.(message.sessionID)
+    return true
+  }
+  if (message.type === "openAgentCommand") {
+    const input = message as { sessionID?: unknown; messageID?: unknown; partID?: unknown }
+    if (
+      typeof input.sessionID === "string" &&
+      typeof input.messageID === "string" &&
+      typeof input.partID === "string"
+    ) {
+      ctx.openAgentCommand?.(input.sessionID, input.messageID, input.partID)
+    }
+    return true
+  }
   if (message.type === "toggleCaffeination") {
     ctx.caffeination()
     return true

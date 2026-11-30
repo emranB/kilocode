@@ -116,6 +116,77 @@ function context(sessionID: SessionID) {
   return { ctx, meta }
 }
 
+describe("background_process verify", () => {
+  it.instance("requires a successful process exit", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const sessionID = SessionID.descending()
+      const { ctx } = context(sessionID)
+      const tool = yield* build()
+      const good = yield* Effect.promise(() => script(test.directory, "pass.js", 'console.log("build output")'))
+      const bad = yield* Effect.promise(() => script(test.directory, "fail.js", 'console.log("misleading pass"); process.exit(7)'))
+      const passed = yield* tool.execute({ action: "verify", command: good }, ctx)
+      const failed = yield* tool.execute({ action: "verify", command: bad }, ctx)
+      expect(passed.output).toContain("PASS (exit code 0)")
+      expect(passed.output).toContain("build output")
+      expect(failed.output).toContain("FAIL")
+      expect(failed.output).toContain("misleading pass")
+    }),
+  )
+})
+
+describe("project verification", () => {
+  it.instance("runs project build and test commands and stops before browser on failure", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const commands = yield* Effect.promise(async () => {
+        await Bun.write(path.join(test.directory, "value.cjs"), "module.exports = 42")
+        const build = await script(test.directory, "build.cjs", 'if (require("./value.cjs") !== 42) process.exit(3)')
+        const testCommand = await script(test.directory, "test.cjs", 'console.error("first failure"); process.exit(2)')
+        const browser = await script(test.directory, "browser.cjs", 'console.log("should never run")')
+        await Bun.write(path.join(test.directory, "sovereign.verify.json"), JSON.stringify({ build, test: testCommand, browser }))
+        return [build, testCommand]
+      })
+      const tool = yield* build()
+      const { ctx } = context(SessionID.descending())
+      const approved: string[] = []
+      const result = yield* tool.execute({ action: "verify_project" }, {
+        ...ctx,
+        ask: (request) => Effect.sync(() => approved.push(...request.patterns)),
+      })
+      expect(approved).toEqual(commands)
+      expect(result.metadata.checks?.map((check) => [check.name, check.passed])).toEqual([["build", true], ["test", false]])
+      expect(result.output).toContain("first failure")
+    }),
+  )
+})
+
+describe("background_process stop_all", () => {
+  it.instance("stops only processes owned by the caller", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const owner = SessionID.descending()
+      const other = SessionID.descending()
+      const tool = yield* build()
+      const command = yield* Effect.promise(() =>
+        script(test.directory, "stay.cjs", 'setInterval(() => {}, 1000)'),
+      )
+      try {
+        const owned = yield* tool.execute({ action: "start", command }, context(owner).ctx)
+        const foreign = yield* tool.execute({ action: "start", command }, context(other).ctx)
+        const result = yield* tool.execute({ action: "stop_all" }, context(owner).ctx)
+        expect(result.output).toContain("PASS")
+        expect(result.output).toContain(owned.metadata.processID!)
+        expect(result.output).not.toContain(foreign.metadata.processID!)
+        const live = yield* Effect.promise(() => BackgroundProcess.get(foreign.metadata.processID!))
+        expect(live?.status).toBe("running")
+      } finally {
+        yield* Effect.promise(() => Promise.all([BackgroundProcess.stopSession(owner), BackgroundProcess.stopSession(other)]))
+      }
+    }),
+  )
+})
+
 describe("background_process monitor", () => {
   it.instance(
     "returns the output of a process that exits",

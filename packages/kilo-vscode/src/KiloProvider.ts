@@ -189,6 +189,7 @@ import {
   type SpeechToTextSource,
 } from "./speech-to-text/source"
 import { stopSessionProcesses } from "./kilo-provider/background-process"
+import { AgentCommandTerminals } from "./services/terminal/agent-command"
 import { sandboxDefault, sandboxSessionMetadata } from "./shared/sandbox-session"
 import { REVERT_ERROR_CODE } from "./shared/revert-error"
 import { SESSION_ROUTE_UNRESOLVED } from "./shared/session-route-error"
@@ -513,6 +514,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private promptRecovery: Promise<void> | null = null
   private promptRevision = 0
   private trackedSessionIds: Set<string> = new Set()
+  private readonly commandTerminals = new AgentCommandTerminals()
   private readonly removedSessionIds = new Set<string>()
   private readonly openSessionIds = new Set<string>()
   private modelUsageSessionIds: Set<string> = new Set()
@@ -1336,6 +1338,34 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           cancelBackgroundJob: (jobID, sessionID, requestID) => this.cancelBackgroundJob(jobID, sessionID, requestID),
           promoteBackgroundJob: (jobID, sessionID) => this.promoteBackgroundJob(jobID, sessionID),
           caffeination: () => void vscode.commands.executeCommand("kilo-code.new.toggleCaffeination"),
+          stopAgentServices: async (sessionID) => {
+            const client = this.client
+            if (!client || !this.trackedSessionIds.has(sessionID)) return
+            const directory = this.getWorkspaceDirectory(sessionID)
+            try {
+              const { data } = await client.backgroundProcess.list({ directory }, { throwOnError: true })
+              const services = data.filter((item) =>
+                item.sessionID === sessionID && item.lifetime === "session" &&
+                (item.status === "ready" || (item.status === "running" && item.ports.length > 0)),
+              )
+              await Promise.all(services.map((item) =>
+                client.backgroundProcess.stop({ directory, processID: item.id }, { throwOnError: true }),
+              ))
+              void vscode.window.showInformationMessage(services.length ? "Services stopped." : "No active services found.")
+            } catch (error) {
+              void vscode.window.showErrorMessage("Could not stop all services. " + getErrorMessage(error))
+            }
+          },
+          openAgentCommand: (sessionID, messageID, partID) => {
+            const client = this.client
+            if (client && this.trackedSessionIds.has(sessionID)) {
+              this.commandTerminals.show(client, this.getWorkspaceDirectory(sessionID), {
+                sessionID,
+                messageID,
+                partID,
+              })
+            }
+          },
         })
       ) {
         return
@@ -6651,6 +6681,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.shortcutContextDisposable?.dispose()
     this.autoApproveBridge?.dispose()
     this.visibleTaskStreams.clear()
+    this.commandTerminals.dispose()
     this.inputs.dispose()
     this.streams.dispose()
     this.isWebviewReady = false

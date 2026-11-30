@@ -49,6 +49,13 @@ export interface ResumeSessionRequest {
   requestID: string
 }
 
+export interface OpenAgentCommandRequest {
+  type: "openAgentCommand"
+  sessionID: string
+  messageID: string
+  partID: string
+}
+
 export interface AbortRequest {
   type: "abort"
   sessionID: string
@@ -1789,6 +1796,8 @@ export type WebviewMessage =
   | SendMessageRequest
   | ResumeSessionRequest
   | AbortRequest
+  | OpenAgentCommandRequest
+  | { type: "stopAgentServices"; sessionID: string }
   | RequestBackgroundJobsMessage
   | RequestSessionBoardMessage
   | ResetSessionBoardMessage

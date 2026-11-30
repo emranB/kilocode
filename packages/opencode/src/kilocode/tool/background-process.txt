@@ -9,10 +9,13 @@ Do not use the shell tool with `&`, `nohup`, `disown`, `setsid`, `Start-Process`
 Actions:
 - `start`: start a new background process. Include `command`, optional `workdir`, optional `description`, optional `ready` detection, and at most one lifetime option.
 - `monitor`: run `command` and return its output as it arrives. Accepts optional `workdir`, `description`, `ready`, `lines`, and `timeout`; the process has session lifetime.
+- `verify`: run a finite, approved project command and wait for its exit status. Use for builds, automated browser tests, and cleanup checks. A running command or a log message cannot pass.
+- `verify_project`: run project checks declared in root sovereign.verify.json. The optional build, test, and browser keys contain approved commands, executed in that order. When the project supplies this file, verify changes before reporting completion. Repair the first failure, then rerun the checks.
 - `list`: list background processes for this session.
 - `status`: inspect one process by `id`.
 - `logs`: return the retained tail output for one process.
-- `stop`: terminate one process and its child process tree.
+- `stop`: terminate one process and its child process tree. Reports whether the registered readiness port was released.
+- `stop_all`: stop tracked processes with this session as their owner and session lifetime, and verify their registered ports are released. Use for app cleanup. Omit process IDs.
 - `restart`: stop and restart one process with its original command and lifetime.
 
 Monitor:

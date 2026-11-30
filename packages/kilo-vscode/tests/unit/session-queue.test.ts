@@ -375,6 +375,18 @@ describe("messageTurns", () => {
     ])
   })
 
+  it("keeps streaming compaction content out of the visible conversation", () => {
+    const input = user("message_1")
+    const status = compact("message_2")
+    const internal = assistant("message_3", status.id, { agent: "compaction" })
+    const reply = assistant("message_4", input.id, { agent: "code" })
+    expect(visibleMessages([input, status, internal, reply]).map((msg) => msg.id)).toEqual([
+      input.id,
+      status.id,
+      reply.id,
+    ])
+  })
+
   it("keeps resumed replies after a persisted compaction turn", () => {
     const messages = [
       user("message_1"),
@@ -391,7 +403,7 @@ describe("messageTurns", () => {
       })),
     ).toEqual([
       { user: "message_1", assistant: ["message_2"] },
-      { user: "message_3", assistant: ["message_4", "message_5"] },
+      { user: "message_3", assistant: ["message_5"] },
     ])
   })
 
@@ -408,7 +420,7 @@ describe("messageTurns", () => {
       visibleMessages(messages, undefined, (msg) => (msg.id === "message_3" ? compact(msg.id).parts : msg.parts)).map(
         (msg) => msg.id,
       ),
-    ).toEqual(["message_1", "message_2", "message_3", "message_4", "message_5"])
+    ).toEqual(["message_1", "message_2", "message_3", "message_5"])
   })
 
   it("surfaces leading assistant output as partial turns grouped by parent", () => {

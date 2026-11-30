@@ -784,14 +784,11 @@ export namespace BackgroundProcess {
     }
     if (active.proc ? stopped(active.proc) : !alive(pid)) return
     if (process.platform === "win32") {
-      await new Promise<void>((resolve) => {
-        const child = spawn("taskkill", ["/pid", String(pid), "/f", "/t"], {
-          stdio: "ignore",
-          windowsHide: true,
-        })
-        child.once("exit", () => resolve())
-        child.once("error", () => resolve())
-      })
+      const proc = active.proc
+      if (!proc?.stdin) throw new Error("Background process runner has no owner pipe")
+      proc.stdin.end()
+      await waitExit(proc, STOP_MS)
+      if (!stopped(proc) || proc.exitCode !== 0) throw new Error("Background process shutdown could not be verified")
       return
     }
     try {
@@ -969,8 +966,11 @@ export namespace BackgroundProcess {
         throw new Error("Persistent processes for this project are managed by another Kilo process")
       await Filesystem.write(logpath, "", 0o600)
     }
+    const scoped = process.platform === "win32" && lifetime !== "persistent"
     const cmd =
-      logpath && token && control
+      scoped
+        ? BackgroundProcessRunner.command({ token: randomUUID(), shell: sh, args, cwd, log: "", control: "", scoped })
+        : logpath && token && control
         ? BackgroundProcessRunner.command({ token, shell: sh, args, cwd, log: logpath, control })
         : [sh, ...args]
     const proc = await Promise.resolve()
@@ -978,7 +978,7 @@ export namespace BackgroundProcess {
         spawn(cmd[0], cmd.slice(1), {
           cwd,
           env: env(id, token),
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: [scoped ? "pipe" : "ignore", "pipe", "pipe"],
           detached: lifetime === "persistent" || process.platform !== "win32",
           windowsHide: true,
         }),
@@ -1019,6 +1019,7 @@ export namespace BackgroundProcess {
     }
     const processes = owner(state, lifetime)
     processes.set(id, active)
+    proc.stdin?.on("error", (err) => log.warn("background process owner pipe closed", { err, id }))
     proc.stdout?.on("data", (chunk) => append(active, chunk.toString("utf-8")))
     proc.stderr?.on("data", (chunk) => append(active, chunk.toString("utf-8")))
     proc.once("error", (err) => failed(active, err))
@@ -1274,6 +1275,11 @@ export namespace BackgroundProcess {
     return { id: active.info.id, sessionID: active.info.sessionID, output: active.info.output }
   }
 
+  export async function portReleased(id: ID) {
+    const port = find(await state(), id)?.start.ready?.port
+    return port === undefined ? undefined : !(await connected(port))
+  }
+
   export async function stop(id: ID) {
     const current = await state()
     if (!find(current, id)) await adopt(current)
@@ -1291,6 +1297,28 @@ export namespace BackgroundProcess {
     const input = active.start
     await terminate(current, active, { remove: true })
     return launch(current, input, id)
+  }
+
+  export async function stopOwned(sessionID: SessionID) {
+    const current = await state()
+    const owned = Array.from(current.processes.values()).filter(
+      (active) => active.info.sessionID === sessionID && active.info.lifetime === "session" && !terminal(active.info.status),
+    )
+    return Promise.all(owned.map(async (active) => {
+      const id = active.info.id
+      try {
+        await terminate(current, active)
+        const port = active.start.ready?.port
+        const released = port === undefined || !(await connected(port))
+        return {
+          id,
+          ok: terminal(active.info.status) && released,
+          detail: active.info.status + (port === undefined ? "" : " | port " + port + (released ? " released" : " still listening")),
+        }
+      } catch (error) {
+        return { id, ok: false, detail: error instanceof Error ? error.message : String(error) }
+      }
+    }))
   }
 
   export async function stopSession(sessionID: SessionID) {

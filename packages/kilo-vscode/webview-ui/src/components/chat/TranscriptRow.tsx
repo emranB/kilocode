@@ -1,6 +1,9 @@
 import { type Component, Show, createEffect } from "solid-js"
 import { DiffChanges } from "@kilocode/kilo-ui/diff-changes"
 import { Icon } from "@kilocode/kilo-ui/icon"
+import { Button } from "@kilocode/kilo-ui/button"
+import { Dialog } from "@kilocode/kilo-ui/dialog"
+import { useDialog } from "@kilocode/kilo-ui/context/dialog"
 import { useI18n } from "@kilocode/kilo-ui/context/i18n"
 import type { AssistantMessage as SDKAssistantMessage, Part as SDKPart, SnapshotFileDiff } from "@kilocode/sdk/v2"
 import type { TranscriptRow } from "../../context/transcript-rows"
@@ -37,6 +40,34 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
   const vscode = useVSCode()
   const feedback = useFeedback()
   const i18n = useI18n()
+  const dialog = useDialog()
+
+  const checkpoint = (messageID: string) => {
+    const id = session.currentSessionID()
+    if (!id || props.readonly || session.status() !== "idle") return
+    dialog.show(() => (
+      <Dialog
+        title={language.t("sovereign.checkpoint.restore")}
+        description={language.t("sovereign.checkpoint.description")}
+        fit
+      >
+        <div class="sovereign-checkpoint-actions">
+          <Button variant="secondary" onClick={() => dialog.close()}>
+            {language.t("common.cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            onClick={() => {
+              dialog.close()
+              if (session.currentSessionID() === id && session.status() === "idle") session.revertSession(messageID)
+            }}
+          >
+            {language.t("sovereign.checkpoint.restore")}
+          </Button>
+        </div>
+      </Dialog>
+    ))
+  }
 
   createEffect(() => session.hydrateParts([props.row.message.id]))
 
@@ -83,14 +114,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
                   ? () => session.deleteQueuedMessage(row().message.sessionID, row().message.id)
                   : undefined
               }
-              onRevert={
-                row().answered
-                  ? () => {
-                      if (session.status() !== "idle") return
-                      session.revertSession(row().message.id)
-                    }
-                  : undefined
-              }
+              onRevert={row().answered && !props.readonly ? () => checkpoint(row().message.id) : undefined}
             />
           </div>
         )}
@@ -148,6 +172,18 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
                   <Icon name="chevron-right" size="small" />
                 </span>
               </button>
+              <Show when={!props.readonly}>
+                <Button
+                  class="sovereign-turn-checkpoint"
+                  variant="ghost"
+                  size="small"
+                  disabled={session.status() !== "idle"}
+                  title={session.status() !== "idle" ? language.t("revert.disabled.agentBusy") : undefined}
+                  onClick={() => checkpoint(row().message.id)}
+                >
+                  {language.t("sovereign.checkpoint.restore")}
+                </Button>
+              </Show>
             </div>
           </Show>
         )}

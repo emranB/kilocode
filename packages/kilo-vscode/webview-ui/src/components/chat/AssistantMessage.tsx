@@ -40,6 +40,8 @@ import { color as timelineColor } from "../../utils/timeline/colors"
 import type { Part as TimelinePart, QuestionRequest } from "../../types/messages"
 import type { TimelineHighlight } from "../../utils/timeline/highlight"
 import { Tooltip } from "@kilocode/kilo-ui/tooltip"
+import { Button } from "@kilocode/kilo-ui/button"
+import { useVSCode } from "../../context/vscode"
 import { QuestionDock } from "./QuestionDock"
 import { SuggestBar } from "./SuggestBar"
 import { toolDefaultOpen } from "./tool-default-open"
@@ -170,6 +172,27 @@ type ToolStateProps = {
   status?: string
 }
 
+function VerificationCard(props: { part: ToolPart }) {
+  const state = () => props.part.state as ToolStateProps
+  const checks = () => (state().metadata?.checks ?? []) as { name: string; passed: boolean; output: string }[]
+  return (
+    <section class="sovereign-verification" aria-label="Project verification">
+      <strong>Project verification</strong>
+      <For each={checks()}>
+        {(check) => (
+          <details>
+            <summary>{check.name[0]?.toUpperCase() + check.name.slice(1)} · {check.passed ? "Passed" : "Failed"}</summary>
+            <pre>{check.output}</pre>
+          </details>
+        )}
+      </For>
+      <Show when={checks().length === 0}>
+        <span role="status">{state().output ?? (state().status === "error" ? "Verification failed" : "Waiting for check results")}</span>
+      </Show>
+    </section>
+  )
+}
+
 function TodoToolCard(props: { part: ToolPart }) {
   const render = ToolRegistry.render(props.part.tool)
   const state = () => props.part.state as ToolStateProps
@@ -254,6 +277,7 @@ function ThroughputBadge(props: { metrics: { generation?: number } }) {
 
 export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
   const data = useData()
+  const vscode = useVSCode()
   const session = useSession()
   const display = useDisplay()
   const language = useLanguage()
@@ -468,6 +492,42 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
                     }
                   >
                     {(req) => <QuestionDock request={req()} />}
+                  </Show>
+                  <Show when={part.type === "tool" && part.tool === "background_process" &&
+                    part.state.input.action === "verify_project"}>
+                    <VerificationCard part={part as unknown as ToolPart} />
+                  </Show>
+                  <Show when={!props.readonly && part.type === "tool" && part.tool === "background_process" &&
+                    part.state.input.action === "start" && part.state.status === "completed" &&
+                    part.state.metadata?.status === "ready"}>
+                    <Button size="small" variant="ghost" onClick={() => vscode.postMessage({
+                      type: "stopAgentServices", sessionID: props.message.sessionID,
+                    })}>Stop Services</Button>
+                  </Show>
+                  <Show
+                    when={
+                      !props.readonly &&
+                      part.type === "tool" &&
+                      (part.tool === "bash" ||
+                        (part.tool === "background_process" &&
+                          (part.state.input.action === "start" || part.state.input.action === "monitor"))) &&
+                      (part.state.status === "running" || part.state.status === "completed")
+                    }
+                  >
+                    <Button
+                      size="small"
+                      variant="ghost"
+                      onClick={() =>
+                        vscode.postMessage({
+                          type: "openAgentCommand",
+                          sessionID: props.message.sessionID,
+                          messageID: props.message.id,
+                          partID: part.id,
+                        })
+                      }
+                    >
+                      Open Command Terminal
+                    </Button>
                   </Show>
                 </div>
               </div>

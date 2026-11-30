@@ -14,6 +14,10 @@ const sessionID = SessionID.make("ses_mode")
 const model = { providerID: ProviderV2.ID.make("openai"), modelID: ModelV2.ID.make("gpt-4") }
 
 const code = { name: "code", native: true, permission: Permission.fromConfig({ "*": "allow" }) }
+const scopedCode = {
+  ...code,
+  permission: Permission.fromConfig({ "*": "deny", edit: { "*": "deny", "server/*": "allow" } }),
+}
 const ask = { name: "ask", native: true, permission: Permission.fromConfig({ "*": "deny", read: "allow", edit: "deny" }) }
 const audit = {
   name: "security-audit",
@@ -101,6 +105,10 @@ describe("KiloModeReminders.transition", () => {
     expect(text).not.toContain("cannot modify files")
   })
 
+  test("native code with scoped write permissions gets a neutral hint", () => {
+    expect(KiloModeReminders.transition({ current: scopedCode, prior: "ask" })).toContain(KiloModeReminders.NEUTRAL)
+  })
+
   test("capability follows permissions for an organization-overridden ask", () => {
     expect(KiloModeReminders.transition({ current: openAsk, prior: "code" })).toContain(KiloModeReminders.WRITABLE)
   })
@@ -180,6 +188,24 @@ describe("KiloModeReminders.apply", () => {
 
     expect(texts(back)).toHaveLength(2)
     expect(stored).toHaveLength(1)
+  })
+
+  test("continuing in Code after compaction does not announce an agent switch", async () => {
+    const start = user("code", "Implement it.")
+    const later = user("code", "Continue.")
+    await apply(
+      [start, assistant("code", start.info.id), assistant("compaction", start.info.id), later],
+      scopedCode,
+    )
+    expect(texts(later)).toEqual(["Continue."])
+  })
+
+  test("a real switch after compaction uses the preceding working agent", async () => {
+    const start = user("ask", "Explain it.")
+    const later = user("code", "Implement it.")
+    await apply([start, assistant("ask", start.info.id), assistant("compaction", start.info.id), later], scopedCode)
+    expect(texts(later).at(-1)).toContain("changed from ask to code")
+    expect(texts(later).at(-1)).toContain(KiloModeReminders.NEUTRAL)
   })
 
   test("no reminder on later turns with the same agent", async () => {
