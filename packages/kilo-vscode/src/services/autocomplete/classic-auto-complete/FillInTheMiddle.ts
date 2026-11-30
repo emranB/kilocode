@@ -8,6 +8,7 @@ import {
 import { getProcessedSnippets } from "./getProcessedSnippets"
 import { codestralTemplate } from "../continuedev/core/autocomplete/templating/AutocompleteTemplate"
 import { generateFim } from "../fim"
+import { DEFAULT_AUTOCOMPLETE_MODEL } from "../../../shared/autocomplete-models"
 import type { KiloConnectionService } from "../../cli-backend"
 
 export type { FimAutocompletePrompt, FimCompletionResult }
@@ -33,7 +34,7 @@ export class FimPromptBuilder {
     const prunedSuffix = helper.prunedSuffix
 
     let formattedPrefix = prunedPrefixRaw
-    if (prunedSuffix) {
+    if (prunedSuffix && this.contextProvider.modelId !== DEFAULT_AUTOCOMPLETE_MODEL.id) {
       const [compiledPrefix] = codestralTemplate.compilePrefixSuffix(
         prunedPrefixRaw,
         prunedSuffix,

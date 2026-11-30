@@ -3,6 +3,7 @@ import type { DiffFile } from "../types"
 export interface DiffSourceCapabilities {
   revert: boolean
   comments: boolean
+  review?: boolean
 }
 
 /**
@@ -58,6 +59,8 @@ export interface DiffSource {
    * content on demand.
    */
   fetchFile?(file: string): Promise<DiffFile | null>
+
+  review?(decision: import("../shared/turn-review").ReviewDecision): Promise<void>
 
   revert?(file: string): Promise<{ ok: boolean; message: string }>
 

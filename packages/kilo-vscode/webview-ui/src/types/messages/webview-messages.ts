@@ -1363,6 +1363,15 @@ export interface DiffViewerRevertFileRequest {
   file: string
 }
 
+export interface ReviewTurnChangesMessage {
+  type: "diffViewer.review"
+  requestId: number
+  action: "accept" | "reject"
+  file?: string
+  line?: string
+}
+
+
 export interface DiffViewerRequestFileRequest {
   type: "diffViewer.requestFile"
   file: string
@@ -1979,6 +1988,7 @@ export type WebviewMessage =
   | DiffViewerSetDiffStyleRequest
   | DiffViewerSetMarkdownRenderRequest
   | DiffViewerRevertFileRequest
+  | ReviewTurnChangesMessage
   | DiffViewerRequestFileRequest
   | DiffViewerCloseRequest
   | DiffViewerRequestBranchesRequest

@@ -77,34 +77,42 @@ export function PopupSelector<T extends ValidComponent = ValidComponent>(props: 
   createEffect(() => {
     if (!rest.open) return
 
-    setPanelW(document.documentElement.clientWidth)
+    let frame = 0
+    const measure = () => {
+      setPanelW(document.documentElement.clientWidth)
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLElement>("[data-component='popover-content'].popup-selector")
+        const raw = el && getComputedStyle(el).getPropertyValue("--kb-popper-content-available-height")
+        const height = raw ? parseFloat(raw) : NaN
+        setPanelH(Number.isFinite(height) ? height : undefined)
+      })
+    }
 
-    const id = requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLElement>("[data-component='popover-content']")
-      if (!el) return
-      const raw = getComputedStyle(el).getPropertyValue("--kb-popper-content-available-height")
-      const val = parseFloat(raw)
-      if (!isNaN(val)) setPanelH(val)
+    measure()
+    window.addEventListener("resize", measure)
+    onCleanup(() => {
+      window.removeEventListener("resize", measure)
+      cancelAnimationFrame(frame)
     })
-    onCleanup(() => cancelAnimationFrame(id))
   })
 
   const popoverW = createMemo(() => {
     const preferred = local.expanded ? local.preferredExpandedWidth : local.preferredWidth
     const pad = local.padding ?? 8
-    const max = panelW() - pad * 2
+    const max = Math.max(0, panelW() - pad * 2)
     if (preferred === undefined) return { max }
-    return { width: Math.max(local.minWidth ?? 100, Math.min(preferred, max)), max }
+    return { width: Math.min(max, Math.max(local.minWidth ?? 100, preferred)), max }
   })
 
   const bodyH = createMemo(() => {
     const preferred = local.expanded ? local.preferredExpandedHeight : local.preferredHeight
     const h = panelH()
     // 26px = 2px border + 24px popover-body padding (12px top + 12px bottom)
-    const max = h !== undefined ? h - 26 : undefined
-    if (preferred === undefined) return max !== undefined ? Math.max(local.minHeight ?? 100, max) : undefined
+    const max = h !== undefined ? Math.max(0, h - 26) : undefined
+    if (preferred === undefined) return max !== undefined ? max : undefined
     if (max === undefined) return preferred
-    return Math.max(local.minHeight ?? 100, Math.min(preferred, max))
+    return Math.min(max, Math.max(local.minHeight ?? 100, preferred))
   })
 
   return (

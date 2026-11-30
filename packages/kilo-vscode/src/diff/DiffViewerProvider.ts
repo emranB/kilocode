@@ -366,6 +366,17 @@ export class DiffViewerProvider implements vscode.Disposable {
     "diffViewer.setMarkdownRender": (msg) => {
       if (typeof msg.render === "boolean") void setDiffMarkdownRender(msg.render)
     },
+    "diffViewer.review": (msg) => {
+      const action = msg.action
+      const file = typeof msg.file === "string" ? msg.file : undefined
+      const line = typeof msg.line === "string" ? msg.line : undefined
+      if ((action !== "accept" && action !== "reject") || (line && !file) || typeof msg.requestId !== "number") return
+      const panel = this.panel
+      const controller = this.controller
+      if (!panel || !controller) return
+      const result = (error?: string) => panel.webview.postMessage({ type: "diffViewer.reviewResult", requestId: msg.requestId, error })
+      void controller.review({ action, file, line }).then(() => result(), (error: Error) => result(error.message))
+    },
     "diffViewer.revertFile": (msg) => {
       if (typeof msg.file === "string") void this.controller?.revertFile(msg.file)
     },

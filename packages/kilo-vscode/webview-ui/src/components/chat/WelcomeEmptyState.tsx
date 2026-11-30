@@ -1,13 +1,10 @@
-import { type Component, type JSX, createSignal, For, Show } from "solid-js"
+import { type Component, type JSX, For, Show } from "solid-js"
 import { Icon } from "@kilocode/kilo-ui/icon"
-import { AnimatedKiloLogo, reduced } from "../brand/AnimatedKiloLogo"
-import { useDialog } from "@kilocode/kilo-ui/context/dialog"
 import { useSession } from "../../context/session"
 import { useLanguage } from "../../context/language"
 import { recentSessions } from "../../context/session-utils"
 import type { SessionInfo } from "../../types/messages"
 import { formatRelativeDate } from "../../utils/date"
-import { FeedbackDialog } from "./FeedbackDialog"
 import { WorkspaceScopeHint } from "./WorkspaceScopeHint"
 
 interface WelcomeEmptyStateProps {
@@ -17,53 +14,20 @@ interface WelcomeEmptyStateProps {
   footer?: JSX.Element
 }
 
-/**
- * Square Kilo mark. Hover rotates the mark and crossfades to the yellow Lottie animation,
- * matching Kilo Cloud's header logo. The player mounts on first hover so the WASM renderer
- * never delays the empty state; the static mark stays visible until the player can draw, so a
- * slow or failed load never leaves an empty square.
- */
 export const KiloLogo = () => {
   const icons = (window as { ICONS_BASE_URI?: string }).ICONS_BASE_URI || ""
-  const light =
-    document.body.classList.contains("vscode-light") || document.body.classList.contains("vscode-high-contrast-light")
-  const file = light ? "kilo-light.svg" : "kilo-dark.svg"
-  const [hover, setHover] = createSignal(false)
-  const [ready, setReady] = createSignal(false)
-  const [mounted, setMounted] = createSignal(false)
-
-  return (
-    <div
-      class="kilo-logo"
-      classList={{ "kilo-logo-hover": hover(), "kilo-logo-ready": hover() && ready() }}
-      onMouseEnter={() => {
-        if (reduced()) return
-        setMounted(true)
-        setHover(true)
-      }}
-      onMouseLeave={() => setHover(false)}
-    >
-      <Show when={mounted()}>
-        <div class="kilo-logo-layer kilo-logo-animated">
-          <AnimatedKiloLogo playing={hover() && ready()} onReady={setReady} />
-        </div>
-      </Show>
-      <div class="kilo-logo-layer kilo-logo-static">
-        <img src={`${icons}/${file}`} alt="Kilo Code" />
-      </div>
-    </div>
-  )
+  return <img class="sovereign-agent-mark" src={`${icons}/sovereign-agent.png`} alt="" />
 }
 
 export const WelcomeEmptyState: Component<WelcomeEmptyStateProps> = (props) => {
   const session = useSession()
   const language = useLanguage()
-  const dialog = useDialog()
   const recent = () => recentSessions(props.sessions?.() ?? session.sessions())
 
   return (
     <div class="message-list-empty">
       <KiloLogo />
+      <h2 class="sovereign-agent-heading">Sovereign Agent</h2>
       <p class="kilo-about-text">{language.t("session.messages.welcome")}</p>
       <WorkspaceScopeHint />
       <Show when={recent().length > 0 && props.onSelectSession}>
@@ -87,10 +51,6 @@ export const WelcomeEmptyState: Component<WelcomeEmptyStateProps> = (props) => {
           </Show>
         </div>
       </Show>
-      <button class="feedback-button" onClick={() => dialog.show(() => <FeedbackDialog />)}>
-        <Icon name="bubble-5" size="small" />
-        {language.t("feedback.button")}
-      </button>
       {props.footer}
     </div>
   )

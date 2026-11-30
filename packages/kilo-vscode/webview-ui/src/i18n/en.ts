@@ -300,7 +300,7 @@ export const dict = {
     "This runs the whole command with filesystem and network restrictions removed, for this command only. Git must write to .git, which is read-only in the sandbox and outside the worktree in a linked worktree. Bash allow rules and auto-approve never approve this prompt automatically.",
   "ui.permission.manageAutoApprove": "Manage Auto-Approve Rules",
   "ui.permission.reject": "Reject",
-  "ui.permission.feedbackPlaceholder": "Tell Kilo what to do differently",
+  "ui.permission.feedbackPlaceholder": "Tell the agent what to do differently",
   "ui.permission.feedbackHint": "Enter to reject, Esc to cancel",
   "ui.permission.doomLoop.prompt": "Potential loop detected for the {{tool}} tool. Continue running?",
   "ui.permission.doomLoop.rule": "Continue {{tool}} calls",
@@ -552,7 +552,7 @@ export const dict = {
   "feedback.dialog.github": "Report an issue on GitHub",
   "feedback.dialog.discord": "Join our Discord community",
   "feedback.dialog.support": "Customer Support",
-  "workStyle.onboarding.welcome": "Welcome to Kilo",
+  "workStyle.onboarding.welcome": "Sovereign Agent",
   "workStyle.onboarding.title": "Choose how you want to work",
   "workStyle.onboarding.settingsNote": "You can change these options anytime in",
   "workStyle.onboarding.settings": "Settings.",
@@ -562,7 +562,7 @@ export const dict = {
   "workStyle.choice.visibility": "Visibility",
   "workStyle.choice.human-in-the-loop.eyebrow": "Human in the Loop",
   "workStyle.choice.human-in-the-loop.title": "Review first",
-  "workStyle.choice.human-in-the-loop.description": "Kilo pauses and shows you its plan as it works.",
+  "workStyle.choice.human-in-the-loop.description": "The agent pauses and shows you its plan as it works.",
   "workStyle.choice.human-in-the-loop.permissions": "Asks before editing files or running commands.",
   "workStyle.choice.human-in-the-loop.bash": "Asks for permission when running all terminal commands.",
   "workStyle.choice.human-in-the-loop.visibility": "Expands reasoning, commands, and edits for review.",
@@ -583,7 +583,7 @@ export const dict = {
   "deviceAuth.toast.codeCopied": "Code copied to clipboard",
   "deviceAuth.toast.errorCopied": "Error copied to clipboard",
   "deviceAuth.status.initiating": "Starting login...",
-  "deviceAuth.title": "Sign in to Kilo Code",
+  "deviceAuth.title": "Sign in to Sovereign Agent",
   "deviceAuth.step1": "Step 1: Open this URL",
   "deviceAuth.action.copyUrl": "Copy URL",
   "deviceAuth.action.openBrowser": "Open Browser",
@@ -609,7 +609,7 @@ export const dict = {
   "profile.expired": "Your Kilo login has expired or was revoked. Sign in again to continue.",
   "profile.unavailable": "Couldn't load your Kilo profile. Kilo may be unreachable right now.",
   "profile.stale": "Couldn't refresh your profile. Showing the last loaded details.",
-  "profile.action.login": "Login with Kilo Code",
+  "profile.action.login": "Login with Sovereign Agent",
   "profile.balance.title": "Balance",
   "profile.balance.refresh": "Refresh balance",
   "profile.usage.title": "Plans & usage",
@@ -712,11 +712,11 @@ export const dict = {
   "settings.indexing.tuning.description": "Advanced search and batching parameter.",
   "settings.experimental.title": "Experimental",
   "settings.language.title": "Language",
-  "settings.aboutKiloCode.title": "About Kilo Code",
+  "settings.aboutKiloCode.title": "About Sovereign Agent",
 
   "session.messages.welcome":
-    "Kilo Code is an AI coding assistant. Ask it to build features, fix bugs, or explain your codebase.",
-  "session.workspaceScope.description": "Kilo chat uses only “{{folder}}”, the first folder in this workspace.",
+    "Ask Sovereign Agent to explore your workspace, make a change, or review your code.",
+  "session.workspaceScope.description": "Sovereign Agent uses only “{{folder}}”, the first folder in this workspace.",
   "session.workspaceScope.alternatives":
     "To work with another folder, open it in its own window or add it as a project in Agent Manager.",
   "session.workspaceScope.dismiss": "Dismiss workspace scope hint",
@@ -759,7 +759,7 @@ export const dict = {
   "session.costAlert.question":
     "This session just went above your {{limit}} per-session alert threshold and cost {{cost}}. Keep going?",
   "session.costAlert.stop": "Stop",
-  "sidebar.topBar.label": "Kilo Code navigation",
+  "sidebar.topBar.label": "Sovereign Agent navigation",
   "sidebar.topBar.newTask": "New Task",
   "sidebar.topBar.history": "History",
   "sidebar.topBar.agentManager": "Agent Manager",
@@ -866,7 +866,7 @@ export const dict = {
   "settings.browser.headless.description": "Run in headless mode (no visible browser window).",
 
   "settings.language.description":
-    'Choose the language for the Kilo Code UI. "Auto" uses your VS Code display language.',
+    'Choose the language for the Sovereign Agent UI. "Auto" uses your editor display language.',
   "settings.language.auto": "Auto (VS Code language)",
   "settings.language.current": "Current:",
 
@@ -974,7 +974,7 @@ export const dict = {
   "browserTab.disabled": "The Integrated Browser is disabled. Enable it in Kilo Settings > Experimental.",
   "settings.experimental.browserLinks.title": "Open links in",
   "settings.experimental.browserLinks.description":
-    "Choose where web links open from Kilo chats. Requires the Integrated Browser.",
+    "Choose where web links open from Sovereign Agents. Requires the Integrated Browser.",
   "settings.experimental.browserLinks.external": "System browser",
   "settings.experimental.browserLinks.integrated": "Integrated Browser",
   "settings.experimental.conversationPromptHistory.title": "Per-Conversation Prompt History",

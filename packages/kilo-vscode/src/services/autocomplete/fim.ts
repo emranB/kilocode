@@ -4,6 +4,51 @@ import { getAutocompleteModelById } from "../../shared/autocomplete-models"
 
 const FIM_MAX_TOKENS = 256
 
+async function generateLocalFim(
+  options: Record<string, unknown> | undefined,
+  modelId: string,
+  prefix: string,
+  suffix: string,
+  onChunk: (text: string) => void,
+  signal?: AbortSignal,
+): Promise<ResponseMetaData> {
+  const base = typeof options?.baseURL === "string" ? options.baseURL : "http://127.0.0.1:11434/v1"
+  const url = new URL(base)
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Invalid Ollama endpoint")
+  url.pathname = url.pathname.replace(/\/v1\/?$/, "").replace(/\/$/, "") + "/api/generate"
+  url.hash = ""
+  url.search = ""
+  const deadline = AbortSignal.timeout(45000)
+  const response = await fetch(url, {
+    method: "POST",
+    redirect: "error",
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    headers: {
+      "Content-Type": "application/json",
+      ...(typeof options?.apiKey === "string" ? { Authorization: `Bearer ${options.apiKey}` } : {}),
+    },
+    body: JSON.stringify({
+      model: modelId,
+      system: "Complete the code at the cursor. Return only the missing code without Markdown.",
+      prompt: JSON.stringify({ beforeCursor: prefix, afterCursor: suffix }),
+      think: false,
+      stream: false,
+      options: { temperature: 0, num_predict: 96 },
+    }),
+  })
+  if (!response.ok) throw new Error(`Ollama completion failed (HTTP ${response.status})`)
+  const completion = (await response.json()) as { response?: string; prompt_eval_count?: number; eval_count?: number }
+  if (typeof completion.response === "string" && !signal?.aborted) onChunk(completion.response)
+  return {
+    cost: 0,
+    inputTokens: completion.prompt_eval_count ?? 0,
+    outputTokens: completion.eval_count ?? 0,
+    cacheWriteTokens: 0,
+    cacheReadTokens: 0,
+  }
+}
+
+
 /**
  * Generate a FIM (Fill-in-the-Middle) completion via the CLI backend.
  * Uses the SDK's kilo.fim() SSE endpoint which handles auth and streaming.
@@ -20,6 +65,26 @@ export async function generateFim(
 ): Promise<ResponseMetaData> {
   const client = await connectionService.getClientAsync()
   const info = getAutocompleteModelById(modelId)
+  if (info.providerID === "ollama") {
+    const config = (await client.config.get()).data
+    if (config?.disabled_providers?.includes("ollama") ||
+        (config?.enabled_providers && !config.enabled_providers.includes("ollama"))) {
+      return { cost: 0, inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0 }
+    }
+    return generateLocalFim(config?.provider?.ollama?.options, info.requestModel, prefix, suffix, onChunk, signal)
+  }
+
+  return generateHostedFim(client, info, prefix, suffix, onChunk, signal)
+}
+
+async function generateHostedFim(
+  client: Awaited<ReturnType<KiloConnectionService["getClientAsync"]>>,
+  info: ReturnType<typeof getAutocompleteModelById>,
+  prefix: string,
+  suffix: string,
+  onChunk: (text: string) => void,
+  signal?: AbortSignal,
+): Promise<ResponseMetaData> {
   let cost = 0
   let inputTokens = 0
   let outputTokens = 0

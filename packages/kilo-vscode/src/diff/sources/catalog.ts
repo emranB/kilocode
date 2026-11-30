@@ -72,6 +72,7 @@ export class DiffSourceCatalog implements vscode.Disposable {
   // Lazily created git ops for branch listing / auto base resolution. The
   // worktree source has its own GitOps for diff operations; this one is
   // owned by the catalog so it survives source swaps.
+  private readonly turnReviews = new Map<string, import("../shared/turn-review").TurnReview>()
   private branchGit: GitOps | undefined
   private branchOutput: vscode.OutputChannel | undefined
   private attributeGit: GitOps | undefined
@@ -125,7 +126,12 @@ export class DiffSourceCatalog implements vscode.Disposable {
       if (!sessionId || !messageId) {
         throw new Error(`DiffSourceCatalog.build: malformed turn id "${id}" (expected turn:<sessionId>:<messageId>)`)
       }
-      return createTurnDiffSource(sessionId, messageId, this.turnFetch, dir, generated)
+      return createTurnDiffSource(sessionId, messageId, this.turnFetch, dir, generated, this.turnReviews, async () => {
+        const { data } = await this.connection.getClient().session.status({ directory: dir }, { throwOnError: true })
+        if (Object.values(data ?? {}).some((status) => status.type !== "idle")) {
+          throw new Error("Wait for the active agent runs to finish before rejecting changes")
+        }
+      })
     }
 
     if (id.startsWith(SESSION_PREFIX)) {
@@ -164,6 +170,7 @@ export class DiffSourceCatalog implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.turnReviews.clear()
     this.branchGit?.dispose()
     this.branchGit = undefined
     this.attributeGit?.dispose()

@@ -144,6 +144,12 @@ export class SourceController {
     await this.activate(id)
   }
 
+  async review(decision: import("./shared/turn-review").ReviewDecision) {
+    const source = this.active
+    if (!source?.review) throw new Error("Open the changes for a completed agent turn to review them")
+    await source.review(decision)
+  }
+
   async revertFile(file: string): Promise<void> {
     const source = this.active
     if (!source?.revert) {

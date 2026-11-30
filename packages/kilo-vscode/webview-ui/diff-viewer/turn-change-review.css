@@ -1,0 +1,48 @@
+.turn-review {
+  flex: 0 1 auto;
+  max-height: 45vh;
+  overflow: auto;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+.turn-review header, .turn-review-actions, .turn-review-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.turn-review header, .turn-review-row {
+  justify-content: space-between;
+  min-height: 32px;
+}
+.turn-review-actions {
+  flex: 0 0 auto;
+}
+.turn-review-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.turn-review-row {
+  padding: 2px 8px;
+  background: var(--vscode-diffEditor-insertedLineBackground, #24452b);
+}
+.turn-review-row[data-kind="deletion"] {
+  background: var(--vscode-diffEditor-removedLineBackground, #5a2a30);
+}
+.turn-review-gutter {
+  white-space: nowrap;
+}
+.turn-review-row code {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.turn-review p {
+  margin: 4px 0;
+}

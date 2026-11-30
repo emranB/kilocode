@@ -154,6 +154,7 @@ export interface DiffImage {
 
 // Shared FileDiff shape (matches Snapshot.FileDiff from CLI backend)
 export interface WorktreeFileDiff {
+  reviewDecisions?: Record<string, "accept" | "reject">
   file: string
   before: string
   after: string

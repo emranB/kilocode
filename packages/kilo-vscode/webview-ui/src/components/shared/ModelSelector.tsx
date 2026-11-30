@@ -934,7 +934,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
               const h = bodyH()
               if (h === undefined) return
               const chrome = (searchWrapperRef?.offsetHeight ?? 0) + (splitterRef?.offsetHeight ?? 0)
-              setPreviewHeight((h - chrome) / 2)
+              setPreviewHeight(Math.max(0, (h - chrome) / 2))
             })
             return (
               <div

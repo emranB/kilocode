@@ -13,6 +13,7 @@ import { Button } from "@kilocode/kilo-ui/button"
 import { Spinner } from "@kilocode/kilo-ui/spinner"
 import { ThemeProvider } from "@kilocode/kilo-ui/theme"
 import { Toast } from "@kilocode/kilo-ui/toast"
+import { TurnChangeReview } from "./TurnChangeReview"
 import { FullScreenDiffView } from "./FullScreenDiffView"
 import { mergeWorktreeDiffs, resolveDiffFile } from "./diff-state"
 import { LanguageProvider, useLanguage } from "../src/context/language"
@@ -414,6 +415,11 @@ const DiffViewerContent: Component = () => {
       </Show>
       <DiffViewerNoticeBanner text={noticeText()} role="status" />
       <DiffViewerNoticeBanner text={prError()} role="alert" />
+      <Show when={!prMode() && capabilities()?.review && diffs().length > 0}>
+        <Show when={currentSourceId()} keyed>
+          {(scope) => <TurnChangeReview scope={scope} files={diffs()} />}
+        </Show>
+      </Show>
       <FullScreenDiffView
         diffs={activeDiffs()}
         loading={activeLoading()}
