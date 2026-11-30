@@ -574,6 +574,14 @@ export interface SpeechToTextModelsLoadedMessage {
   seq: number
 }
 
+export interface OllamaPullUpdatedMessage {
+  type: "ollamaPullUpdated"
+  modelID: string
+  state: "running" | "installed" | "error" | "cancelled"
+  message: string
+  percent?: number
+}
+
 export interface ProvidersLoadedMessage {
   type: "providersLoaded"
   providers: Record<string, Provider>
@@ -1939,6 +1947,7 @@ export type ExtensionMessage =
   | ImageModelsLoadedMessage
   | SpeechToTextModelsLoadedMessage
   | ProvidersLoadedMessage
+  | OllamaPullUpdatedMessage
   | { type: "providersLoading" }
   | { type: "providersReset" }
   | AgentsLoadedMessage

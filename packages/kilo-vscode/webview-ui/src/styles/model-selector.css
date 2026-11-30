@@ -426,8 +426,7 @@
 }
 
 .model-selector-item.keyboard-focused {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: -1px;
+  box-shadow: inset 2px 0 var(--vscode-focusBorder);
 }
 
 .model-selector-item.active {
@@ -510,7 +509,12 @@
 }
 
 .model-selector-item-provider-tag {
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 35%;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--kilo-font-size-10);
   color: var(--vscode-descriptionForeground);
   opacity: 0.8;
@@ -687,4 +691,83 @@
 
 .mode-switcher-item.selected .mode-switcher-item-desc {
   color: inherit;
+}
+
+.model-selector-footer {
+  order: 4;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 5px 8px;
+  border-top: 1px solid var(--vscode-editorWidget-border);
+  background: var(--vscode-editorWidget-background);
+}
+
+.model-selector-footer button,
+.model-selector-download {
+  min-width: 25px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--vscode-foreground);
+  font: inherit;
+  font-size: var(--kilo-font-size-11);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.model-selector-footer button:hover,
+.model-selector-download:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.model-selector-footer button:focus-visible,
+.model-selector-download:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.model-selector-download {
+  flex: 0 0 auto;
+  align-self: center;
+  color: var(--vscode-textLink-foreground);
+}
+
+.model-selector-download[data-downloading] {
+  font-variant-numeric: tabular-nums;
+}
+
+.model-selector-item[aria-disabled="true"] {
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-selector-popover,
+  .model-selector-body {
+    transition: none;
+  }
+}
+
+.model-selector-download-status {
+  order: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: var(--kilo-font-size-11);
+}
+
+.model-selector-download-status span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

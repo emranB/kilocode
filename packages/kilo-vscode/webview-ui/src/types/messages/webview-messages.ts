@@ -257,6 +257,11 @@ export interface SelectSourceRequest {
   id: string
 }
 
+export interface OllamaPullMessage {
+  type: "pullOllamaModel" | "cancelOllamaPull"
+  modelID: string
+}
+
 export interface RequestProvidersMessage {
   type: "requestProviders"
 }
@@ -1378,7 +1383,6 @@ export interface ReviewTurnChangesMessage {
   line?: string
 }
 
-
 export interface DiffViewerRequestFileRequest {
   type: "diffViewer.requestFile"
   file: string
@@ -1842,6 +1846,8 @@ export type WebviewMessage =
   | AgentManagerFocusChangedRequest
   | SelectSourceRequest
   | RequestProvidersMessage
+  | OllamaPullMessage
+  | { type: "addOllamaModel" }
   | CompactRequest
   | RequestAgentsMessage
   | RequestSkillsMessage

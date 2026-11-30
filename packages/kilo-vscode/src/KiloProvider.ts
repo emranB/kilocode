@@ -165,7 +165,7 @@ import {
   resolveStoredKey,
 } from "./provider-actions"
 import type { StoredProviderKey } from "./provider-actions"
-import { ollamaAvailability } from "./shared/ollama-availability"
+import { isOllamaModelTag, ollamaAvailability, pullOllamaModel } from "./shared/ollama-availability"
 import { createCatalogRetry } from "./kilo-provider/catalog-retry"
 import { AnacondaDesktopBridge } from "./anaconda-desktop/bridge"
 import { fetchOpenAIModels, FetchModelsError } from "./shared/fetch-models"
@@ -446,6 +446,7 @@ function withGlobalSpeechToTextMessage(message: unknown): unknown {
 }
 
 export class KiloProvider implements vscode.WebviewViewProvider, TelemetryPropertiesProvider {
+  private readonly ollamaDownloads = new Map<string, AbortController>()
   public static readonly viewType = "kilo-code.SidebarProvider"
   private readonly instanceId = crypto.randomUUID()
 
@@ -1357,14 +1358,20 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
             const directory = this.getWorkspaceDirectory(sessionID)
             try {
               const { data } = await client.backgroundProcess.list({ directory }, { throwOnError: true })
-              const services = data.filter((item) =>
-                item.sessionID === sessionID && item.lifetime === "session" &&
-                (item.status === "ready" || (item.status === "running" && item.ports.length > 0)),
+              const services = data.filter(
+                (item) =>
+                  item.sessionID === sessionID &&
+                  item.lifetime === "session" &&
+                  (item.status === "ready" || (item.status === "running" && item.ports.length > 0)),
               )
-              await Promise.all(services.map((item) =>
-                client.backgroundProcess.stop({ directory, processID: item.id }, { throwOnError: true }),
-              ))
-              void vscode.window.showInformationMessage(services.length ? "Services stopped." : "No active services found.")
+              await Promise.all(
+                services.map((item) =>
+                  client.backgroundProcess.stop({ directory, processID: item.id }, { throwOnError: true }),
+                ),
+              )
+              void vscode.window.showInformationMessage(
+                services.length ? "Services stopped." : "No active services found.",
+              )
             } catch (error) {
               void vscode.window.showErrorMessage("Could not stop all services. " + getErrorMessage(error))
             }
@@ -1586,6 +1593,22 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           return saveImage(this.getWorkspaceDirectory(this.currentSession?.id), message)
         case "requestProviders":
           this.fetchAndSendProviders().catch((e) => console.error("[Kilo New] fetchAndSendProviders failed:", e))
+          break
+        case "addOllamaModel": {
+          const tag = await vscode.window.showInputBox({
+            title: "Download an Ollama model",
+            prompt: "The weights will be saved on the configured Ollama server.",
+            placeHolder: "model:tag",
+            validateInput: (value) => (isOllamaModelTag(value.trim()) ? undefined : "Enter a valid Ollama model tag."),
+          })
+          if (tag) void this.downloadOllamaModel(tag.trim(), true)
+          break
+        }
+        case "pullOllamaModel":
+          if (typeof message.modelID === "string") void this.downloadOllamaModel(message.modelID)
+          break
+        case "cancelOllamaPull":
+          if (typeof message.modelID === "string") this.ollamaDownloads.get(message.modelID)?.abort()
           break
         case "connectProvider":
         case "authorizeProviderOAuth":
@@ -3003,6 +3026,53 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.postMessage({ type: "providersReset" })
   }
 
+  private async downloadOllamaModel(modelID: string, add = false): Promise<void> {
+    if (!isOllamaModelTag(modelID) || this.ollamaDownloads.has(modelID)) return
+    const controller = new AbortController()
+    this.ollamaDownloads.set(modelID, controller)
+    const post = (state: "running" | "installed" | "error" | "cancelled", message: string, percent?: number) => {
+      this.postMessage({ type: "ollamaPullUpdated", modelID, state, message, percent })
+    }
+    try {
+      const client = this.client
+      if (!client) throw new Error("The model backend is disconnected.")
+      const config = (await client.config.get({ directory: this.settingsDirectory() })).data
+      const ollama = config?.provider?.ollama
+      if (!ollama || (!add && !Object.hasOwn(ollama.models ?? {}, modelID))) {
+        throw new Error("This model is not configured for the current Ollama endpoint.")
+      }
+      const options = ollama.options
+      const baseURL = typeof options?.baseURL === "string" ? options.baseURL : "http://127.0.0.1:11434/v1"
+      const apiKey = typeof options?.apiKey === "string" ? options.apiKey : undefined
+      const availability = await ollamaAvailability([modelID], baseURL, apiKey)
+      controller.signal.throwIfAborted()
+      if (availability[modelID] === "unreachable") throw new Error("Cannot connect to the configured Ollama endpoint.")
+      if (availability[modelID] === "missing") {
+        post("running", "Starting download")
+        let previous = ""
+        await pullOllamaModel(baseURL, modelID, apiKey, controller.signal, (status, percent) => {
+          const key = status + ":" + percent
+          if (key === previous) return
+          previous = key
+          post("running", status, percent)
+        })
+      }
+      if (add && !Object.hasOwn(ollama.models ?? {}, modelID)) {
+        await client.global.config.update(
+          { config: { provider: { ollama: { models: { [modelID]: { name: modelID } } } } } },
+          { throwOnError: true },
+        )
+      }
+      post("installed", "Installed", 100)
+    } catch (error) {
+      if (controller.signal.aborted) post("cancelled", "Download cancelled")
+      else post("error", getErrorMessage(error) || "Model download failed.")
+    } finally {
+      this.ollamaDownloads.delete(modelID)
+      await this.fetchAndSendProviders()
+    }
+  }
+
   /** Fetch providers and send to webview. Coalesced: at most one in-flight + one queued. */
   private async fetchAndSendProviders(): Promise<void> {
     const next = ++this.providersGeneration
@@ -3042,9 +3112,9 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
             )
             providers.ollama = {
               ...ollama,
-              models: Object.fromEntries(Object.entries(ollama.models).map(([id, model]) => [
-                id, { ...model, availability: availability[id] },
-              ])),
+              models: Object.fromEntries(
+                Object.entries(ollama.models).map(([id, model]) => [id, { ...model, availability: availability[id] }]),
+              ),
             }
           }
           if (generation !== this.providersGeneration || client !== this.client) {
@@ -6410,8 +6480,12 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private followCompletedEdit(part: Parameters<typeof editPaths>[0][number], sessionID: string): void {
     const base = this.getWorkspaceDirectory(sessionID)
     const edit = part as { id?: string; state?: { output?: string } }
-    if (!edit.id || this.followedPartID === edit.id ||
-        /^(No change\.|Repeated write skipped\.)/.test(edit.state?.output ?? "")) return
+    if (
+      !edit.id ||
+      this.followedPartID === edit.id ||
+      /^(No change\.|Repeated write skipped\.)/.test(edit.state?.output ?? "")
+    )
+      return
     if (vscode.window.activeTextEditor?.document.isDirty) return
     const file = editPaths([part], base).find((item) => {
       const relative = path.relative(base, item)
@@ -6419,13 +6493,20 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     })
     if (!file) return
     this.followedPartID = edit.id
-    void vscode.workspace.openTextDocument(vscode.Uri.file(file)).then((document) => {
-      if (this.followAgent && this.currentSession?.id === sessionID && this.followedPartID === edit.id &&
-          !vscode.window.activeTextEditor?.document.isDirty) {
-        return vscode.window.showTextDocument(document, { preserveFocus: true, preview: true })
-      }
-      return undefined
-    }).then(undefined, () => undefined)
+    void vscode.workspace
+      .openTextDocument(vscode.Uri.file(file))
+      .then((document) => {
+        if (
+          this.followAgent &&
+          this.currentSession?.id === sessionID &&
+          this.followedPartID === edit.id &&
+          !vscode.window.activeTextEditor?.document.isDirty
+        ) {
+          return vscode.window.showTextDocument(document, { preserveFocus: true, preview: true })
+        }
+        return undefined
+      })
+      .then(undefined, () => undefined)
   }
 
   private refreshGitStatusFromPart(
@@ -6738,6 +6819,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.sessionDirectories.clear()
     this.owners.clear()
     this.anacondaDesktop.dispose()
+    for (const download of this.ollamaDownloads.values()) download.abort()
     for (const controller of this.retryAbortControllers.values()) controller.abort()
     this.retryAbortControllers.clear()
     this.aborts.clear()

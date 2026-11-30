@@ -10,6 +10,7 @@ import { guarded } from "../agent"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Global } from "@opencode-ai/core/global"
 import * as Log from "@opencode-ai/core/util/log"
+import { ollamaHasModel, ollamaInstalledModels } from "../../../../core/src/util/ollama"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import type { Session } from "../../session/session"
@@ -392,9 +393,10 @@ export namespace KiloTask {
   ) {
     const routing = process.env.SOVEREIGN_AUTO_SWITCH_FILE
     if (routing && input.parent.providerID === "ollama") {
-      const enabled = yield* Effect.try(() => readFileSync(routing, "utf8") === "true").pipe(
-        Effect.catch(() => Effect.succeed(false)),
-      )
+      const enabled = yield* Effect.try({
+        try: () => readFileSync(routing, "utf8").trim() === "true",
+        catch: () => undefined,
+      }).pipe(Effect.orElseSucceed(() => false))
       if (!enabled) return { model: input.parent, variant: input.variant }
     }
     const selection = input.selection ?? {}
@@ -413,7 +415,27 @@ export namespace KiloTask {
             variant: input.resume.variant === "default" ? undefined : input.resume.variant,
           }
         : yield* defaults(input)
-    if (!requested && source) return source
+    if (!requested && source) {
+      if (
+        routing &&
+        !input.resume &&
+        input.parent.providerID === "ollama" &&
+        source.model.providerID === "ollama" &&
+        source.model.modelID !== input.parent.modelID
+      ) {
+        const { options } = yield* input.provider.getProvider(input.parent.providerID)
+        const installed = yield* Effect.tryPromise(() =>
+          ollamaInstalledModels(
+            typeof options?.baseURL === "string" ? options.baseURL : undefined,
+            typeof options?.apiKey === "string" ? options.apiKey : undefined,
+          ),
+        ).pipe(Effect.orElseSucceed(() => new Set<string>()))
+        if (!ollamaHasModel(installed, source.model.modelID)) {
+          return { model: input.parent, variant: input.variant }
+        }
+      }
+      return source
+    }
     const providers = yield* input.provider.list()
     const selected = selectModel(selection, providers, source, input.parent.providerID)
     if ("error" in selected) return yield* Effect.fail(new Error(`Task ${selected.error}`))

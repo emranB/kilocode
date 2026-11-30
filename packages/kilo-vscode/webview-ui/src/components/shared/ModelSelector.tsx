@@ -31,7 +31,7 @@ import type { EnrichedModel } from "../../context/provider"
 import { useSession, SessionContext } from "../../context/session"
 import { useLanguage } from "../../context/language"
 import { useVSCode } from "../../context/vscode"
-import type { ModelSelection } from "../../types/messages"
+import type { ModelSelection, OllamaPullUpdatedMessage } from "../../types/messages"
 import { isEnterKeyCommitNotIme } from "../../utils/ime-enter"
 import {
   KILO_GATEWAY_ID,
@@ -67,7 +67,6 @@ function availabilityMessage(model: EnrichedModel | undefined) {
   if (model?.availability === "missing") return `Model ${model.id} is not installed in Ollama.`
   return ""
 }
-
 
 function modelKey(providerID: string, modelID: string) {
   return `${providerID}/${modelID}`
@@ -161,6 +160,31 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   const { connected, models, findModel, kiloUnavailable, failures, loadFailed } = useProvider()
   const language = useLanguage()
   const vscode = useVSCode()
+  const [downloads, setDownloads] = createSignal<Record<string, OllamaPullUpdatedMessage>>({})
+  onCleanup(
+    vscode.onMessage((message) => {
+      if (message.type !== "ollamaPullUpdated") return
+      setDownloads((previous) => ({ ...previous, [message.modelID]: message }))
+    }),
+  )
+  const otherDownload = createMemo(() =>
+    Object.values(downloads())
+      .reverse()
+      .find(
+        (entry) =>
+          (entry.state === "running" || entry.state === "error") &&
+          !models().some((model) => model.providerID === "ollama" && model.id === entry.modelID),
+      ),
+  )
+  const pull = (modelID: string, cancel: boolean) => {
+    if (!cancel) {
+      setDownloads((previous) => ({
+        ...previous,
+        [modelID]: { type: "ollamaPullUpdated", modelID, state: "running", message: "Connecting to Ollama" },
+      }))
+    }
+    vscode.postMessage({ type: cancel ? "cancelOllamaPull" : "pullOllamaModel", modelID })
+  }
   // Session context is optional — ModelSelectorBase is also used in Settings
   // where SessionProvider may not be mounted.
   const session = useContext(SessionContext)
@@ -192,7 +216,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   const [navigating, setNavigating] = createSignal(false)
   const [preActiveKey, setPreActiveKey] = createSignal<string | null>(null)
   const [previewKey, setPreviewKey] = createSignal<string | null>(null)
-  const [previewHeight, setPreviewHeight] = createSignal(500)
+  const [previewHeight, setPreviewHeight] = createSignal(210)
   // Per-group collapse state. Not persisted — resets every time the
   // selector mounts so groups are always expanded on reopen.
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set())
@@ -207,6 +231,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   let splitterRef: HTMLDivElement | undefined
   let listRef: HTMLDivElement | undefined
   let bodyRef: HTMLDivElement | undefined
+  let footerRef: HTMLDivElement | undefined
   let previewTimer: ReturnType<typeof setTimeout> | undefined
   let scrollFrame: number | undefined
   let pointerX: number | undefined
@@ -226,7 +251,8 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
       const delta = e.clientY - startY
       // Subtract fixed chrome (search wrapper + splitter) so the list always
       // retains at least 80px, rather than the preview consuming that space.
-      const chrome = (searchWrapperRef?.offsetHeight ?? 0) + (splitterRef?.offsetHeight ?? 0)
+      const chrome =
+        (searchWrapperRef?.offsetHeight ?? 0) + (splitterRef?.offsetHeight ?? 0) + (footerRef?.offsetHeight ?? 0)
       const max = body.offsetHeight - chrome - 80
       setPreviewHeight(Math.max(80, Math.min(max, startH + delta)))
     }
@@ -396,7 +422,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
     }
 
     const rest: ModelGroup[] = [...map.entries()]
-      .sort(([a], [b]) => providerSortKey(a) - providerSortKey(b))
+      .sort(([a], [b]) => Number(b === "ollama") - Number(a === "ollama") || providerSortKey(a) - providerSortKey(b))
       .map(([id, list]) => {
         list.sort((a, b) => a.name.localeCompare(b.name))
         return {
@@ -743,7 +769,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
     if (!row.model) return
     setRow(row.key)
     setPreviewKey(row.key)
-    pick(row.model)
+    if (!availabilityMessage(row.model)) pick(row.model)
   }
 
   function toggleFavorite(model: EnrichedModel, row: ModelRow) {
@@ -868,13 +894,18 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
           {props.description}
         </span>
       </Show>
-      <Tooltip value={unavailable() || (activeModel()?.id ?? "")} placement="top" openDelay={0} inactive={!activeModel()}>
+      <Tooltip
+        value={unavailable() || (activeModel()?.id ?? "")}
+        placement="top"
+        openDelay={0}
+        inactive={!activeModel()}
+      >
         <PopupSelector
           expanded={expanded()}
           preferredWidth={350}
           preferredExpandedWidth={450}
           preferredHeight={300}
-          preferredExpandedHeight={800}
+          preferredExpandedHeight={590}
           minHeight={200}
           placement={props.placement ?? "top-start"}
           deferDismiss={props.deferDismiss}
@@ -883,7 +914,8 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
           onOpenChange={(value) => {
             if (value && props.blocked) return
             setOpen(value)
-            if (value && activeModel()?.providerID === "ollama") vscode.postMessage({ type: "requestProviders" })
+            if (value && models().some((model) => model.providerID === "ollama"))
+              vscode.postMessage({ type: "requestProviders" })
           }}
           triggerAs={Button}
           triggerProps={{
@@ -903,7 +935,11 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
             <>
               {/* Keyed so the label remounts on change and the prompt pill can animate it. */}
               <Show when={triggerLabel()} keyed>
-                {(label) => <span class="model-selector-trigger-label" style={{ opacity: unavailable() ? 0.6 : undefined }}>{label}</span>}
+                {(label) => (
+                  <span class="model-selector-trigger-label" style={{ opacity: unavailable() ? 0.6 : undefined }}>
+                    {label}
+                  </span>
+                )}
               </Show>
               <Show when={unavailable()}>
                 <Icon name="warning-filled" size="small" />
@@ -933,7 +969,10 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
               if (!expanded()) return
               const h = bodyH()
               if (h === undefined) return
-              const chrome = (searchWrapperRef?.offsetHeight ?? 0) + (splitterRef?.offsetHeight ?? 0)
+              const chrome =
+                (searchWrapperRef?.offsetHeight ?? 0) +
+                (splitterRef?.offsetHeight ?? 0) +
+                (footerRef?.offsetHeight ?? 0)
               setPreviewHeight(Math.max(0, (h - chrome) / 2))
             })
             return (
@@ -1086,7 +1125,16 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                           const hovered = () => isSelected(row.key)
                           const preActive = () => isPreActive(row.key)
                           const starred = () => favoriteKeys().has(modelKey(model.providerID, model.id))
-                          const showSelect = () => expanded() && preActive() && !isActive(model)
+                          const showSelect = () =>
+                            expanded() && preActive() && !isActive(model) && !availabilityMessage(model)
+                          const download = () => (model.providerID === "ollama" ? downloads()[model.id] : undefined)
+                          const downloading = () => download()?.state === "running"
+                          const showDownload = () =>
+                            model.providerID === "ollama" && (downloading() || model.availability === "missing")
+                          const downloadLabel = () =>
+                            downloading()
+                              ? "Cancel download for " + sanitizeName(model.name)
+                              : "Download " + sanitizeName(model.name) + " to the configured Ollama endpoint"
                           const starLabel = () =>
                             `${starred() ? language.t("model.favorite.remove") : language.t("model.favorite.add")}: ${sanitizeName(model.name)}`
                           return (
@@ -1101,6 +1149,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                 role="treeitem"
                                 aria-level={2}
                                 aria-selected={chosen(row)}
+                                aria-disabled={!!availabilityMessage(model)}
                                 onClick={() => {
                                   if (!expanded()) {
                                     selectRow(row)
@@ -1115,7 +1164,10 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                 }}
                               >
                                 <div class="model-selector-item-left">
-                                  <span class="model-selector-item-name" style={{ opacity: availabilityMessage(model) ? 0.6 : undefined }}>
+                                  <span
+                                    class="model-selector-item-name"
+                                    style={{ opacity: availabilityMessage(model) ? 0.6 : undefined }}
+                                  >
                                     {(() => {
                                       const full = sanitizeName(model.name)
                                       const sep = full.indexOf(": ")
@@ -1128,10 +1180,16 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                       )
                                     })()}
                                   </span>
-                                  <Show when={availabilityMessage(model)}>
+                                  <Show
+                                    when={
+                                      download()?.state === "error" ? download()?.message : availabilityMessage(model)
+                                    }
+                                  >
                                     {(message) => (
                                       <Tooltip value={message()} placement="top">
-                                        <span aria-label={message()}><Icon name="warning-filled" size="small" /></span>
+                                        <span aria-label={message()}>
+                                          <Icon name="warning-filled" size="small" />
+                                        </span>
                                       </Tooltip>
                                     )}
                                   </Show>
@@ -1166,6 +1224,29 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                   <span class="model-selector-item-provider-tag">{model.providerName}</span>
                                 </div>
                               </div>
+                              <Show when={showDownload()}>
+                                <Tooltip
+                                  value={downloading() ? (download()?.message ?? downloadLabel()) : downloadLabel()}
+                                  placement="top"
+                                >
+                                  <button
+                                    type="button"
+                                    class="model-selector-download"
+                                    data-downloading={downloading() || undefined}
+                                    aria-label={downloadLabel()}
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      pull(model.id, downloading())
+                                    }}
+                                  >
+                                    <Icon name={downloading() ? "close" : "download"} size="small" />
+                                    <Show when={downloading() && download()?.percent !== undefined}>
+                                      <span>{download()?.percent}%</span>
+                                    </Show>
+                                  </button>
+                                </Tooltip>
+                              </Show>
                               <Show when={session && props.favorites !== false}>
                                 <button
                                   type="button"
@@ -1199,6 +1280,49 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                     </Virtualizer>
                   </Show>
                 </div>
+
+                <div class="model-selector-footer" ref={footerRef}>
+                  <button
+                    type="button"
+                    aria-label="Refresh models"
+                    title="Refresh models"
+                    onClick={() => vscode.postMessage({ type: "requestProviders" })}
+                  >
+                    <Icon name="refresh" size="small" />
+                  </button>
+                  <Show
+                    when={models().some(
+                      (model) => model.providerID === "ollama" && model.availability !== "unreachable",
+                    )}
+                  >
+                    <button type="button" onClick={() => vscode.postMessage({ type: "addOllamaModel" })}>
+                      Add Ollama model
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false)
+                      vscode.postMessage({ type: "openSettingsPanel", tab: "providers" })
+                    }}
+                  >
+                    Manage providers
+                  </button>
+                </div>
+                <Show when={otherDownload()}>
+                  {(entry) => (
+                    <div class="model-selector-download-status" role="status">
+                      <span title={entry().message}>
+                        {entry().modelID} · {entry().percent === undefined ? entry().message : entry().percent + "%"}
+                      </span>
+                      <Show when={entry().state === "running"}>
+                        <button type="button" onClick={() => pull(entry().modelID, true)}>
+                          Cancel
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </Show>
 
                 <Show when={expanded()}>
                   <div class="model-selector-splitter" ref={splitterRef} onMouseDown={onSplitterMouseDown} />
