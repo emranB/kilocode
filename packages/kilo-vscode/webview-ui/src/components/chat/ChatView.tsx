@@ -71,6 +71,15 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const language = useLanguage()
   const worktreeMode = useWorktreeMode()
   const server = useServer()
+  const [followAgent, setFollowAgent] = createSignal(vscode.getState<{ followAgent?: boolean }>()?.followAgent === true)
+  const setFollow = (enabled: boolean) => {
+    setFollowAgent(enabled)
+    vscode.setState({ ...vscode.getState<Record<string, unknown>>(), followAgent: enabled })
+    vscode.postMessage({ type: "setFollowAgent", enabled })
+  }
+  onMount(() => {
+    if (!props.readonly && isSidebar()) vscode.postMessage({ type: "setFollowAgent", enabled: followAgent() })
+  })
   const tabs = useLocalTabs()
   // Show "Show Changes" only in the standalone sidebar, not inside Agent Manager
   const isSidebar = () => worktreeMode === undefined
@@ -423,6 +432,22 @@ export const ChatView: Component<ChatViewProps> = (props) => {
             <SessionTabStrip />
           </Show>
           <TaskHeader readonly={props.readonly} />
+          <Show when={isSidebar() && !props.readonly}>
+            <div class="sovereign-workspace-actions" role="group" aria-label={language.t("sovereign.workspace.controls")}>
+              <button type="button" class="sovereign-workspace-button" aria-pressed={followAgent()}
+                onClick={() => setFollow(!followAgent())}>
+                <Icon name="play" size="small" />
+                <span>{language.t(followAgent() ? "sovereign.workspace.pin" : "sovereign.workspace.follow")}</span>
+              </button>
+              <Show when={id() && session.visibleMessages().length > 0}>
+                <button type="button" class="sovereign-workspace-button sovereign-workspace-review"
+                  onClick={() => vscode.postMessage({ type: "expandSovereignReview" })}>
+                  <Icon name="expand" size="small" />
+                  <span>{language.t("sovereign.workspace.review")}</span>
+                </button>
+              </Show>
+            </div>
+          </Show>
           <div class="chat-messages-wrapper">
             <div class="chat-messages">
               <MessageList

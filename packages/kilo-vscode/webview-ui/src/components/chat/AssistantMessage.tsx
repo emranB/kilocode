@@ -175,19 +175,27 @@ type ToolStateProps = {
 function VerificationCard(props: { part: ToolPart }) {
   const state = () => props.part.state as ToolStateProps
   const checks = () => (state().metadata?.checks ?? []) as { name: string; passed: boolean; output: string }[]
+  const language = useLanguage()
   return (
-    <section class="sovereign-verification" aria-label="Project verification">
-      <strong>Project verification</strong>
+    <section class="sovereign-verification" aria-label={language.t("sovereign.verification.title")}>
+      <header>{language.t("sovereign.verification.title")}</header>
       <For each={checks()}>
         {(check) => (
-          <details>
-            <summary>{check.name[0]?.toUpperCase() + check.name.slice(1)} · {check.passed ? "Passed" : "Failed"}</summary>
+          <details open={!check.passed}>
+            <summary>
+              <span class="sovereign-check-name">{check.name}</span>
+              <span class="sovereign-check-result" data-passed={check.passed}>
+                {language.t(check.passed ? "sovereign.verification.passed" : "sovereign.verification.failed")}
+              </span>
+            </summary>
             <pre>{check.output}</pre>
           </details>
         )}
       </For>
       <Show when={checks().length === 0}>
-        <span role="status">{state().output ?? (state().status === "error" ? "Verification failed" : "Waiting for check results")}</span>
+        <span role="status" class="sovereign-check-empty">{state().output ?? language.t(
+          state().status === "error" ? "sovereign.verification.failed" : "sovereign.verification.waiting",
+        )}</span>
       </Show>
     </section>
   )

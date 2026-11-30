@@ -31,9 +31,82 @@ html[data-theme="kilo-vscode"] {
   padding-block: 4px;
 }
 
+.sovereign-verification > header {
+  font-weight: 600;
+  margin-block-end: 5px;
+}
+
+.sovereign-verification > details {
+  border-top: 1px solid var(--vscode-panel-border);
+}
+
+.sovereign-verification summary:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.sovereign-check-name {
+  text-transform: capitalize;
+}
+
+.sovereign-check-result {
+  margin-inline-start: 8px;
+  font-size: 11px;
+  color: var(--vscode-errorForeground);
+}
+
+.sovereign-check-result[data-passed="true"] {
+  color: var(--sovereign-accent);
+}
+
+.sovereign-check-empty {
+  display: block;
+  color: var(--vscode-descriptionForeground);
+}
+
 .sovereign-verification pre {
   max-height: 14rem;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.sovereign-workspace-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.sovereign-workspace-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 9px;
+  color: var(--vscode-foreground);
+  background: transparent;
+  border: 1px solid var(--vscode-input-border);
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sovereign-workspace-button:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.sovereign-workspace-button[aria-pressed="true"],
+.sovereign-workspace-review {
+  color: var(--sovereign-accent);
+  border-color: color-mix(in srgb, var(--sovereign-accent) 52%, transparent);
+}
+
+.sovereign-workspace-button:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
 }

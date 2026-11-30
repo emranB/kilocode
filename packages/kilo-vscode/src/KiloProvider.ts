@@ -451,6 +451,8 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
   private webview: vscode.Webview | null = null
   private currentSession: Session | null = null
+  private followAgent = false
+  private followedPartID?: string
   /** Remembers the last selected session so /new can stay in the same worktree after clearSession. */
   private contextSessionID: string | undefined
   private connectionState: "connecting" | "connected" | "disconnected" | "error" = "connecting"
@@ -1304,6 +1306,17 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.shortcutContextDisposable = watchShortcutContext(this.extensionContext, (msg) => this.postMessage(msg))
     this.webviewMessageDisposable = webview.onDidReceiveMessage(async (message) => {
       if (this.acknowledge(message)) return
+      if (message.type === "expandSovereignReview") {
+        if (this.currentSession) {
+          await this.openChanges(this.currentSession.id)
+          await vscode.commands.executeCommand("workbench.action.toggleSovereignReviewFocus")
+        }
+        return
+      }
+      if (message.type === "setFollowAgent" && typeof message.enabled === "boolean") {
+        this.followAgent = message.enabled
+        return
+      }
       const intercepted = await interceptMessage(message, {
         workspaceDir: (sid) => this.getWorkspaceDirectory(sid ?? this.currentSession?.id),
         post: (m) => this.postMessage(m),
@@ -5881,7 +5894,12 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       return
     }
 
-    if (event.type === "message.part.updated") this.refreshGitStatusFromPart(event, sessionID)
+    if (event.type === "message.part.updated") {
+      this.refreshGitStatusFromPart(event, sessionID)
+      if (this.followAgent && sessionID && this.currentSession?.id === sessionID) {
+        this.followCompletedEdit(event.properties.part, sessionID)
+      }
+    }
 
     if (event.type === "session.updated" && typeof event.properties.info.cost === "number") {
       const cost = this.costs.setSessionCost(event.properties.sessionID, event.properties.info.cost)
@@ -6387,6 +6405,27 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     if (this.isSessionRouteAmbiguous(sessionID)) return false
     const directory = this.opts.routeService.trySessionDirectory(sessionID)
     return !directory || this.isCurrentProjectDirectory(directory)
+  }
+
+  private followCompletedEdit(part: Parameters<typeof editPaths>[0][number], sessionID: string): void {
+    const base = this.getWorkspaceDirectory(sessionID)
+    const edit = part as { id?: string; state?: { output?: string } }
+    if (!edit.id || this.followedPartID === edit.id ||
+        /^(No change\.|Repeated write skipped\.)/.test(edit.state?.output ?? "")) return
+    if (vscode.window.activeTextEditor?.document.isDirty) return
+    const file = editPaths([part], base).find((item) => {
+      const relative = path.relative(base, item)
+      return relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)
+    })
+    if (!file) return
+    this.followedPartID = edit.id
+    void vscode.workspace.openTextDocument(vscode.Uri.file(file)).then((document) => {
+      if (this.followAgent && this.currentSession?.id === sessionID && this.followedPartID === edit.id &&
+          !vscode.window.activeTextEditor?.document.isDirty) {
+        return vscode.window.showTextDocument(document, { preserveFocus: true, preview: true })
+      }
+      return undefined
+    }).then(undefined, () => undefined)
   }
 
   private refreshGitStatusFromPart(

@@ -1797,6 +1797,8 @@ export type WebviewMessage =
   | ResumeSessionRequest
   | AbortRequest
   | OpenAgentCommandRequest
+  | { type: "setFollowAgent"; enabled: boolean }
+  | { type: "expandSovereignReview" }
   | { type: "stopAgentServices"; sessionID: string }
   | RequestBackgroundJobsMessage
   | RequestSessionBoardMessage
