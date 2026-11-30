@@ -1558,6 +1558,56 @@ export const layer = Layer.effect(
       let step = 0
       const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
+      // kilocode_change start - run declared project checks at either completion path
+      const verifyTurn = Effect.fnUntraced(function* (lastUser: MessageV2.User, assistantID: MessageID) {
+        if (!existsSync(joinPath(ctx.directory, "sovereign.verify.json"))) return false
+        const msgs = yield* MessageV2.filterCompactedEffect(sessionID).pipe(Effect.provideService(Database.Service, database))
+        const parts = msgs.filter(({ info }) => info.role === "assistant" && info.parentID === lastUser.id)
+          .flatMap((message) => message.parts)
+          .filter((part) => part.type === "tool")
+        const isVerification = (part: SessionV1.ToolPart) =>
+          part.tool === "background_process" && part.state.input.action === "verify_project"
+        const latestVerification = parts.findLastIndex(isVerification)
+        const changed = parts.slice(latestVerification + 1).some((part) =>
+          ["write", "edit", "apply_patch", "multiedit"].includes(part.tool) &&
+          part.state.status === "completed" &&
+          !/^(No change\.|Repeated write skipped\.)/.test(part.state.output),
+        )
+        const automaticChecks = parts.filter((part) => isVerification(part) && part.state.input.automatic === true)
+        if (changed && automaticChecks.length < 2) {
+          const agent = yield* agents.get(lastUser.agent)
+          if (agent) {
+            const started = Date.now()
+            const part = {
+              id: PartID.ascending(), sessionID, messageID: assistantID,
+              type: "tool" as const, tool: "background_process", callID: ulid(),
+            }
+            const args = { action: "verify_project", automatic: true }
+            yield* sessions.updatePart({ ...part, state: { status: "running", input: args, time: { start: started } } })
+            const result = yield* verifyProject({
+              sessionID, messageID: assistantID, agent: agent.name, callID: part.callID,
+              abort: AbortSignal.any([]), messages: msgs,
+              metadata: (value) => sessions.updatePart({
+                ...part, state: { status: "running", input: args, ...value, time: { start: started } },
+              }).pipe(Effect.asVoid),
+              ask: (request) => KiloSessionPrompt.askPermission({
+                permission, agents, sessions, agent, session,
+                request: { ...request, sessionID, tool: { messageID: assistantID, callID: part.callID } },
+              }).pipe(Effect.asVoid, Effect.orDie),
+            }).pipe(Effect.catchCause((cause) => Effect.succeed({
+              title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
+            })))
+            yield* sessions.updatePart({
+              ...part,
+              state: { ...result, input: args, status: "completed", time: { start: started, end: Date.now() } },
+            })
+            return result.title !== "Project verification passed" && automaticChecks.length === 0
+          }
+        }
+        return false
+      })
+      // kilocode_change end
+
       while (true) {
         yield* status.set(sessionID, { type: "busy" })
         yield* Effect.logInfo("loop", { "session.id": sessionID, step })
@@ -1627,50 +1677,7 @@ export const layer = Layer.effect(
           lastAssistant.parentID === lastUser.id && // kilocode_change - unrelated later assistants do not answer this turn
           userBeforeAssistant // kilocode_change - compare chronology, not generated IDs
         ) {
-          // kilocode_change start - run declared project checks before completing an editing turn
-          const turnStart = msgs.findIndex((message) => message.info.id === lastUser.id)
-          const parts = turnStart < 0 ? [] : msgs.slice(turnStart + 1)
-            .flatMap((message) => message.parts)
-            .filter((part) => part.type === "tool")
-          const isVerification = (part: SessionV1.ToolPart) =>
-            part.tool === "background_process" && part.state.input.action === "verify_project"
-          const latestVerification = parts.findLastIndex(isVerification)
-          const changed = parts.slice(latestVerification + 1).some((part) =>
-            ["write", "edit", "apply_patch", "multiedit"].includes(part.tool) &&
-            part.state.status === "completed" && !!part.state.metadata?.diff,
-          )
-          const automaticChecks = parts.filter((part) => isVerification(part) && part.state.input.automatic === true)
-          if (changed && automaticChecks.length < 2 && existsSync(joinPath(ctx.directory, "sovereign.verify.json"))) {
-            const agent = yield* agents.get(lastUser.agent)
-            if (agent) {
-              const started = Date.now()
-              const part = {
-                id: PartID.ascending(), sessionID, messageID: lastAssistant.id,
-                type: "tool" as const, tool: "background_process", callID: ulid(),
-              }
-              const args = { action: "verify_project", automatic: true }
-              yield* sessions.updatePart({ ...part, state: { status: "running", input: args, time: { start: started } } })
-              const result = yield* verifyProject({
-                sessionID, messageID: lastAssistant.id, agent: agent.name, callID: part.callID,
-                abort: AbortSignal.any([]), messages: msgs,
-                metadata: (value) => sessions.updatePart({
-                  ...part, state: { status: "running", input: args, ...value, time: { start: started } },
-                }).pipe(Effect.asVoid),
-                ask: (request) => KiloSessionPrompt.askPermission({
-                  permission, agents, sessions, agent, session,
-                  request: { ...request, sessionID, tool: { messageID: lastAssistant.id, callID: part.callID } },
-                }).pipe(Effect.asVoid, Effect.orDie),
-              }).pipe(Effect.catchCause((cause) => Effect.succeed({
-                title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
-              })))
-              yield* sessions.updatePart({
-                ...part,
-                state: { ...result, input: args, status: "completed", time: { start: started, end: Date.now() } },
-              })
-              if (result.title !== "Project verification passed" && automaticChecks.length === 0) continue
-            }
-          }
-          // kilocode_change end
+          if (yield* verifyTurn(lastUser, lastAssistant.id)) continue // kilocode_change
           const orphan = lastAssistantMsg?.parts.find(
             (part): part is MessageV2.ToolPart => part.type === "tool" && isOrphanedInterruptedTool(part),
           )
@@ -1716,8 +1723,8 @@ export const layer = Layer.effect(
           // setting a terminal error on the summary message: either a
           // ContextOverflowError or the empty-summary APIError; surface as turn error
           if (result === "stop") {
-            closeReasons.set(sessionID, "error")
-            break
+            if (handle.message.error) closeReasons.set(sessionID, "error")
+            return "break" as const
           }
           // kilocode_change end
           continue
@@ -1973,6 +1980,11 @@ export const layer = Layer.effect(
           // kilocode_change start
           if (result === "stop") {
             if (handle.message.error) closeReasons.set(sessionID, "error")
+            if (finished && !handle.message.error && !isLastStep &&
+                existsSync(joinPath(ctx.directory, "sovereign.verify.json"))) {
+              const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+              if (!parts.some((part) => part.type === "tool")) return "continue" as const
+            }
             return "break" as const
           }
           // kilocode_change end
@@ -2044,7 +2056,11 @@ export const layer = Layer.effect(
           Effect.ensuring(instruction.clear(handle.message.id)),
           Effect.onInterrupt(() => finalize),
         )
-        if (outcome === "break") break
+        if (outcome === "break") {
+          if (handle.message.error || closeReasons.get(sessionID) === "superseded") break
+          if (yield* verifyTurn(lastUser, handle.message.id)) continue // kilocode_change
+          break
+        }
         continue
       }
 
