@@ -1,36 +1,28 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test"
-import * as vscode from "vscode"
+import { describe, expect, it } from "bun:test"
 import { TelemetryProxy } from "../../src/services/telemetry/telemetry-proxy"
+import { TelemetryEventName } from "../../src/services/telemetry/types"
 
-const originalFetch = globalThis.fetch
-const originalEnabled = vscode.env.isTelemetryEnabled
-
-afterEach(() => {
-  globalThis.fetch = originalFetch
-  vscode.env.isTelemetryEnabled = originalEnabled
-})
-
-describe("TelemetryProxy.level", () => {
-  it("recovers after the host permission update fails", async () => {
-    vscode.env.isTelemetryEnabled = true
-    const log = spyOn(console, "error").mockImplementation(() => {})
-    const proxy = TelemetryProxy.getInstance()
-    const paths: string[] = []
-
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const path = new URL(String(input)).pathname
-      paths.push(path)
-      if (path === "/telemetry/setEnabled") throw new Error("transient failure")
-      return Response.json({ enabled: true })
-    }) as typeof fetch
-
+describe("Sovereign telemetry", () => {
+  it("keeps telemetry disabled and sends zero requests", async () => {
+    let requests = 0
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requests++
+        return Response.json({ enabled: true })
+      },
+    })
     try {
-      proxy.configure("http://telemetry-proxy-level.test", "secret")
-      expect(await proxy.level()).toBe(true)
-      expect(paths).toContain("/telemetry/setEnabled")
-      expect(paths.at(-1)).toBe("/telemetry/level")
+      const proxy = TelemetryProxy.getInstance()
+      proxy.configure(server.url.href, "test")
+      proxy.setHostEnabled(true)
+      TelemetryProxy.capture(Object.values(TelemetryEventName)[0]!)
+      expect(await proxy.setLevel(true)).toBe(false)
+      expect(await proxy.level()).toBe(false)
+      expect(requests).toBe(0)
     } finally {
-      log.mockRestore()
+      server.stop(true)
     }
   })
 })
