@@ -140,7 +140,8 @@ export const TaskTool = Tool.define(
       }
 
       const named = ctx.extra?.namedAgentTypes // kilocode_change
-      if (!(Array.isArray(named) && named.includes(params.subagent_type))) { // kilocode_change
+      if (!(Array.isArray(named) && named.includes(params.subagent_type))) {
+        // kilocode_change
         yield* ctx.ask({
           permission: id,
           patterns: [params.subagent_type],
@@ -187,6 +188,7 @@ export const TaskTool = Tool.define(
         workflow: KiloTask.workflow(ctx.extra),
         provider,
         selection: { model: params.model, provider: params.provider, variant: params.variant },
+        escalate: params.escalate,
         resume: session?.model,
       })
       const model = selected.model

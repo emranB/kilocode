@@ -1,3 +1,8 @@
+// kilocode_change start - constrain secondary model calls to the active Sovereign suite.
+import { inModelSuite } from "@opencode-ai/core/util/sovereign-routing"
+import { readModelRouting } from "@/kilocode/sovereign/routing"
+import { ollamaHasModel, ollamaInstalledModels } from "@opencode-ai/core/util/ollama"
+// kilocode_change end
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import os from "os"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
@@ -1631,11 +1636,7 @@ const layer = Layer.effect(
               existingModel?.api.npm === m.api.npm
                 ? (existingModel.variants ?? ProviderTransform.variants(m))
                 : ProviderTransform.variants(m)
-            const generated = customProviderVariants(
-              parsedModel,
-              model.provider?.npm ?? provider.npm,
-              baseGenerate,
-            )
+            const generated = customProviderVariants(parsedModel, model.provider?.npm ?? provider.npm, baseGenerate)
             const merged = mergeDeep(generated, model.variants ?? {})
             // kilocode_change end
             parsedModel.variants = mapValues(
@@ -2066,6 +2067,26 @@ const layer = Layer.effect(
 
     const getSmallModel = Effect.fn("Provider.getSmallModel")(function* (providerID: ProviderV2.ID) {
       const cfg = yield* config.get()
+
+      // kilocode_change start
+      const routing = readModelRouting()
+      if (typeof routing === "object") {
+        if (!cfg.small_model) return undefined
+        const model = parseModel(cfg.small_model)
+        if (!inModelSuite(routing, model)) return undefined
+        if (model.providerID === ProviderV2.ID.make("ollama")) {
+          const options = (yield* InstanceState.get(state)).providers[model.providerID]?.options
+          if (!options) return undefined
+          const installed = yield* Effect.tryPromise(() =>
+            ollamaInstalledModels(
+              typeof options.baseURL === "string" ? options.baseURL : undefined,
+              typeof options.apiKey === "string" ? options.apiKey : undefined,
+            ),
+          ).pipe(Effect.orElseSucceed(() => new Set<string>()))
+          if (!ollamaHasModel(installed, model.modelID)) return undefined
+        }
+      }
+      // kilocode_change end
 
       if (cfg.small_model) {
         const parsed = parseModel(cfg.small_model)

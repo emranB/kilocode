@@ -1,3 +1,4 @@
+import type { ModelSuite } from "@opencode-ai/core/util/sovereign-routing"
 import type { InstallMarketplaceItemOptions, MarketplaceItem } from "../marketplace"
 import type { FileAttachment } from "./parts"
 import type { MessageLoadMode } from "./sessions"
@@ -1848,6 +1849,8 @@ export type WebviewMessage =
   | RequestProvidersMessage
   | OllamaPullMessage
   | { type: "addOllamaModel" }
+  | { type: "requestModelSuite" }
+  | { type: "setModelSuite"; value: ModelSuite }
   | CompactRequest
   | RequestAgentsMessage
   | RequestSkillsMessage

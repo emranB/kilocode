@@ -1,3 +1,10 @@
+import {
+  handoffOrder,
+  inModelSuite,
+  modelKey as qualifiedModel,
+  modelSuite,
+  type ModelSuite,
+} from "@opencode-ai/core/util/sovereign-routing"
 /**
  * ModelSelector component
  * Popover-based selector for choosing a provider/model in the chat prompt area.
@@ -9,6 +16,8 @@
 
 import {
   createSignal,
+  For,
+  onMount,
   createMemo,
   createEffect,
   createUniqueId,
@@ -18,7 +27,7 @@ import {
   useContext,
   untrack,
 } from "solid-js"
-import type { Accessor, Component } from "solid-js"
+import type { Accessor, Component, JSX } from "solid-js"
 import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
 import { PopupSelector } from "./PopupSelector"
 import { Button } from "@kilocode/kilo-ui/button"
@@ -134,6 +143,7 @@ export interface ModelSelectorBaseProps {
   includeAutoSmall?: boolean
   /** Override the provider catalog for constrained selectors. */
   models?: EnrichedModel[]
+  controls?: JSX.Element
   /** Show favorites group and favorite buttons — defaults to true. */
   favorites?: boolean
   /** Delay outside dismissal while the popover opens inside a dialog. */
@@ -284,7 +294,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
     const c = connected()
     return models().some((m) => available(m, c))
   })
-  const canOpen = () => hasProviders() || ((props.allowClear ?? false) && !!props.value)
+  const canOpen = () => !!props.controls || hasProviders() || ((props.allowClear ?? false) && !!props.value)
 
   // Flat filtered list for keyboard navigation
   const filtered = createMemo(() => {
@@ -801,6 +811,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
       return
     }
 
+    if (e.target instanceof HTMLElement && e.target.closest(".sovereign-model-suite")) return
     if (list.length === 0) return
 
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -982,6 +993,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                 style={{ height: `${bodyH()}px` }}
                 ref={bodyRef}
               >
+                {props.controls}
                 <div class="model-selector-search-wrapper" ref={searchWrapperRef}>
                   <input
                     ref={searchRef}
@@ -1351,21 +1363,165 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
 // ---------------------------------------------------------------------------
 
 interface ModelSelectorProps {
+  placement?: ModelSelectorBaseProps["placement"]
   sessionID?: Accessor<string | undefined>
   blocked?: boolean
 }
 
 export const ModelSelector: Component<ModelSelectorProps> = (props) => {
   const session = useSession()
+  const provider = useProvider()
+  const vscode = useVSCode()
   const id = () => props.sessionID?.()
+  const [state, setState] = createSignal(modelSuite())
+  const [ready, setReady] = createSignal(false)
+  const [saving, setSaving] = createSignal(false)
+  const [draft, setDraft] = createSignal(modelSuite())
+  const [filter, setFilter] = createSignal("")
+  const choice = (model: EnrichedModel) => ({ providerID: model.providerID, modelID: model.id })
+  const catalog = createMemo(() =>
+    provider
+      .models()
+      .filter((model) => provider.connected().includes(model.providerID) && !isSmall(model) && !isAuto(model)),
+  )
+  const allowed = createMemo(() => catalog().filter((model) => inModelSuite(state(), choice(model))))
+  const available = createMemo(() => allowed().filter((model) => !availabilityMessage(model)))
+  const selected = createMemo(() => {
+    const current = session.selected(id())
+    return current && available().some((model) => qualifiedModel(choice(model)) === qualifiedModel(current))
+      ? current
+      : null
+  })
+  const strongest = createMemo(() => {
+    const order = handoffOrder(state(), available().map(choice))
+    return allowed().find((model) => qualifiedModel(choice(model)) === (order[0] && qualifiedModel(order[0])))
+  })
+  const save = (update: Partial<ModelSuite>) => {
+    setSaving(true)
+    vscode.postMessage({ type: "setModelSuite", value: modelSuite({ ...state(), ...update }) })
+  }
+  onCleanup(
+    vscode.onMessage((message) => {
+      if (message.type !== "modelSuite") return
+      setState(message.value)
+      setDraft(message.value)
+      setReady(true)
+      setSaving(false)
+    }),
+  )
+  onMount(() => vscode.postMessage({ type: "requestModelSuite" }))
+  createEffect(() => {
+    if (!ready() || selected() || props.blocked) return
+    const preferred = available().find((model) => model.id === "gemma4:26b-a4b-it-qat") ?? available()[0]
+    if (preferred) session.selectModel(preferred.providerID, preferred.id, id())
+  })
 
   return (
     <ModelSelectorBase
-      value={session.selected(id())}
+      placement={props.placement}
+      value={selected()}
+      models={allowed()}
       blocked={props.blocked}
-      onSelect={(providerID, modelID) => {
-        session.selectModel(providerID, modelID, id())
-      }}
+      controls={
+        <section class="sovereign-model-suite" aria-label="Model suite">
+          <fieldset disabled={!ready() || saving()}>
+            <legend>Model suite</legend>
+            <div class="sovereign-model-suite-options">
+              <For each={["gemma", "qwen", "custom"] as const}>
+                {(suite) => (
+                  <button
+                    type="button"
+                    aria-pressed={state().suite === suite}
+                    onClick={() => state().suite !== suite && save({ suite })}
+                  >
+                    {suite === "gemma" ? "Gemma" : suite === "qwen" ? "Qwen" : "Custom"}
+                  </button>
+                )}
+              </For>
+            </div>
+            <label class="sovereign-model-suite-toggle">
+              <input
+                type="checkbox"
+                checked={state().autoEscalation}
+                onChange={(event) => save({ autoEscalation: event.currentTarget.checked })}
+              />
+              <span>Auto escalation</span>
+            </label>
+            <Show when={state().autoEscalation && strongest()}>
+              {(model) => <div class="sovereign-model-suite-note">Handoff · {sanitizeName(model().name)}</div>}
+            </Show>
+            <Show when={state().suite === "custom"}>
+              <details>
+                <summary>Choose models · {draft().models.length} selected</summary>
+                <input
+                  type="search"
+                  aria-label="Filter custom models"
+                  placeholder="Filter custom models"
+                  value={filter()}
+                  onInput={(event) => setFilter(event.currentTarget.value)}
+                />
+                <div class="sovereign-model-suite-list">
+                  <For
+                    each={catalog().filter((model) =>
+                      (model.name + " " + qualifiedModel(choice(model)))
+                        .toLowerCase()
+                        .includes(filter().trim().toLowerCase()),
+                    )}
+                  >
+                    {(model) => {
+                      const key = qualifiedModel(choice(model))
+                      return (
+                        <label title={availabilityMessage(model) || key}>
+                          <input
+                            type="checkbox"
+                            checked={draft().models.includes(key)}
+                            onChange={(event) =>
+                              setDraft(
+                                modelSuite({
+                                  ...draft(),
+                                  models: event.currentTarget.checked
+                                    ? [...draft().models, key]
+                                    : draft().models.filter((id) => id !== key),
+                                }),
+                              )
+                            }
+                          />
+                          <span>
+                            {sanitizeName(model.name)} · {model.providerName}
+                          </span>
+                        </label>
+                      )
+                    }}
+                  </For>
+                </div>
+                <Show when={draft().models.length > 1 && state().autoEscalation}>
+                  <label class="sovereign-model-suite-strongest">
+                    Strongest model
+                    <select
+                      value={draft().strongest}
+                      onChange={(event) => setDraft({ ...draft(), strongest: event.currentTarget.value })}
+                    >
+                      <For each={draft().models}>{(key) => <option value={key}>{key}</option>}</For>
+                    </select>
+                  </label>
+                </Show>
+                <button
+                  type="button"
+                  class="sovereign-model-suite-apply"
+                  disabled={JSON.stringify(draft()) === JSON.stringify(state())}
+                  onClick={() => save({ models: draft().models, strongest: draft().strongest })}
+                >
+                  Apply models
+                </button>
+                <Show when={allowed().some((model) => model.providerID !== "ollama")}>
+                  <div class="sovereign-model-suite-note">Selected remote models can receive task context.</div>
+                </Show>
+              </details>
+            </Show>
+          </fieldset>
+        </section>
+      }
+      onSelect={(providerID, modelID) => session.selectModel(providerID, modelID, id())}
       onPick={() => {
         requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("focusPrompt", { detail: { restore: true } })))
       }}

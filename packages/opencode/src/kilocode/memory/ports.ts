@@ -1,3 +1,5 @@
+import { inModelSuite } from "@opencode-ai/core/util/sovereign-routing"
+import { readModelRouting } from "../sovereign/routing"
 import { generateText, streamText } from "ai"
 import { Effect } from "effect"
 import { MemoryConfig } from "@kilocode/kilo-memory/effect/config"
@@ -136,19 +138,21 @@ function latest(messages: MessageV2.WithParts[]): Turn | undefined {
 
 /** True when the turn was answered from memory (targeted recall ran); digesting it would echo memory back into itself. */
 function recalledMemory(turn: Turn) {
-  return [turn.user, ...turn.assistants].flatMap((item) => item.parts).some((part) => {
-    if (part.type === "tool") {
-      return (
-        part.tool === "kilo_memory_recall" &&
-        part.state.status === "completed" &&
-        typeof part.state.metadata.count === "number" &&
-        part.state.metadata.count > 0
-      )
-    }
-    if (part.type !== "text") return false
-    const marker = (part.metadata as { kiloMemory?: { type?: string; count?: number } } | undefined)?.kiloMemory
-    return marker?.type === "recall" && (marker.count ?? 0) > 0
-  })
+  return [turn.user, ...turn.assistants]
+    .flatMap((item) => item.parts)
+    .some((part) => {
+      if (part.type === "tool") {
+        return (
+          part.tool === "kilo_memory_recall" &&
+          part.state.status === "completed" &&
+          typeof part.state.metadata.count === "number" &&
+          part.state.metadata.count > 0
+        )
+      }
+      if (part.type !== "text") return false
+      const marker = (part.metadata as { kiloMemory?: { type?: string; count?: number } } | undefined)?.kiloMemory
+      return marker?.type === "recall" && (marker.count ?? 0) > 0
+    })
 }
 
 // --- Model resolution + invocation (host provider/`ai` -> port ModelHandle) --------------------
@@ -253,16 +257,14 @@ export namespace MemorySession {
           const messages = yield* input.sessions.messages({ sessionID: SessionID.make(sessionID), limit: window })
           const turn = latest(messages)
           if (!turn) return undefined
-          const diffs = yield* input.summary
-            .computeDiff({ messages: [turn.user, ...turn.assistants] })
-            .pipe(
-              Effect.catch((err) =>
-                Effect.sync(() => {
-                  log.warn("memory turn diff unavailable", { error: String(err) })
-                  return [] as Snapshot.FileDiff[]
-                }),
-              ),
-            )
+          const diffs = yield* input.summary.computeDiff({ messages: [turn.user, ...turn.assistants] }).pipe(
+            Effect.catch((err) =>
+              Effect.sync(() => {
+                log.warn("memory turn diff unavailable", { error: String(err) })
+                return [] as Snapshot.FileDiff[]
+              }),
+            ),
+          )
           return {
             user: text(turn.user.parts),
             assistant: output(turn.assistant.parts),
@@ -307,7 +309,13 @@ export namespace MemoryModel {
               log.warn("memory model config ignored", { reason, model: configured })
               return { handle: yield* load(session), fallback: { reason } }
             })
-          if (!configured) return { handle: yield* load(session) }
+          const routing = readModelRouting()
+          if (typeof routing === "object" && !inModelSuite(routing, session)) {
+            return yield* Effect.fail(new Error("The session model is outside the active Sovereign suite."))
+          }
+          if (!configured || (typeof routing === "object" && parsed && !inModelSuite(routing, parsed))) {
+            return { handle: yield* load(session) }
+          }
           if (!parsed) return yield* fallback("invalid model")
           // A configured model is unavailable when it cannot be found or its language model cannot
           // load. getLanguage reports SDK load failures as defects, so cover both channels.

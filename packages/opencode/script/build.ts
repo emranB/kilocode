@@ -241,26 +241,35 @@ const allTargets: {
   },
 ]
 
-const targets = singleFlag
-  ? allTargets.filter((item) => {
-      if (item.os !== process.platform || item.arch !== process.arch) {
-        return false
-      }
+// kilocode_change start - build only the requested desktop release targets.
+const requested = process.argv.filter((arg) => arg.startsWith("--target=")).map((arg) => arg.slice(9))
+const supported = ["linux-x64", "win32-x64"]
+if (requested.some((target) => !supported.includes(target)) || (requested.length && singleFlag)) {
+  throw new Error("Use --target=linux-x64 or --target=win32-x64 without --single")
+}
+const targets = requested.length
+  ? allTargets.filter((item) => requested.includes(`${item.os}-${item.arch}`) && !item.abi && item.avx2 !== false)
+  : singleFlag
+    ? allTargets.filter((item) => {
+        if (item.os !== process.platform || item.arch !== process.arch) {
+          return false
+        }
 
-      // When building for the current platform, prefer a single native binary by default.
-      // Baseline binaries require additional Bun artifacts and can be flaky to download.
-      if (item.avx2 === false) {
-        return baselineFlag
-      }
+        // When building for the current platform, prefer a single native binary by default.
+        // Baseline binaries require additional Bun artifacts and can be flaky to download.
+        if (item.avx2 === false) {
+          return baselineFlag
+        }
 
-      // also skip abi-specific builds for the same reason
-      if (item.abi !== undefined) {
-        return false
-      }
+        // also skip abi-specific builds for the same reason
+        if (item.abi !== undefined) {
+          return false
+        }
 
-      return true
-    })
-  : allTargets
+        return true
+      })
+    : allTargets
+// kilocode_change end
 
 // kilocode_change start
 await $`rm -rf dist`

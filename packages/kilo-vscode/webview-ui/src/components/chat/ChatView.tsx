@@ -16,6 +16,7 @@ import { showToast } from "@kilocode/kilo-ui/toast"
 import { DropdownMenu } from "@kilocode/kilo-ui/dropdown-menu"
 import { TaskHeader } from "./TaskHeader"
 import { MessageList } from "./MessageList"
+import { ModelSelector } from "../shared/ModelSelector"
 import { PromptInput } from "./PromptInput"
 import type { ManagerContext } from "../../utils/shortcut-hint"
 import { PermissionDock } from "./PermissionDock"
@@ -433,18 +434,38 @@ export const ChatView: Component<ChatViewProps> = (props) => {
           </Show>
           <TaskHeader readonly={props.readonly} />
           <Show when={isSidebar() && !props.readonly}>
-            <div class="sovereign-workspace-actions" role="group" aria-label={language.t("sovereign.workspace.controls")}>
-              <button type="button" class="sovereign-workspace-button" aria-pressed={followAgent()}
-                onClick={() => setFollow(!followAgent())}>
+            <div
+              class="sovereign-workspace-actions"
+              role="group"
+              aria-label={language.t("sovereign.workspace.controls")}
+            >
+              <button
+                type="button"
+                class="sovereign-workspace-button"
+                aria-pressed={followAgent()}
+                onClick={() => setFollow(!followAgent())}
+              >
                 <Icon name="play" size="small" />
                 <span>{language.t(followAgent() ? "sovereign.workspace.pin" : "sovereign.workspace.follow")}</span>
               </button>
               <Show when={id() && session.visibleMessages().length > 0}>
-                <button type="button" class="sovereign-workspace-button sovereign-workspace-review"
-                  onClick={() => vscode.postMessage({ type: "expandSovereignReview" })}>
+                <button
+                  type="button"
+                  class="sovereign-workspace-button sovereign-workspace-review"
+                  onClick={() => vscode.postMessage({ type: "expandSovereignReview" })}
+                >
                   <Icon name="expand" size="small" />
                   <span>{language.t("sovereign.workspace.review")}</span>
                 </button>
+              </Show>
+              <Show when={ownsPrompts()}>
+                <div class="sovereign-workspace-model">
+                  <ModelSelector
+                    sessionID={() => session.currentSessionID() ?? pendingSessionID() ?? session.draftSessionID()}
+                    blocked={blocked()}
+                    placement="bottom-end"
+                  />
+                </div>
               </Show>
             </div>
           </Show>
@@ -496,6 +517,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
               <Show when={ownsPrompts() && !props.readonly}>
                 <PromptInput
                   blocked={blocked}
+                  modelInHeader={isSidebar()}
                   edit={editing()}
                   onEditComplete={() => setEditing(undefined)}
                   onEditReady={setEditable}

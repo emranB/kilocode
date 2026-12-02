@@ -161,6 +161,7 @@ function readTerminalContext(read: (() => string | undefined) | undefined): stri
 }
 
 interface PromptInputProps {
+  modelInHeader?: boolean
   blocked?: () => boolean
   edit?: { sessionID: string; messageID: string }
   onEditReady?: (ready: boolean) => void
@@ -2378,7 +2379,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       <div class="prompt-input-hint" ref={hintRef}>
         <PromptSelectors
           agent={<ModeSwitcher sessionID={sid} blocked={props.blocked?.() ?? false} hint={modeHint()} />}
-          model={<ModelSelector sessionID={sid} blocked={props.blocked?.() ?? false} />}
+          model={
+            props.modelInHeader ? undefined : <ModelSelector sessionID={sid} blocked={props.blocked?.() ?? false} />
+          }
           variant={<ThinkingSelector sessionID={sid} blocked={props.blocked?.() ?? false} />}
         />
         <div class="prompt-input-hint-actions">

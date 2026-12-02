@@ -895,6 +895,12 @@
     "configuration": {
       "title": "Sovereign Agent",
       "properties": {
+        "kilo-code.new.sovereignModelSuite": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "description": "Model family, approved custom models, and handoff preferences for Sovereign Agent."
+        },
         "kilo-code.new.sovereignAutoSwitch": {
           "type": "boolean",
           "default": true,

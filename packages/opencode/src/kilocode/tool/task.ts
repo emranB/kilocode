@@ -1,3 +1,5 @@
+import { readModelRouting } from "../sovereign/routing"
+import { handoffOrder, inModelSuite, modelKey, modelSuite } from "@opencode-ai/core/util/sovereign-routing"
 import { readFileSync } from "node:fs"
 import { Effect, Exit, Schema } from "effect"
 import type { BackgroundJob } from "@/background/job"
@@ -43,6 +45,10 @@ export namespace KiloTask {
     "Subagents launched with this tool are internal to the current session and create no worktrees or interactive sessions. To start visible Agent Manager sessions, use `agent_manager` only when the user explicitly asks."
 
   export const ModelFields = {
+    escalate: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "Request a stronger model for a difficult or blocked subtask. Sovereign uses the strongest available model approved by the user when auto escalation is enabled.",
+    }),
     model: Schema.optional(Schema.NullOr(Schema.String)).annotate({
       description:
         "Optional subagent model name or qualified provider/model ID from agent_manager_models. Only set when the user explicitly requests a different model. Omit or send null to keep the normal subagent model.",
@@ -58,7 +64,7 @@ export namespace KiloTask {
   }
 
   export const modelDescription =
-    "Subagent model selection is enabled. Omit these fields, or send null, to keep the normal subagent model and reasoning defaults. Only override model, provider, or variant when the user explicitly requests it. Do not choose overrides on your own based on task complexity, cost, or latency. Use agent_manager_models only when an override is requested to find available models, providers, and variants; do not guess names or use model knowledge from training. This does not create Agent Manager sessions. Resumed tasks keep their last model and variant unless overridden. A variant-only override keeps the resolved model. A model override does not inherit the parent's reasoning effort."
+    "Subagent model selection is enabled. Omit these fields, or send null, to keep the normal subagent model and reasoning defaults. Only override model, provider, or variant when the user explicitly requests it. Do not choose overrides on your own based on task complexity, cost, or latency. Use agent_manager_models only when an override is requested to find available models, providers, and variants; do not guess names or use model knowledge from training. This does not create Agent Manager sessions. Request escalate for a difficult or blocked subtask. Sovereign applies the user’s model suite and auto escalation setting. Resumed tasks keep their last approved model and variant unless overridden. A variant-only override keeps the resolved model. A model override does not inherit the parent's reasoning effort."
 
   export const cancelForeground = Effect.fn("KiloTask.cancelForeground")(function* (
     jobs: Pick<BackgroundJob.Interface, "get">,
@@ -389,15 +395,59 @@ export namespace KiloTask {
     input: Parameters<typeof defaults>[0] & {
       selection?: { model?: string | null; provider?: string | null; variant?: string | null }
       resume?: Session.Info["model"]
+      escalate?: boolean
     },
   ) {
     const routing = process.env.SOVEREIGN_AUTO_SWITCH_FILE
-    if (routing && input.parent.providerID === "ollama") {
-      const enabled = yield* Effect.try({
-        try: () => readFileSync(routing, "utf8").trim() === "true",
-        catch: () => undefined,
-      }).pipe(Effect.orElseSucceed(() => false))
-      if (!enabled) return { model: input.parent, variant: input.variant }
+    const current = { model: input.parent, variant: input.variant }
+    if (routing) {
+      const value = readModelRouting(routing)
+      if (value !== true) {
+        const suite = modelSuite(value, false)
+        if (!suite.autoEscalation) return current
+        if (!input.escalate && !input.selection?.model && !input.resume) return current
+        const providers = yield* input.provider.list()
+        const candidates = Object.values(providers).flatMap((provider) =>
+          Object.values(provider.models).map((model) => ({ providerID: provider.id, modelID: model.id })),
+        )
+        const local = providers[ProviderV2.ID.make("ollama")]?.options
+        const installed = local
+          ? yield* Effect.tryPromise(() =>
+              ollamaInstalledModels(
+                typeof local.baseURL === "string" ? local.baseURL : undefined,
+                typeof local.apiKey === "string" ? local.apiKey : undefined,
+              ),
+            ).pipe(Effect.orElseSucceed(() => new Set<string>()))
+          : new Set<string>()
+        const available = handoffOrder(suite, candidates).filter(
+          (model) => model.providerID !== "ollama" || ollamaHasModel(installed, model.modelID),
+        )
+        if (input.selection?.model) {
+          const requested = selectModel(input.selection, providers, current, input.parent.providerID)
+          if ("error" in requested) return yield* Effect.fail(new Error(`Task ${requested.error}`))
+          if (
+            !inModelSuite(suite, requested.model) ||
+            !available.some((model) => modelKey(model) === modelKey(requested.model))
+          ) {
+            return yield* Effect.fail(
+              new Error("The requested task model must be available and approved by the active suite."),
+            )
+          }
+          return requested
+        }
+        if (input.resume && !input.escalate) {
+          const model = available.find(
+            (entry) => entry.providerID === input.resume?.providerID && entry.modelID === input.resume?.id,
+          )
+          return model
+            ? { model, variant: input.resume.variant === "default" ? undefined : input.resume.variant }
+            : current
+        }
+        const strongest = available.at(0)
+        return strongest && modelKey(strongest) !== modelKey(input.parent)
+          ? { model: strongest, variant: undefined }
+          : current
+      }
     }
     const selection = input.selection ?? {}
     const requested = Object.values(selection).some((value) => value != null)

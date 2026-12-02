@@ -1,3 +1,5 @@
+import { inModelSuite, modelSuite } from "@opencode-ai/core/util/sovereign-routing"
+import { readModelSuite } from "./shared/sovereign-model-suite"
 import * as path from "path"
 import { homedir } from "node:os"
 import { existsSync, readFileSync } from "fs"
@@ -1440,6 +1442,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
             this.postMessage(mapSSEEventToWebviewMessage(event, event.properties.sessionID))
           }
           this.postMessage({ type: "webviewActiveChanged", active: this.active })
+          this.postMessage({ type: "modelSuite", value: readModelSuite() })
           this.visibleTaskStreams.clear()
           this.flushPendingKiloModel()
           await this.syncWebviewState("webviewReady")
@@ -1448,6 +1451,22 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           this.readyResolvers.splice(0).forEach((r) => r())
           break
         case "sendMessage": {
+          if (
+            !message.providerID ||
+            !message.modelID ||
+            !inModelSuite(readModelSuite(), { providerID: message.providerID, modelID: message.modelID })
+          ) {
+            this.postMessage({
+              type: "sendMessageFailed",
+              text: message.text,
+              sessionID: message.sessionID,
+              draftID: message.draftID,
+              messageID: message.messageID,
+              files: message.files,
+              error: "Select an available model from the active suite.",
+            })
+            break
+          }
           await this.sendWebviewMessage(message as SendWebviewMessage)
           break
         }
@@ -1591,6 +1610,18 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           break
         case "saveImage":
           return saveImage(this.getWorkspaceDirectory(this.currentSession?.id), message)
+        case "requestModelSuite":
+          this.postMessage({ type: "modelSuite", value: readModelSuite() })
+          break
+        case "setModelSuite":
+          try {
+            await vscode.workspace
+              .getConfiguration("kilo-code.new")
+              .update("sovereignModelSuite", modelSuite(message.value), vscode.ConfigurationTarget.Global)
+          } finally {
+            this.postMessage({ type: "modelSuite", value: readModelSuite() })
+          }
+          break
         case "requestProviders":
           this.fetchAndSendProviders().catch((e) => console.error("[Kilo New] fetchAndSendProviders failed:", e))
           break

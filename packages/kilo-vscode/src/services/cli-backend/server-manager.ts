@@ -1,3 +1,4 @@
+import { readModelSuite } from "../../shared/sovereign-model-suite"
 import { type ChildProcess } from "child_process"
 import { spawn } from "../../util/process"
 import * as crypto from "crypto"
@@ -130,13 +131,16 @@ export class ServerManager {
       fs.mkdirSync(storage, { recursive: true })
       const routing = path.join(storage, "sovereign-model-routing-" + crypto.randomUUID())
       const writeRouting = () => {
-        const enabled = vscode.workspace.getConfiguration("kilo-code.new").get("sovereignAutoSwitch", true)
-        fs.writeFileSync(routing + ".tmp", String(enabled), { mode: 0o600 })
+        fs.writeFileSync(routing + ".tmp", JSON.stringify(readModelSuite()), { mode: 0o600 })
         fs.renameSync(routing + ".tmp", routing)
       }
       writeRouting()
       const routingListener = vscode.workspace.onDidChangeConfiguration((event) => {
-        if (!event.affectsConfiguration("kilo-code.new.sovereignAutoSwitch")) return
+        if (
+          !event.affectsConfiguration("kilo-code.new.sovereignAutoSwitch") &&
+          !event.affectsConfiguration("kilo-code.new.sovereignModelSuite")
+        )
+          return
         try {
           writeRouting()
         } catch (error) {

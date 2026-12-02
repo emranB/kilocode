@@ -110,3 +110,159 @@ html[data-theme="kilo-vscode"] {
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: 1px;
 }
+
+.sovereign-workspace-model {
+  margin-inline-start: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sovereign-workspace-model button[aria-haspopup] {
+  min-height: 28px;
+  max-width: 100%;
+  padding-inline: 8px;
+  border: 1px solid color-mix(in srgb, var(--sovereign-accent) 42%, var(--vscode-panel-border));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--sovereign-accent) 11%, var(--vscode-sideBar-background));
+  color: var(--vscode-foreground);
+}
+
+.sovereign-workspace-model button[aria-haspopup]::before {
+  content: "";
+  inline-size: 7px;
+  block-size: 7px;
+  flex: 0 0 auto;
+  border: 1px solid var(--sovereign-accent);
+  transform: rotate(45deg);
+}
+
+.sovereign-workspace-model button[aria-haspopup]:hover,
+.sovereign-workspace-model button[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--sovereign-accent) 18%, var(--vscode-sideBar-background));
+}
+
+.sovereign-workspace-model button[aria-haspopup]:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+
+.sovereign-workspace-model .model-selector-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sovereign-model-suite {
+  flex: none;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--vscode-widget-border);
+}
+
+.sovereign-model-suite fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sovereign-model-suite legend {
+  padding: 0 0 6px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+}
+
+.sovereign-model-suite-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--vscode-input-background);
+}
+
+.sovereign-model-suite-options button {
+  padding: 5px 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--vscode-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+
+.sovereign-model-suite-options button[aria-pressed="true"] {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+  border-color: var(--vscode-widget-border);
+}
+
+.sovereign-model-suite-toggle,
+.sovereign-model-suite-list label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 0;
+}
+
+.sovereign-model-suite input[type="checkbox"] {
+  flex: none;
+  accent-color: var(--vscode-focusBorder);
+}
+
+.sovereign-model-suite :is(button, input, select, summary):focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.sovereign-model-suite-note {
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.sovereign-model-suite details {
+  margin-top: 5px;
+}
+
+.sovereign-model-suite summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.sovereign-model-suite input[type="search"],
+.sovereign-model-suite select {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 4px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+}
+
+.sovereign-model-suite-list {
+  max-height: 100px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.sovereign-model-suite-strongest {
+  display: grid;
+  gap: 3px;
+  margin: 3px 0;
+}
+
+.sovereign-model-suite-apply {
+  margin-top: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: 4px;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  cursor: pointer;
+}
+
+.sovereign-model-suite-apply:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
