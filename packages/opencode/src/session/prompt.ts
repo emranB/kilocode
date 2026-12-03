@@ -1671,9 +1671,12 @@ export const layer = Layer.effect(
             }
             const args = { action: "verify_project", automatic: true }
             yield* sessions.updatePart({ ...part, state: { status: "running", input: args, time: { start: started } } })
+            const history = hasParallelPlan
+              ? yield* MessageV2.stream(sessionID).pipe(Effect.provideService(Database.Service, database))
+              : msgs
             const result = yield* verifyProject({
               sessionID, messageID: assistantID, agent: agent.name, callID: part.callID,
-              abort: AbortSignal.any([]), messages: msgs,
+              abort: AbortSignal.any([]), messages: history,
               metadata: (value) => sessions.updatePart({
                 ...part, state: { status: "running", input: args, ...value, time: { start: started } },
               }).pipe(Effect.asVoid),
@@ -1696,7 +1699,13 @@ export const layer = Layer.effect(
               }
               if (result.title === "Project verification passed") {
                 failure = undefined
-                if (tree) checkpoint = tree
+                const checkedTree = hasParallelPlan
+                  ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" })
+                  : tree
+                if (checkedTree) {
+                  checkpoint = checkedTree
+                  candidate = checkedTree
+                }
                 yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, model: recovery.model?.modelID, checkpoint })
               }
               return false

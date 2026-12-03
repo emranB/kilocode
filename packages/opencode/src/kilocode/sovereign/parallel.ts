@@ -1,3 +1,4 @@
+import { Hash } from "@opencode-ai/core/util/hash"
 import { Log } from "@opencode-ai/core/util/log"
 import { enabled as sandboxed } from "@kilocode/sandbox"
 import { readFile, realpath } from "node:fs/promises"
@@ -26,6 +27,32 @@ const Plan = Schema.Struct({
 })
 type Plan = Schema.Schema.Type<typeof Plan>
 
+const Retained = Schema.Array(Schema.Struct({
+  branch: Schema.String,
+  model: Schema.String,
+  files: Schema.Array(Schema.Struct({
+    path: Schema.String,
+    before: Schema.NullOr(Schema.String),
+    content: Schema.String,
+  })),
+}))
+const Saved = Schema.Struct({ plan: Schema.String, retained: Schema.optional(Retained) })
+type Retained = Schema.Schema.Type<typeof Retained>
+
+function lastParallelReceipt(ctx: Tool.Context) {
+  for (const message of ctx.messages.slice().reverse()) {
+    for (const part of message.parts.slice().reverse()) {
+      if (part.type !== "tool" || part.tool !== "background_process" || part.state.status !== "completed") continue
+      const decoded = Schema.decodeUnknownOption(Saved)(part.state.metadata?.parallel)
+      if (decoded._tag === "Some") return decoded.value
+    }
+  }
+}
+
+export function hasRetainedParallel(ctx: Tool.Context) {
+  return !!lastParallelReceipt(ctx)?.retained?.length
+}
+
 export const parallelPlan = Effect.gen(function* () {
   if (!process.env.SOVEREIGN_PARALLEL_MODULE) return
   const inst = yield* InstanceState.context
@@ -44,12 +71,14 @@ type Engine = {
     directory: string
     scratchHome: string
     providerID: string
-    model: string
+    model?: string
     url?: string
     apiKey?: string
     escalation: boolean
     signal: AbortSignal
     report: (event: Event) => void
+    retained?: Retained
+    retain: (branches: Retained) => void
   }): Promise<Receipt>
 }
 type OllamaContext = {
@@ -60,7 +89,7 @@ type OllamaContext = {
 const Path = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(?:\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$/
 const ShellWord = /^[a-zA-Z0-9_./:@=+-]+$/
 
-export function verifyParallel(ctx: Tool.Context) {
+export function verifyParallel(ctx: Tool.Context, resume = false) {
   const unavailable = (output: string) => ({ title: "Isolated parallel verification unavailable", output, metadata: {} })
   return Effect.gen(function* () {
     if (ctx.agent !== "code") return unavailable("This action is for the Code agent.")
@@ -71,11 +100,21 @@ export function verifyParallel(ctx: Tool.Context) {
     const plan = yield* parallelPlan
     if (!module || !plan) return unavailable("This project has no valid isolated parallel plan.")
     const { model, sovereignOllama } = (ctx.extra ?? {}) as OllamaContext
-    if (model?.providerID !== "ollama" || !model.id) return unavailable("Select an Ollama model for the isolated workers.")
+    if (!resume && (model?.providerID !== "ollama" || !model.id)) {
+      return unavailable("Select an Ollama model for the isolated workers.")
+    }
+    const key = Hash.fast(JSON.stringify(plan))
+    const prior = resume ? lastParallelReceipt(ctx) : undefined
+    if (resume && (prior?.plan !== key || !prior.retained?.length)) {
+      return unavailable("No verified worker changes are available for the current plan.")
+    }
+    let retained = prior?.retained
     const inst = yield* InstanceState.context
-    const writePaths = plan.branches.flatMap(branch => branch.files)
+    const writePaths = prior?.retained
+      ? prior.retained.flatMap(branch => branch.files.map(file => file.path))
+      : plan.branches.flatMap(branch => branch.files)
     const readPaths = plan.branches.flatMap(branch => [...branch.files, ...branch.context])
-    if (!readPaths.every(path => Path.test(path))) {
+    if (!readPaths.every(path => Path.test(path)) || !writePaths.every(path => readPaths.includes(path))) {
       return unavailable("Use workspace-relative paths with no glob characters.")
     }
     if (new Set(writePaths.map(path => path.toLowerCase())).size !== writePaths.length) {
@@ -104,12 +143,16 @@ export function verifyParallel(ctx: Tool.Context) {
         ...plan,
         directory: inst.directory,
         scratchHome: tmpdir(),
-        providerID: model.providerID!,
-        model: model.id!,
-        url: typeof sovereignOllama?.baseURL === "string" ? sovereignOllama.baseURL : model.api?.url,
+        providerID: "ollama",
+        model: model?.id,
+        url: typeof sovereignOllama?.baseURL === "string" ? sovereignOllama.baseURL : model?.api?.url,
         apiKey: typeof sovereignOllama?.apiKey === "string" ? sovereignOllama.apiKey : undefined,
         escalation: true,
         signal: ctx.abort ? AbortSignal.any([signal, ctx.abort]) : signal,
+        retained: prior?.retained,
+        retain: branches => {
+          if (branches.length && Buffer.byteLength(JSON.stringify(branches)) <= 192_000) retained = branches
+        },
         report: (event) => {
           const { phase, branch, model, attempt, passed, reason } = event
           const row = { phase, branch, model, attempt, passed, reason }
@@ -130,10 +173,15 @@ export function verifyParallel(ctx: Tool.Context) {
         : String(executed.failure.cause),
     }
     const passed = result.status === "passed"
+    const ready = passed ? undefined : retained
+    const next = ready?.length
+      ? "\nVerified work remains isolated for " + ready.map(branch => branch.branch).join(", ") +
+        ". Repair the failing files in the workspace. The project verifier will check and combine the retained changes."
+      : "\nContinue in this workspace using a different approach."
     return {
       title: passed ? "Verified parallel changes applied" : "Isolated parallel changes were not applied",
-      output: JSON.stringify(result) + (passed ? "" : "\nContinue in this workspace using a different approach."),
-      metadata: { parallel: { ...result, events } },
+      output: JSON.stringify(result) + (passed ? "" : next),
+      metadata: { parallel: { ...result, events, plan: key, retained: ready } },
     }
   })
 }

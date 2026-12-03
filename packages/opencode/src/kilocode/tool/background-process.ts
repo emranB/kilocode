@@ -8,7 +8,7 @@ import { SessionID } from "@/session/schema"
 import { PositiveInt } from "@opencode-ai/core/schema"
 import { Effect, Schema } from "effect"
 import { enabled as sandboxed } from "@kilocode/sandbox"
-import { verifyParallel } from "@/kilocode/sovereign/parallel"
+import { hasRetainedParallel, verifyParallel } from "@/kilocode/sovereign/parallel"
 import DESCRIPTION from "./background-process.txt"
 import path from "path"
 import { readFile, realpath } from "node:fs/promises"
@@ -48,6 +48,9 @@ export const Params = Schema.Struct({
   inherit: Schema.optional(Schema.Boolean).annotate({
     description: "For subagents only: transfer the process to the parent session when this session ends",
   }),
+  resumeParallel: Schema.optional(Schema.Boolean).annotate({
+    description: "For verify_parallel, reuse verified worker changes with the current workspace candidate.",
+  }),
   persistent: Schema.optional(Schema.Boolean).annotate({
     description: "Keep the process running and manageable after the session or Kilo exits",
   }),
@@ -59,7 +62,11 @@ export const Params = Schema.Struct({
       id?: BackgroundProcess.ID
       inherit?: boolean
       persistent?: boolean
+      resumeParallel?: boolean
     }) => {
+      if (params.resumeParallel && params.action !== "verify_parallel") {
+        return "resumeParallel is only valid for verify_parallel"
+      }
       if (params.action === "start") {
         if (params.inherit && params.persistent) return "inherit and persistent cannot be combined"
         if (params.command?.trim()) return undefined
@@ -290,6 +297,15 @@ export function verifyProject(
       return { title: "Project verification unavailable", output: "Provide a valid sovereign.verify.json in the workspace root.", metadata: {} }
     }
     const checks: NonNullable<Meta["checks"]> = []
+    const resumed = ctx.agent === "code" && hasRetainedParallel(ctx) ? yield* verifyParallel(ctx, true) : undefined
+    if (resumed && "parallel" in resumed.metadata && resumed.title !== "Verified parallel changes applied") {
+      checks.push({ name: "parallel integration", passed: false, output: resumed.output })
+      return {
+        title: "Project verification incomplete",
+        output: resumed.output,
+        metadata: { checks, ...resumed.metadata },
+      }
+    }
     for (const { name, command } of configured) {
       yield* ctx.ask({
         permission: "bash",
@@ -313,7 +329,7 @@ export function verifyProject(
     return {
       title: passed ? "Project verification passed" : "Project verification incomplete",
       output: checks.map((check) => check.name + "\n" + check.output).join("\n\n") || "No project checks are configured.",
-      metadata: { checks },
+      metadata: { checks, ...resumed?.metadata },
     }
   })
 }
@@ -328,7 +344,7 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
         if (params.action === "verify_project") {
           return yield* verifyProject(ctx)
         }
-        if (params.action === "verify_parallel") return yield* verifyParallel(ctx)
+        if (params.action === "verify_parallel") return yield* verifyParallel(ctx, params.resumeParallel)
         if (params.action === "stop_all") {
           const results = yield* Effect.promise(() => BackgroundProcess.stopOwned(ctx.sessionID))
           const passed = results.every((result) => result.ok)
