@@ -1574,6 +1574,7 @@ export const layer = Layer.effect(
       let failure: string | undefined
       let checked: MessageID | undefined
       let consumedParallelFailure: PartID | undefined
+      let parallelPlanConsumed = false
       let checkedInitialState = false
       let inspectionsAfterEdit: number | undefined
       let workflowStalled = false
@@ -2176,7 +2177,8 @@ export const layer = Layer.effect(
           if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
           // kilocode_change start - use native tasks and deliver verified failure context
           if (recovery && tools.task) system.push(Sovereign.parallel)
-          if (hasParallelPlan && agent.name === "code" && tools.background_process) {
+          const offerParallelPlan = hasParallelPlan && !parallelPlanConsumed && agent.name === "code" && tools.background_process
+          if (offerParallelPlan) {
             system.push("This project declares an isolated worker plan. If the user asks to run it, first call background_process with action verify_parallel. Run it once, before editing. Use its result to continue the task.")
           }
           const feedback = guidance
@@ -2208,6 +2210,14 @@ export const layer = Layer.effect(
             }),
             // kilocode_change end
           })
+
+          if (offerParallelPlan) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            parallelPlanConsumed = parts.some((part) =>
+              part.type === "tool" && part.tool === "background_process" && part.state.status === "completed" &&
+              part.state.input.action === "verify_parallel",
+            )
+          }
 
           // kilocode_change start - persist a lightweight marker when this assistant step had memory context
           const marker = KiloSessionPrompt.memoryPart({ sessionID, message: handle.message, cache: memoryCache })
