@@ -80,6 +80,7 @@ for (const scenario of ["repair", "progress", "cycle", "concurrent", "blocked", 
           content = scenario === "cycle" || (scenario === "repair" && attempt === 1) ? "{"
             : JSON.stringify({ path: target, before: scenario === "progress" && attempt === 2 ? "1" : "0", after: scenario === "progress" && attempt === 1 ? "1" : scenario === "repair" && attempt === 2 ? "0"
               : scenario === "repair" && attempt === 3 ? "(" : "2" })
+          if (scenario === "repair" && attempt === 4) content = "```json\n" + content + "\n```"
         } else if (body.tools?.length && ++ordinary === 2 && scenario === "overflow") {
           return Response.json({ error: { code: "context_length_exceeded", type: "invalid_request_error",
             message: "This model's maximum context length is 12288 tokens. Your messages resulted in 50000 tokens." } }, { status: 400 })
