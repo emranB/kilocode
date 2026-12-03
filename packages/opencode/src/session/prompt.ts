@@ -1,6 +1,8 @@
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { parallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
+import * as Focused from "@/kilocode/sovereign/focused" // kilocode_change
+import { type Check, experiment } from "@/kilocode/sovereign/evidence" // kilocode_change
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
 import { existsSync } from "node:fs" // kilocode_change
@@ -1575,18 +1577,35 @@ export const layer = Layer.effect(
       let checkedInitialState = false
       let inspectionsAfterEdit: number | undefined
       let workflowStalled = false
+      let brief = false
+      let strategy: Focused.Strategy | undefined
+      let reason: string | undefined
+      let latestChecks: Check[] = []
+      let buildable: string | undefined
+      let previousFailure: string | undefined
+      let terminal: string | undefined
+      const seen = new Set<string>()
       const observations = new Set<string>()
       let initialized = false
       let original: MessageV2.WithParts | undefined
       let reset: MessageV2.Assistant | undefined
       let resetTree: string | undefined
       const verification = configured ? yield* projectVerification : undefined
+      const spec = experiment() === "focused" ? Focused.scope(ctx.directory, verification?.repair) : undefined
       const checks = verification?.checks
       const declared = new Set(checks?.map((check) => check.command))
       const hasParallelPlan = configured && !!(yield* parallelPlan)
 
       const retry = Effect.fnUntraced(function* (diagnostic: string, tree: string | undefined) {
         if (!recovery) return false
+        if (spec && latestChecks.length && recovery.model?.providerID === "ollama") {
+          const key = latestChecks.find(check => !check.passed)?.evidence?.identity ?? diagnostic
+          if (previousFailure === key || seen.has(JSON.stringify([tree, key]))) strategy = "edit"
+          previousFailure = key
+          seen.add(JSON.stringify([tree, key]))
+          guidance = "Inspect the verified failure and make a correction.\n" + diagnostic.slice(-3600)
+          return true
+        }
         const action = recovery.fail(JSON.stringify([tree ?? "", diagnostic]))
         observations.clear()
         if (action === "stalled") {
@@ -1609,6 +1628,12 @@ export const layer = Layer.effect(
           KiloSessionPromptQueue.hasFollowup(sessionID)
         ) return false
         const tree = (yield* snapshots.track({ sessionID, messageID: message.id, snapshotInitialization: "wait" })) ?? candidate
+        if (spec && failure && latestChecks.length && tree && tree === candidate && recovery.model?.providerID === "ollama") {
+          strategy = "edit"
+          reset = message
+          closeReasons.delete(sessionID)
+          return true
+        }
         const next = recovery.advance()
         if (!next && reset && tree === resetTree) return false
         resetTree = tree
@@ -1684,7 +1709,9 @@ export const layer = Layer.effect(
                 permission, agents, sessions, agent, session,
                 request: { ...request, sessionID, tool: { messageID: assistantID, callID: part.callID } },
               }).pipe(Effect.asVoid, Effect.orDie),
-            }, checks ?? []).pipe(Effect.catchCause((cause) => Effect.succeed({
+            }, checks ?? []).pipe(Effect.onInterrupt(() => sessions.updatePart({ ...part, state: { status: "error",
+              input: args, error: "Verification cancelled", time: { start: started, end: Date.now() } } })),
+              Effect.catchCause((cause) => isInterrupted(cause) ? Effect.interrupt : Effect.succeed({
               title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
             })))
             yield* sessions.updatePart({
@@ -1694,6 +1721,13 @@ export const layer = Layer.effect(
             if (recovery) {
               const failed = "checks" in result.metadata && result.metadata.checks?.find((check) => !check.passed)
               if (failed) {
+                latestChecks = "checks" in result.metadata ? result.metadata.checks ?? [] : []
+                if (spec && latestChecks.some(check => check.evidence?.buildable)) buildable = tree
+                if (spec && failed.evidence?.kind === "backend") {
+                  reason = Sovereign.diagnostic(failed)
+                  terminal = "check-blocked"
+                  return false
+                }
                 failure = Sovereign.diagnostic(failed)
                 return yield* retry(failure, tree)
               }
@@ -1707,6 +1741,10 @@ export const layer = Layer.effect(
                   candidate = checkedTree
                 }
                 yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, model: recovery.model?.modelID, checkpoint })
+              }
+              if (spec) {
+                terminal = result.title === "Project verification passed" ? "verified" : "check-blocked"
+                reason = result.output
               }
               return false
             }
@@ -1808,7 +1846,7 @@ export const layer = Layer.effect(
         // kilocode_change end
 
         if (
-          !guidance && // kilocode_change - the verifier can continue a completed turn
+          !strategy && !guidance && // kilocode_change - the verifier can continue a completed turn
           lastAssistant?.finish &&
           !["tool-calls"].includes(lastAssistant.finish) &&
           lastAssistant.id !== input.resume && // kilocode_change
@@ -1876,10 +1914,15 @@ export const layer = Layer.effect(
 
         if (
           lastFinished &&
-          lastFinished.summary !== true &&
+          !strategy && lastFinished.summary !== true && // kilocode_change
           (yield* compaction.isOverflow({ tokens: lastFinished.tokens, model }))
         ) {
           // kilocode_change start
+          if (spec && failure && latestChecks.length && recovery?.model?.providerID === "ollama" && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+              candidate && candidate === (yield* snapshots.track({ sessionID, messageID: lastFinished.id, snapshotInitialization: "wait" }))) {
+            strategy = "edit"
+            continue
+          }
           const guard = KiloSessionPrompt.guardCompactionAttempt({
             sessionID,
             attempts: compactionAttempts,
@@ -1957,6 +2000,76 @@ export const layer = Layer.effect(
           })
           .pipe(Effect.onInterrupt(() => finalize))
 
+        // kilocode_change start - fresh scoped model input, with the normal processor and verification permissions
+        if (strategy && spec && recovery && original && checks?.length) {
+          const started = Date.now()
+          const part = { id: PartID.ascending(), sessionID, messageID: msg.id, type: "tool" as const,
+            tool: "background_process", callID: ulid() }
+          const args = { action: "verify_project", automatic: true, strategy, candidate }
+          const snapshot = () => snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" })
+          const tool: Tool.Context = {
+            sessionID, messageID: msg.id, agent: agent.name, callID: part.callID, messages: [], abort: AbortSignal.any([]),
+            metadata: value => sessions.updatePart({ ...part, state: { status: "running", input: args, ...value, time: { start: started } } }).pipe(Effect.asVoid),
+            ask: request => KiloSessionPrompt.askPermission({ permission, agents, sessions, agent, session,
+              request: { ...request, sessionID, tool: { messageID: msg.id, callID: part.callID } } }).pipe(Effect.asVoid, Effect.orDie),
+          }
+          yield* tool.metadata({ title: "Preparing focused repair" })
+          const result = yield* Focused.attempt({
+            spec, worktree: ctx.worktree, strategy, ctx: tool, checks, previous: latestChecks, reason, brief, snapshot, fingerprint: candidate,
+            requirement: original.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n"),
+            superseded: () => KiloSessionPromptQueue.hasFollowup(sessionID),
+            diff: () => checkpoint && candidate ? snapshots.diffFile(checkpoint, candidate, path.relative(ctx.worktree, path.join(ctx.directory, spec.file)))
+              .pipe(Effect.map(file => file?.patch ?? "")) : Effect.succeed(""),
+            generate: Effect.fnUntraced(function* (content: string) {
+              const outcome = yield* handle.process({ user: { ...lastUser, model: selection }, agent, sessionID, model,
+                permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [], tools: {},
+                messages: [{ role: "user", content }] })
+              if (handle.message.error) return yield* Effect.fail(new Error(handle.message.error.name))
+              if (outcome === "compact" && !handle.message.finish) return yield* Effect.fail(new Error("Focused input exceeds model context."))
+              if (handle.message.finish !== "stop") return ""
+              const parts = yield* MessageV2.parts(msg.id).pipe(Effect.provideService(Database.Service, database))
+              return parts.flatMap(part => part.type === "text" && !part.ignored ? [part.text] : []).join("")
+            }),
+          }).pipe(Effect.catchCause(cause => isInterrupted(cause) ? Effect.interrupt :
+            Effect.succeed({ status: "blocked" as const, reason: String(Cause.squash(cause)) })),
+            Effect.onInterrupt(() => sessions.updatePart({ ...part, state: { status: "error", input: args,
+              error: "Repair cancelled", time: { start: started, end: Date.now() } } }).pipe(Effect.andThen(finalize))))
+          handle.message.time.completed ??= Date.now()
+          handle.message.finish ??= "stop"
+          yield* sessions.updateMessage(handle.message)
+          yield* sessions.updatePart({ ...part, state: { status: "completed", input: args, title: "Focused repair " + result.status,
+            output: result.reason, metadata: result, time: { start: started, end: Date.now() } } })
+          yield* Effect.logInfo("sovereign focused repair", { "session.id": sessionID, model: model.id, strategy, candidate,
+            failure: previousFailure, result: result.status, buildable })
+          if (result.status === "context") {
+            brief = true
+            reason = result.reason
+            closeReasons.delete(sessionID)
+            continue
+          }
+          brief = false
+          if ("tree" in result && result.tree) candidate = result.tree
+          guidance = undefined
+          reason = result.reason.slice(-2400)
+          if (result.status === "verified" || result.status === "progress") buildable = candidate
+          if (result.status === "verified") {
+            yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, model: model.id, checkpoint: candidate })
+            terminal = "verified"
+          } else if (result.status === "blocked") terminal = "repair-blocked"
+          else if (result.status === "progress" && result.checks) {
+            latestChecks = result.checks
+            failure = reason
+            previousFailure = latestChecks.find(check => !check.passed)?.evidence?.identity
+            strategy = "edit"
+          } else if (strategy === "edit") strategy = "contract"
+          else if (recovery.advance()) {
+            strategy = "edit"
+            yield* Effect.logInfo("sovereign repair", { "session.id": sessionID, action: "handoff", model: recovery.model?.modelID })
+          } else terminal = "repeated-failure"
+          if (terminal) break
+          continue
+        }
+        // kilocode_change end
         const outcome: "break" | "continue" = yield* Effect.gen(function* () {
           const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
           const namedAgentTypes = lastUserMsg?.parts.flatMap((p) => (p.type === "agent" ? [p.name] : [])) ?? [] // kilocode_change
@@ -2147,6 +2260,11 @@ export const layer = Layer.effect(
               (part) => part.type === "tool" && !part.metadata?.providerExecuted && !isOrphanedInterruptedTool(part),
             )
             if (!handle.message.finish || ["tool-calls", "unknown"].includes(handle.message.finish) || tools) {
+              if (spec && failure && latestChecks.length && recovery?.model?.providerID === "ollama" && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+                  candidate && candidate === (yield* snapshots.track({ sessionID, messageID: handle.message.id, snapshotInitialization: "wait" }))) {
+                strategy = "edit"
+                return "continue" as const
+              }
               const guard = KiloSessionPrompt.guardCompactionAttempt({
                 sessionID,
                 attempts: compactionAttempts,
@@ -2246,6 +2364,7 @@ export const layer = Layer.effect(
             (repeatedObservation && (failure || verification?.verifyUnchanged))) {
             inspectionsAfterEdit = undefined
             yield* verifyTurn(lastUser, handle.message.id)
+            if (terminal) break
             if (workflowStalled) {
               yield* sessions.updatePart({
                 id: PartID.ascending(), sessionID, messageID: handle.message.id, type: "text",
@@ -2259,6 +2378,15 @@ export const layer = Layer.effect(
         continue
       }
 
+      // kilocode_change start
+      if (terminal) {
+        const last = yield* lastAssistant(sessionID)
+        yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: terminal, checkpoint: candidate, buildable })
+        yield* sessions.updatePart({ id: PartID.ascending(), sessionID, messageID: last.info.id, type: "text",
+          text: terminal === "verified" ? "All required project checks passed." :
+            "Repair stopped (" + terminal + "). The workspace checkpoint is available. " + (reason ?? failure ?? "") })
+      }
+      // kilocode_change end
       yield* compaction.prune({ sessionID, reason: "normal" }).pipe(Effect.ignore, Effect.forkIn(scope))
       // kilocode_change - Kilo defers session titles; see kilocode/session/title.ts
       yield* KiloSessionTitle.deferred({ sessionID, scope, sessions, database, generate: title }).pipe(Effect.ignore)

@@ -1,0 +1,33 @@
+import { basename } from "node:path"
+
+export const experiment = () => {
+  const mode = process.env.SOVEREIGN_REPAIR_EXPERIMENT
+  return mode === "diagnostics" || mode === "focused" ? mode : undefined
+}
+
+export type Check = { name: string; passed: boolean; output: string; raw?: string; processID?: string; evidence?: Evidence }
+type Evidence = ReturnType<typeof evidence>
+
+export function evidence(name: string, code: number | null, raw: string, root: string) {
+  const lines = raw.replaceAll(root + "/", "").trim().split(/\r?\n/)
+  const excerpt = lines.slice(-16).join("\n").slice(-2000)
+  const assertion = lines.find(line => line.startsWith("Check failed at "))
+  const fault = lines.find(line => /: (?:fatal error|error|runtime error): /.test(line))
+  const detail = fault ?? assertion ?? lines.find(line => /^(?:AssertionError|FAIL:|ERROR:)/.test(line)) ?? excerpt
+  const location = detail.match(/(?:^|at )([^\s:]+\.\w+):(\d+)(?::(\d+))?/)
+  const where = location ? basename(location[1]) + ":" + location[2] : undefined
+  const expected = assertion?.match(/ == (\w+)\s*$/)?.[1]
+  const start = lines.findLastIndex(line => line.startsWith("PUBLIC_INIT "))
+  const samples = lines.slice(start < 0 ? 0 : start + 1).filter(line => line.startsWith("PUBLIC_SAMPLE "))
+  const pending = lines.findLast(line => line.startsWith("PUBLIC_INPUT "))
+  const input = start < 0 ? undefined : [lines[start], ...samples, ...(fault && pending ? [pending] : [])].slice(-20)
+  const actual = fault ? undefined : samples.at(-1)?.match(/ actual=(\S+)/)?.[1]
+  const kind = code === null || code === 126 || code === 127 ? "backend"
+    : name === "build" || (fault && /: (?:fatal )?error: /.test(fault)) ? "build" : "behavior"
+  const identity = [name, kind, where, detail.replace(/.*Check failed at [^ ]+: /, "")
+    .replace(/^.*?:\d+(?::\d+)?: /, "").slice(0, 400)].join("|")
+  return { name, code, kind, identity, location: where, detail: detail.slice(0, 1200), expected, actual,
+    input, excerpt,
+    buildable: name === "build" && code === 0 || lines.includes("PUBLIC_BUILD passed") || !!assertion,
+    observed: lines.filter(line => line.startsWith("PUBLIC_SAMPLE ")).length }
+}

@@ -3,6 +3,7 @@ import { ollamaHasModel, ollamaInstalledModels } from "@opencode-ai/core/util/ol
 import { handoffOrder, inModelSuite } from "@opencode-ai/core/util/sovereign-routing"
 import type { MessageV2 } from "@/session/message-v2"
 import type { Provider } from "@/provider/provider"
+import type { Check } from "./evidence"
 import { readModelRouting } from "./routing"
 
 type Selection = MessageV2.User["model"]
@@ -34,7 +35,8 @@ export const parallel = [
   "Collect required results, apply their findings to the working tree, and verify the combined candidate before reporting success.",
 ].join(" ")
 
-export function diagnostic(check: { name: string; output: string }) {
+export function diagnostic(check: Pick<Check, "name" | "output" | "evidence">) {
+  if (check.evidence) return JSON.stringify(check.evidence)
   const output = check.output.replace(/^(?:id|pid|lifetime|cwd|command): .*$/gm, "").replace(/\n{3,}/g, "\n\n").trim()
   return check.name + "\n" + output
 }

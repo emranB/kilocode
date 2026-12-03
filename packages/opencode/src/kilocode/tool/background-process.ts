@@ -9,6 +9,7 @@ import { PositiveInt } from "@opencode-ai/core/schema"
 import { Effect, Schema } from "effect"
 import { enabled as sandboxed } from "@kilocode/sandbox"
 import { hasRetainedParallel, verifyParallel } from "@/kilocode/sovereign/parallel"
+import { type Check, evidence, experiment } from "@/kilocode/sovereign/evidence"
 import DESCRIPTION from "./background-process.txt"
 import path from "path"
 import { readFile, realpath } from "node:fs/promises"
@@ -95,7 +96,7 @@ type Meta = {
   output?: string
   reason?: Reason
   lines?: number
-  checks?: { name: string; passed: boolean; output: string }[]
+  checks?: Check[]
 }
 
 function title(info: BackgroundProcess.Info) {
@@ -244,7 +245,8 @@ function verify(params: Params, info: BackgroundProcess.Info) {
           title: passed ? "Verification passed" : "Verification failed",
           output: (passed ? "PASS (exit code 0)" : "FAIL (no successful exit)") + "\n" +
             (current ? format(current) + "\n" + current.output : ""),
-          metadata: { processID: info.id, status: current?.status },
+          metadata: { processID: info.id, status: current?.status, exitCode: current?.exitCode ?? null },
+          raw: current?.output ?? "",
         }
       }
       yield* Effect.sleep("200 millis")
@@ -261,7 +263,7 @@ const Checks = Schema.Struct({
   browser: Schema.optional(Schema.String),
 })
 const ProjectChecks = Schema.Union([
-  Schema.Struct({ success: Checks, verifyUnchanged: Schema.optional(Schema.Boolean) }),
+  Schema.Struct({ success: Checks, verifyUnchanged: Schema.optional(Schema.Boolean), repair: Schema.optional(Schema.Unknown) }),
   Checks,
 ])
 
@@ -280,7 +282,7 @@ export const projectVerification = Effect.gen(function* () {
     const command = commands[name]?.trim()
     return command ? [{ name, command }] : []
   })
-  return { checks, verifyUnchanged: nested?.verifyUnchanged === true }
+  return { checks, verifyUnchanged: nested?.verifyUnchanged === true, repair: nested?.repair }
 })
 
 export const projectChecks = projectVerification.pipe(Effect.map(config => config?.checks))
@@ -288,6 +290,7 @@ export const projectChecks = projectVerification.pipe(Effect.map(config => confi
 export function verifyProject(
   ctx: Tool.Context<Meta>,
   approved?: NonNullable<Effect.Success<typeof projectChecks>>,
+  isolated?: string,
 ) {
   return Effect.gen(function* () {
     if (yield* sandboxed) return invalid("verify_project", "Project verification is unavailable while the sandbox is enabled")
@@ -297,7 +300,7 @@ export function verifyProject(
       return { title: "Project verification unavailable", output: "Provide a valid sovereign.verify.json in the workspace root.", metadata: {} }
     }
     const checks: NonNullable<Meta["checks"]> = []
-    const resumed = ctx.agent === "code" && hasRetainedParallel(ctx) ? yield* verifyParallel(ctx, true) : undefined
+    const resumed = !isolated && ctx.agent === "code" && hasRetainedParallel(ctx) ? yield* verifyParallel(ctx, true) : undefined
     if (resumed && "parallel" in resumed.metadata && resumed.title !== "Verified parallel changes applied") {
       checks.push({ name: "parallel integration", passed: false, output: resumed.output })
       return {
@@ -316,12 +319,14 @@ export function verifyProject(
       const process = yield* Effect.promise(() => BackgroundProcess.start({
         sessionID: ctx.sessionID,
         command,
-        cwd: inst.directory,
+        cwd: isolated ?? inst.directory,
         description: "Verify project " + name,
       }))
       const result = yield* verify({ action: "verify", timeout: MONITOR_TIMEOUT_MS }, process)
       const passed = result.output.startsWith("PASS (exit code 0)")
-      checks.push({ name, passed, output: result.output.slice(-6000) })
+      checks.push({ name, passed, output: result.output.slice(-6000), ...(experiment() ? {
+        processID: process.id, raw: result.raw, evidence: evidence(name, result.metadata.exitCode, result.raw, isolated ?? inst.directory),
+      } : {}) })
       yield* ctx.metadata({ metadata: { checks: [...checks] } })
       if (!passed) break
     }
