@@ -253,9 +253,12 @@ const Checks = Schema.Struct({
   test: Schema.optional(Schema.String),
   browser: Schema.optional(Schema.String),
 })
-const ProjectChecks = Schema.Union([Schema.Struct({ success: Checks }), Checks])
+const ProjectChecks = Schema.Union([
+  Schema.Struct({ success: Checks, verifyUnchanged: Schema.optional(Schema.Boolean) }),
+  Checks,
+])
 
-export const projectChecks = Effect.gen(function* () {
+export const projectVerification = Effect.gen(function* () {
   const inst = yield* InstanceState.context
   const file = path.join(inst.directory, "sovereign.verify.json")
   const config = yield* Effect.tryPromise(async () => {
@@ -264,12 +267,16 @@ export const projectChecks = Effect.gen(function* () {
     return JSON.parse(await readFile(resolved, "utf8")) as unknown
   }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ProjectChecks)), Effect.result)
   if (config._tag === "Failure") return
-  const commands = "success" in config.success ? config.success.success : config.success
-  return (["build", "test", "browser"] as const).flatMap((name) => {
+  const nested = "success" in config.success ? config.success : undefined
+  const commands: Schema.Schema.Type<typeof Checks> = "success" in config.success ? config.success.success : config.success
+  const checks = (["build", "test", "browser"] as const).flatMap((name) => {
     const command = commands[name]?.trim()
     return command ? [{ name, command }] : []
   })
+  return { checks, verifyUnchanged: nested?.verifyUnchanged === true }
 })
+
+export const projectChecks = projectVerification.pipe(Effect.map(config => config?.checks))
 
 export function verifyProject(
   ctx: Tool.Context<Meta>,

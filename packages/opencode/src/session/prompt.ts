@@ -1,5 +1,5 @@
 import { parallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
-import { projectChecks, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
+import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
 import { existsSync } from "node:fs" // kilocode_change
@@ -1571,12 +1571,14 @@ export const layer = Layer.effect(
       let failure: string | undefined
       let checked: MessageID | undefined
       let consumedParallelFailure: PartID | undefined
+      let checkedInitialState = false
       let inspectionsAfterEdit: number | undefined
       let initialized = false
       let original: MessageV2.WithParts | undefined
       let reset: MessageV2.Assistant | undefined
       let resetTree: string | undefined
-      const checks = configured ? yield* projectChecks : undefined
+      const verification = configured ? yield* projectVerification : undefined
+      const checks = verification?.checks
       const declared = new Set(checks?.map((check) => check.command))
       const hasParallelPlan = configured && !!(yield* parallelPlan)
 
@@ -1650,7 +1652,9 @@ export const layer = Layer.effect(
           checked = assistantID
           return yield* retry(failure, tree)
         }
-        if ((changed || changedTree) && (recovery || automaticChecks.length < 2)) {
+        const verifyInitialState = recovery && verification?.verifyUnchanged && !checkedInitialState && declared.size > 0
+        if ((changed || changedTree || verifyInitialState) && (recovery || automaticChecks.length < 2)) {
+          checkedInitialState = true
           checked = assistantID
           candidate = tree ?? candidate
           const agent = yield* agents.get(lastUser.agent)
