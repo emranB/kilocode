@@ -1580,6 +1580,8 @@ export const layer = Layer.effect(
       let brief = false
       let strategy: Focused.Strategy | undefined
       let reason: string | undefined
+      let unchanged: string | undefined
+      let trial: Focused.RejectedTrial | undefined
       let latestChecks: Check[] = []
       let buildable: string | undefined
       let previousFailure: string | undefined
@@ -2002,6 +2004,7 @@ export const layer = Layer.effect(
 
         // kilocode_change start - fresh scoped model input, with the normal processor and verification permissions
         if (strategy && spec && recovery && original && checks?.length) {
+          const diagnose = candidate !== undefined && candidate === unchanged
           const started = Date.now()
           const part = { id: PartID.ascending(), sessionID, messageID: msg.id, type: "tool" as const,
             tool: "background_process", callID: ulid() }
@@ -2015,7 +2018,7 @@ export const layer = Layer.effect(
           }
           yield* tool.metadata({ title: "Preparing focused repair" })
           const result = yield* Focused.attempt({
-            spec, worktree: ctx.worktree, strategy, ctx: tool, checks, previous: latestChecks, reason, brief, snapshot, fingerprint: candidate,
+            spec, worktree: ctx.worktree, strategy, ctx: tool, checks, previous: latestChecks, reason, trial, brief, diagnose, snapshot, fingerprint: candidate,
             requirement: original.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n"),
             superseded: () => KiloSessionPromptQueue.hasFollowup(sessionID),
             diff: () => checkpoint && candidate ? snapshots.diffFile(checkpoint, candidate, path.relative(ctx.worktree, path.join(ctx.directory, spec.file)))
@@ -2023,7 +2026,7 @@ export const layer = Layer.effect(
             generate: Effect.fnUntraced(function* (content: string) {
               const outcome = yield* handle.process({ user: { ...lastUser, model: selection }, agent, sessionID, model,
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [], tools: {},
-                messages: [{ role: "user", content }], scopedEditSchema: Focused.responseSchema(spec.file) })
+                messages: [{ role: "user", content }], scopedEditSchema: Focused.responseSchema(spec.file, diagnose) })
               if (handle.message.error) return yield* Effect.fail(new Error(handle.message.error.name))
               if (outcome === "compact" && !handle.message.finish) return yield* Effect.fail(new Error("Focused input exceeds model context."))
               if (handle.message.finish !== "stop") return ""
@@ -2048,7 +2051,9 @@ export const layer = Layer.effect(
             continue
           }
           brief = false
+          trial = "trial" in result ? result.trial : undefined
           if ("tree" in result && result.tree) candidate = result.tree
+          unchanged = "unchanged" in result && result.unchanged ? candidate : undefined
           guidance = undefined
           reason = result.reason.slice(-2400)
           if (result.status === "verified" || result.status === "progress") buildable = candidate

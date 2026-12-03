@@ -24,13 +24,18 @@ import type { Tool } from "@/tool/tool"
 import { Process } from "@/util/process"
 import { verifyProject } from "@/kilocode/tool/background-process"
 import { diagnostic } from "./recovery"
-import type { Check } from "./evidence"
+import { type Check, firstFault } from "./evidence"
 
 const Scope = Schema.Struct({ directory: Schema.String, file: Schema.String, context: Schema.Array(Schema.String) })
 type Scope = typeof Scope.Type
 type Files = Map<string, { text: string; mode: number }>
 export type Strategy = "edit" | "contract"
-type Result = { status: "rejected" | "blocked" | "progress" | "verified"; reason: string; checks?: Check[] }
+type Result = {
+  status: "rejected" | "blocked" | "progress" | "verified"
+  reason: string
+  checks?: Check[]
+  trial?: RejectedTrial
+}
 
 export function scope(directory: string, declared?: unknown) {
   const binding = process.env.SOVEREIGN_REPAIR_SCOPE
@@ -51,21 +56,41 @@ export function scope(directory: string, declared?: unknown) {
   return decoded.value
 }
 
-export function responseSchema(file: string): JSONSchema7 | undefined {
+export function responseSchema(file: string, diagnose = false): JSONSchema7 | undefined {
   if (process.env.SOVEREIGN_REPAIR_STRUCTURED !== "1") return
   return {
     type: "object",
     properties: {
+      ...(diagnose ? { diagnosis: { type: "string" as const, minLength: 1 } } : {}),
       path: { type: "string", enum: [file] },
       before: { type: "string", minLength: 1 },
       after: { type: "string" },
     },
-    required: ["path", "before", "after"],
+    required: [...(diagnose ? ["diagnosis"] : []), "path", "before", "after"],
     additionalProperties: false,
   }
 }
 
-export function replacement(input: string, file: string, current: string) {
+// Only a single exact occurrence on the reported line can break a tie. On
+// printable ASCII lines byte, character and display columns agree.
+function reportedMatch(current: string, before: string, source: NonNullable<ReturnType<typeof reportedSource>>) {
+  if (!source.column || !before.trim() || !/^[ -~]+$/.test(source.text)) return -1
+  const at = source.text.indexOf(before)
+  if (at < 0 || source.text.indexOf(before, at + 1) !== -1 || source.column <= at || source.column > at + before.length)
+    return -1
+  // Keep line endings in the prefix so the offset also addresses CRLF and CR files.
+  const lines = current.split(/(?<=\n)|(?<=\r)(?!\n)/, source.line)
+  if (lines.length !== source.line || lines.pop()?.replace(/[\r\n]+$/, "") !== source.text) return -1
+  return lines.join("").length + at
+}
+
+export function replacement(
+  input: string,
+  file: string,
+  current: string,
+  diagnose = false,
+  source?: ReturnType<typeof reportedSource>,
+) {
   // A single full JSON fence is transport decoration. Validation below
   // still owns the edit schema, scope, and unique anchor.
   const trimmed = input.trim()
@@ -76,6 +101,9 @@ export function replacement(input: string, file: string, current: string) {
   } catch {
     return { reason: "The model did not return a complete JSON object." } as const
   }
+  // The diagnosis belongs to this generation only. Validate the edit itself
+  // with the same rules, including plain edits returned by provider fallback.
+  if (diagnose && typeof edit?.diagnosis === "string" && edit.diagnosis.trim()) delete edit.diagnosis
   if (
     !edit ||
     Object.keys(edit).length !== 3 ||
@@ -87,12 +115,14 @@ export function replacement(input: string, file: string, current: string) {
   ) {
     return { reason: "The proposal must specify the scoped path and one exact before/after edit." } as const
   }
-  const at = current.indexOf(edit.before)
-  if (at < 0 || current.indexOf(edit.before, at + 1) >= 0)
-    return { reason: "The original text must occur exactly once." } as const
+  let at = current.indexOf(edit.before)
+  if (at >= 0 && current.indexOf(edit.before, at + 1) >= 0) {
+    at = source?.path === file && edit.before !== edit.after ? reportedMatch(current, edit.before, source) : -1
+  }
+  if (at < 0) return { reason: "The original text must occur exactly once." } as const
   const text = current.slice(0, at) + edit.after + current.slice(at + edit.before.length)
-  if (current === text || Buffer.byteLength(text) > 32768)
-    return { reason: "No change or oversized proposal." } as const
+  if (current === text) return { unchanged: true, reason: "The original and replacement text were identical." } as const
+  if (Buffer.byteLength(text) > 32768) return { reason: "The proposed file exceeds the text limit." } as const
   return { text } as const
 }
 
@@ -109,6 +139,36 @@ export function progress(previous: Check[], next: Check[]) {
     !!a && !!b && a.identity !== b.identity && b.kind !== "build" && (a.kind === "build" || b.observed > a.observed)
   )
 }
+
+function failureSummary(evidence: NonNullable<Check["evidence"]>) {
+  return {
+    check: evidence.name.slice(0, 64),
+    kind: evidence.kind,
+    detail: evidence.detail.split("\n", 1)[0].slice(0, 256),
+    observed: evidence.observed,
+  }
+}
+
+function rejectedTrial(
+  file: string,
+  before: string,
+  after: string,
+  checkpoint: string | undefined,
+  baseline: Check | undefined,
+  scratch: Check,
+) {
+  if (!checkpoint || !baseline?.evidence || !scratch.evidence) return undefined
+  const patch = createPatch(file, before, after, "", "", { context: 0 })
+  return {
+    checkpoint,
+    feedback: {
+      rejectedPatch: patch.length <= 1024 ? patch : patch.slice(0, 500) + "\n[… omitted …]\n" + patch.slice(-500),
+      checkpointFailure: failureSummary(baseline.evidence),
+      scratchFailure: failureSummary(scratch.evidence),
+    },
+  }
+}
+export type RejectedTrial = NonNullable<ReturnType<typeof rejectedTrial>>
 
 export const capture = Effect.fn("SovereignRepair.capture")(function* (
   spec: Scope,
@@ -138,27 +198,58 @@ export const capture = Effect.fn("SovereignRepair.capture")(function* (
   return files
 })
 
+// Bind the public diagnostic to the captured edit target. Its display location
+// uses a basename, which can also name a check or a different source file.
+function reportedSource(spec: Scope, files: Files, failed: Check) {
+  if (!failed.raw) return undefined
+  const fault = firstFault(failed.raw.split(/\r?\n/))
+  const site = fault?.match(/^(.+?):([1-9]\d*)(?::([1-9]\d*))?: (?:fatal error|error|runtime error): /)
+  if (!site) return undefined
+  const file = site[1].split(path.sep).join("/")
+  const absolute = path.join(spec.directory, spec.file).split(path.sep).join("/")
+  if (file !== spec.file && file !== "./" + spec.file && file !== absolute) return undefined
+  const line = Number(site[2])
+  const column = site[3] ? Number(site[3]) : undefined
+  const text = files
+    .get(spec.file)
+    ?.text.split(/\r\n|\r|\n/)
+    .at(line - 1)
+  if (!text || text.length > 512 || (column !== undefined && !Number.isSafeInteger(column))) return undefined
+  return { path: spec.file, line, column, text }
+}
+
 export function request(
   strategy: Strategy,
   spec: Scope,
   files: Files,
   original: string,
   diff: string,
-  failure: string,
-  previous?: string,
+  failed: Check,
+  previous?: string | RejectedTrial["feedback"],
+  brief = false,
+  diagnose = false,
+  source = reportedSource(spec, files, failed),
 ) {
   return JSON.stringify({
     instruction:
       strategy === "contract"
         ? "Replace the affected function from its contract. Preserve other functions."
         : "Make one focused edit addressing the first failing public check.",
-    format: 'Return only one JSON object {"path":"...","before":"exact unique text","after":"replacement text"}.',
+    format: diagnose
+      ? 'The last edit left the file unchanged. Return only one JSON object {"diagnosis":"which operation fails for the reported input and why the replacement changes that outcome, in one sentence","path":"...","before":"exact unique text","after":"replacement text"}.'
+      : 'Return only one JSON object {"path":"...","before":"exact unique text","after":"replacement text"}.',
     path: spec.file,
-    requirement: original,
-    failure,
+    requirement: brief ? original.slice(0, 2000) : original,
+    failure: diagnostic(failed).slice(0, brief ? 2000 : 4200),
+    reportedSource: source,
     previous,
     diff: diff.slice(0, 3200),
-    files: Object.fromEntries(Array.from(files, ([name, file]) => [name, file.text])),
+    files: Object.fromEntries(
+      Array.from(files, ([name, file]) => [
+        name,
+        brief ? file.text.slice(0, name === spec.file ? 5200 : 1000) : file.text,
+      ]),
+    ),
   })
 }
 
@@ -199,15 +290,18 @@ export const evaluate = Effect.fn("SovereignRepair.evaluate")(function* (input: 
   worktree: string
   files: Files
   response: string
+  diagnose: boolean
+  source?: ReturnType<typeof reportedSource>
   checks: Verify
   previous: Check[]
+  fingerprint?: string
   ctx: Tool.Context
   current: () => Effect.Effect<boolean>
 }) {
   const { spec, files, ctx } = input
   const base = files.get(spec.file)!
-  const proposal = replacement(input.response, spec.file, base.text)
-  if (proposal.text === undefined) return { status: "rejected", reason: proposal.reason } satisfies Result
+  const proposal = replacement(input.response, spec.file, base.text, input.diagnose, input.source)
+  if (proposal.text === undefined) return { status: "rejected", ...proposal } satisfies Result
   const text = proposal.text
   const filename = path.join(spec.directory, spec.file)
   assertMutablePath(filename)
@@ -247,8 +341,11 @@ export const evaluate = Effect.fn("SovereignRepair.evaluate")(function* (input: 
         const failed = checks.find((check) => !check.passed)
         if (!checks.length || failed?.evidence?.kind === "backend")
           return { status: "blocked", reason: result.output, checks } satisfies Result
-        if (failed && !progress(input.previous, checks))
-          return { status: "rejected", reason: diagnostic(failed), checks } satisfies Result
+        if (failed && !progress(input.previous, checks)) {
+          const baseline = input.previous.find((check) => !check.passed)
+          const trial = rejectedTrial(spec.file, base.text, text, input.fingerprint, baseline, failed)
+          return { status: "rejected", reason: diagnostic(failed), checks, trial } satisfies Result
+        }
         for (const [name, item] of files) {
           if (!matches(path.join(scratch, name), name === spec.file ? text : item.text, item.mode))
             return {
@@ -282,7 +379,9 @@ export const attempt = Effect.fn("SovereignRepair.attempt")(function* (input: {
   requirement: string
   previous: Check[]
   reason?: string
+  trial?: RejectedTrial
   brief: boolean
+  diagnose: boolean
   snapshot: () => Effect.Effect<string | undefined>
   fingerprint?: string
   diff: () => Effect.Effect<string>
@@ -296,22 +395,20 @@ export const attempt = Effect.fn("SovereignRepair.attempt")(function* (input: {
   const files = yield* capture(input.spec, input.worktree, input.ctx)
   const failed = input.previous.find((check) => !check.passed)
   if (!failed) return { status: "blocked", reason: "No failed public check on this snapshot." } satisfies Result
-  const compact = input.brief
-    ? new Map(
-        [...files].map(([name, entry]) => [
-          name,
-          { ...entry, text: entry.text.slice(0, name === input.spec.file ? 5200 : 1000) },
-        ]),
-      )
-    : files
+  const source = reportedSource(input.spec, files, failed)
+  let previous: string | RejectedTrial["feedback"] | undefined = input.reason
+  if (input.trial) previous = input.trial.checkpoint === input.fingerprint ? input.trial.feedback : undefined
   const prompt = request(
     input.strategy,
     input.spec,
-    compact,
-    input.brief ? input.requirement.slice(0, 2000) : input.requirement,
+    files,
+    input.requirement,
     input.brief ? "" : yield* input.diff(),
-    diagnostic(failed).slice(0, input.brief ? 2000 : 4200),
-    input.reason,
+    failed,
+    previous,
+    input.brief,
+    input.diagnose,
+    source,
   )
   const proposal = yield* input.generate(prompt).pipe(
     Effect.map((response) => ({ response })),
@@ -324,7 +421,13 @@ export const attempt = Effect.fn("SovereignRepair.attempt")(function* (input: {
   const response = "response" in proposal ? proposal.response : ""
   if (!(yield* current()))
     return { status: "blocked", reason: "Workspace changed during the proposal." } satisfies Result
-  const staged = yield* evaluate({ ...input, current, files, response })
+  const staged = yield* evaluate({
+    ...input,
+    current,
+    files,
+    response,
+    source: input.strategy === "edit" ? source : undefined,
+  })
   if (staged.status === "blocked" || (staged.status === "rejected" && input.strategy !== "contract")) return staged
   // Confirm progress on the live checkpoint, including every required check after a candidate passes.
   const tree = yield* input.snapshot()

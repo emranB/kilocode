@@ -1,10 +1,106 @@
 import { $ } from "bun"
 import { expect, test } from "bun:test"
+import { Effect } from "effect"
+import { attempt } from "@/kilocode/sovereign/focused"
+import { verifyProject } from "@/kilocode/tool/background-process"
+import { MessageID, SessionID } from "@/session/schema"
+import type { Tool } from "@/tool/tool"
 import { Server } from "@/server/server"
-import { disposeAllInstances, tmpdir } from "../fixture/fixture"
+import { disposeAllInstances, provideTestInstance, tmpdir } from "../fixture/fixture"
 import { resetDatabase } from "../fixture/db"
 
 const tiers = ["gemma4:12b-it-qat", "gemma4:26b-a4b-it-qat", "gemma4:31b-it-qat"]
+
+test("fresh scoped retry receives the rejected scratch edit only on its failing checkpoint", async () => {
+  await using dir = await tmpdir()
+  const file = "value.cjs"
+  const target = Bun.file(dir.path + "/" + file)
+  const seed = "module.exports = 0\n"
+  await Bun.write(target, seed)
+  await Bun.write(
+    dir.path + "/check.cjs",
+    'if (require("./value.cjs") !== 2) {require("node:fs").writeSync(2, "public-check-banner\\nFAIL: expected two\\n");process.exitCode=1}',
+  )
+  const saved = process.env.SOVEREIGN_REPAIR_EXPERIMENT
+  process.env.SOVEREIGN_REPAIR_EXPERIMENT = "focused"
+  try {
+    await provideTestInstance({
+      directory: dir.path,
+      fn: async () => {
+        const ctx: Tool.Context = {
+          sessionID: SessionID.make("ses_feedback"),
+          messageID: MessageID.ascending(),
+          agent: "code",
+          messages: [],
+          abort: new AbortController().signal,
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        }
+        const checks = [{ name: "test" as const, command: "node check.cjs" }]
+        const live = await Effect.runPromise(verifyProject(ctx, checks))
+        const previous = "checks" in live.metadata ? live.metadata.checks : undefined
+        if (!previous?.[0]?.evidence) throw new Error("Missing public failure receipt")
+        const snapshot = () => Effect.promise(async () => String(Bun.hash(await target.text())))
+        const input = {
+          spec: { directory: dir.path, file, context: ["check.cjs"] },
+          worktree: dir.path,
+          ctx,
+          checks,
+          previous,
+          requirement: "Return two",
+          snapshot,
+          fingerprint: await Effect.runPromise(snapshot()),
+          strategy: "edit" as const,
+          brief: false,
+          diagnose: false,
+          diff: () => Effect.succeed(""),
+          superseded: () => false,
+        }
+        const result = await Effect.runPromise(
+          attempt({
+            ...input,
+            generate: () =>
+              Effect.succeed(JSON.stringify({ path: file, before: "0", after: "1 //" + "x".repeat(2000) })),
+          }),
+        )
+        expect(result.status).toBe("rejected")
+        expect(await target.text()).toBe(seed)
+        const trial = "trial" in result ? result.trial : undefined
+        const probe = async () => {
+          let prompt = ""
+          await Effect.runPromise(
+            attempt({
+              ...input,
+              fingerprint: await Effect.runPromise(snapshot()),
+              brief: true,
+              reason: result.reason.slice(-2400),
+              trial,
+              generate: (value) =>
+                Effect.sync(() => {
+                  prompt = value
+                  return "{}"
+                }),
+            }),
+          )
+          return JSON.parse(prompt)
+        }
+        const retry = await probe()
+        expect(retry.previous?.rejectedPatch).toContain("-module.exports = 0\n+module.exports = 1")
+        expect(retry.previous.checkpointFailure.detail).toBe("FAIL: expected two")
+        expect(retry.previous.scratchFailure).toEqual(retry.previous.checkpointFailure)
+        expect(retry.previous.rejectedPatch.length).toBeLessThanOrEqual(1024)
+        expect(retry.previous.rejectedPatch).toContain("omitted")
+        expect(JSON.stringify(retry.previous)).not.toContain("public-check-banner")
+        expect(retry.files[file]).toBe(seed)
+        await Bun.write(target, seed + "// user change\n")
+        expect((await probe()).previous).toBeUndefined()
+      },
+    })
+  } finally {
+    if (saved === undefined) delete process.env.SOVEREIGN_REPAIR_EXPERIMENT
+    else process.env.SOVEREIGN_REPAIR_EXPERIMENT = saved
+  }
+}, 15000)
 
 // Exercise the same /session/:id/message handler as the desktop. Only the provider transport is scripted.
 for (const scenario of [
@@ -18,6 +114,8 @@ for (const scenario of [
   "focused-overflow",
   "stop",
   "structured",
+  "structured-location",
+  "structured-noop",
   "structured-fallback",
   "structured-disabled",
   "structured-context",
@@ -67,7 +165,14 @@ for (const scenario of [
       const directory = fixture.path
       const file = directory + "/" + target
       const read = () => Bun.file(file).text()
-      const seed = "module.exports = 0\n"
+      const prefix = scenario === "structured-location" ? "const initial = 0\n" : ""
+      const seed = prefix + "module.exports = 0\n"
+      const failure =
+        scenario === "structured-location"
+          ? target + ":2:18: runtime error: expected two"
+          : scenario === "structured-context"
+            ? target + ":1:18: runtime error: expected two"
+            : "expected two"
       const kept = "module.exports = 9 // user edit\n"
       let id = ""
       const probes: string[] = []
@@ -97,7 +202,7 @@ for (const scenario of [
           directory + "/smoke.cjs",
           scenario === "progress"
             ? 'const n = require("./value.cjs"); console.error("PUBLIC_SAMPLE n=0"); if(n > 0)console.error("PUBLIC_SAMPLE n=1"); if(n===0 || process.argv.includes("--full") && n!==2){console.error("Check failed at smoke.cjs:"+(n+1)+": expected two");process.exit(1)}'
-            : 'if (require("./value.cjs") !== 2) {console.error("expected two");process.exit(1)}',
+            : `if (require("./value.cjs") !== 2) {require("node:fs").writeSync(2, ${JSON.stringify(failure + "\n")});process.exitCode=1}`,
         )
         await Bun.write(
           directory + "/sovereign.verify.json",
@@ -120,6 +225,7 @@ for (const scenario of [
             let content = "Candidate ready."
             if (!fresh) expect(body.response_format).toBeUndefined()
             if (fresh) {
+              const diagnose = scenario === "structured-noop" && probes.length > 0
               if (
                 structured &&
                 scenario !== "structured-disabled" &&
@@ -133,11 +239,12 @@ for (const scenario of [
                     schema: {
                       type: "object",
                       properties: {
+                        ...(diagnose ? { diagnosis: { type: "string", minLength: 1 } } : {}),
                         path: { type: "string", enum: [target] },
                         before: { type: "string", minLength: 1 },
                         after: { type: "string" },
                       },
-                      required: ["path", "before", "after"],
+                      required: [...(diagnose ? ["diagnosis"] : []), "path", "before", "after"],
                       additionalProperties: false,
                     },
                   },
@@ -146,10 +253,27 @@ for (const scenario of [
               expect((body.tools ?? []).length).toBe(0)
               expect(JSON.stringify(body.messages)).not.toContain("Candidate ready.")
               const prompt = JSON.parse(body.messages.at(-1).content)
+              if (scenario === "repair" && probes.length === 3) {
+                expect(prompt.previous.rejectedPatch).toContain("-module.exports = 0\n+module.exports = (")
+                expect(prompt.previous.checkpointFailure.check).toBe("test")
+                expect(prompt.previous.scratchFailure.check).toBe("build")
+              }
+              if (scenario === "structured-noop") {
+                expect(prompt.format.includes('"diagnosis"')).toBe(diagnose)
+                if (diagnose) expect(prompt.previous).toContain("identical")
+              }
               expect(prompt.requirement).toContain("Return two")
               expect(prompt.files[target]).toBe(
                 scenario === "progress" && probes.length ? seed.replace("0", "1") : seed,
               )
+              if (scenario === "structured-context") {
+                expect(prompt.reportedSource).toEqual({
+                  path: target,
+                  line: 1,
+                  column: 18,
+                  text: seed.trimEnd(),
+                })
+              }
               probes.push(body.model)
               if (scenario === "structured-fallback" && probes.length === 1)
                 return Response.json(
@@ -187,12 +311,13 @@ for (const scenario of [
                 scenario === "cycle" || (scenario === "repair" && attempt === 1)
                   ? "{"
                   : JSON.stringify({
+                      ...(diagnose ? { diagnosis: "The returned value differs from the declared check." } : {}),
                       path: target,
                       before: scenario === "progress" && attempt === 2 ? "1" : "0",
                       after:
                         scenario === "progress" && attempt === 1
                           ? "1"
-                          : scenario === "repair" && attempt === 2
+                          : (scenario === "repair" && attempt === 2) || (scenario === "structured-noop" && attempt < 3)
                             ? "0"
                             : scenario === "repair" && attempt === 3
                               ? "("
@@ -271,7 +396,12 @@ for (const scenario of [
           expect(transcript).toContain("repeated-failure")
         }
         if (scenario === "overflow") expect(probes).toEqual([tiers[0]])
-        if (scenario === "structured" || scenario === "structured-disabled") expect(probes).toEqual([tiers[0]])
+        if (scenario === "structured" || scenario === "structured-location" || scenario === "structured-disabled")
+          expect(probes).toEqual([tiers[0]])
+        if (scenario === "structured-noop") {
+          expect(probes).toEqual([tiers[0], tiers[0], tiers[1]])
+          expect(transcript).toContain("Focused repair verified")
+        }
         if (scenario === "structured-fallback") {
           expect(probes).toEqual([tiers[0], tiers[0]])
           expect(transcript).toContain("Focused repair verified")
@@ -292,7 +422,7 @@ for (const scenario of [
           scenario === "progress" ||
           scenario === "overflow" ||
           scenario === "focused-overflow"
-            ? seed.replace("0", "2")
+            ? prefix + "module.exports = 2\n"
             : scenario === "concurrent"
               ? kept
               : seed

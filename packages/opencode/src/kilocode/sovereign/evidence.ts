@@ -15,6 +15,10 @@ export type Check = {
 }
 type Evidence = ReturnType<typeof evidence>
 
+export function firstFault(lines: string[]) {
+  return lines.find((line) => /: (?:fatal error|error|runtime error): /.test(line))
+}
+
 export function evidence(name: string, code: number | null, raw: string, root: string) {
   const lines = raw
     .replaceAll(root + "/", "")
@@ -22,7 +26,7 @@ export function evidence(name: string, code: number | null, raw: string, root: s
     .split(/\r?\n/)
   const excerpt = lines.slice(-16).join("\n").slice(-2000)
   const assertion = lines.find((line) => line.startsWith("Check failed at "))
-  const fault = lines.find((line) => /: (?:fatal error|error|runtime error): /.test(line))
+  const fault = firstFault(lines)
   const detail = fault ?? assertion ?? lines.find((line) => /^(?:AssertionError|FAIL:|ERROR:)/.test(line)) ?? excerpt
   const location = detail.match(/(?:^|at )([^\s:]+\.\w+):(\d+)(?::(\d+))?/)
   const where = location ? basename(location[1]) + ":" + location[2] : undefined
