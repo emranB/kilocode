@@ -1,3 +1,4 @@
+import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { parallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
@@ -1573,6 +1574,8 @@ export const layer = Layer.effect(
       let consumedParallelFailure: PartID | undefined
       let checkedInitialState = false
       let inspectionsAfterEdit: number | undefined
+      let workflowStalled = false
+      const observations = new Set<string>()
       let initialized = false
       let original: MessageV2.WithParts | undefined
       let reset: MessageV2.Assistant | undefined
@@ -1585,7 +1588,9 @@ export const layer = Layer.effect(
       const retry = Effect.fnUntraced(function* (diagnostic: string, tree: string | undefined) {
         if (!recovery) return false
         const action = recovery.fail(JSON.stringify([tree ?? "", diagnostic]))
+        observations.clear()
         if (action === "stalled") {
+          workflowStalled = true
           yield* Effect.logInfo("sovereign recovery stalled", { "session.id": sessionID, model: recovery.model?.modelID })
           return false
         }
@@ -2211,15 +2216,34 @@ export const layer = Layer.effect(
             (part.tool === "background_process" &&
               (part.state.input.action === "verify_project" || part.state.input.action === "verify_parallel")),
           )
+          let repeatedObservation = false
           if (recovery && completed.some((part) => Sovereign.mutationTools.has(part.tool))) {
+            observations.clear()
             inspectionsAfterEdit = 0
-          } else if (inspectionsAfterEdit !== undefined && completed.length &&
-            completed.every((part) => Sovereign.observationTools.has(part.tool))) {
-            inspectionsAfterEdit++
+          } else if (recovery && completed.length && completed.every((part) => Sovereign.observationTools.has(part.tool))) {
+            if (inspectionsAfterEdit !== undefined) inspectionsAfterEdit++
+            for (const part of completed) {
+              if (part.state.status !== "completed") continue
+              const signature = part.tool + ":" + Hash.fast(part.state.output)
+              if (observations.has(signature)) repeatedObservation = true
+              if (observations.size >= 24) {
+                const oldest = observations.values().next().value
+                if (oldest !== undefined) observations.delete(oldest)
+              }
+              observations.add(signature)
+            }
           }
-          if (explicit || (inspectionsAfterEdit ?? 0) >= 2) {
+          if (explicit || (inspectionsAfterEdit ?? 0) >= 2 ||
+            (repeatedObservation && (failure || verification?.verifyUnchanged))) {
             inspectionsAfterEdit = undefined
             yield* verifyTurn(lastUser, handle.message.id)
+            if (workflowStalled) {
+              yield* sessions.updatePart({
+                id: PartID.ascending(), sessionID, messageID: handle.message.id, type: "text",
+                text: "The project checks still fail. This turn stopped after repeated attempts left the same workspace candidate.",
+              })
+              break
+            }
           }
         }
         // kilocode_change end
