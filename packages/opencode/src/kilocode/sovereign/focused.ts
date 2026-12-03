@@ -33,9 +33,13 @@ export function scope(directory: string, declared?: unknown) {
 }
 
 export function replacement(input: string, file: string, current: string) {
+  // A single full JSON fence is transport decoration. Validation below
+  // still owns the edit schema, scope, and unique anchor.
+  const trimmed = input.trim()
+  const document = trimmed.match(/^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/i)?.[1] ?? trimmed
   let edit
   try {
-    edit = JSON.parse(input.trim())
+    edit = JSON.parse(document)
   } catch {
     return { reason: "The model did not return a complete JSON object." } as const
   }

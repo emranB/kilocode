@@ -37,3 +37,20 @@ test("accepts a unique exact edit and rejects ambiguous, empty, unchanged or out
   for (const result of [patch("value", "a", "0"), patch("value", "", "0"), patch("value", "aa", "aa"),
     patch("other", "aa", "0"), replacement("{", "value", "aa")]) expect(result.reason).toBeDefined()
 })
+
+test("accepts one complete JSON fence without weakening scope or syntax validation", () => {
+  const fence = "```"
+  const json = JSON.stringify({ path: "value", before: "old", after: "new" })
+  const fenced = fence + "json\n" + json + "\n" + fence
+  const invalid = [
+    "Explanation\n" + fenced,
+    fenced + "\nExplanation",
+    fenced + "\n" + fenced,
+    fence + "json\n" + json,
+    fenced.replace('"value"', '"other"'),
+  ]
+  const replace = (body: string) => replacement(body, "value", "old\n")
+  expect(replace(fenced).text).toBe("new\n")
+  expect(replace(fenced.replaceAll("\n", "\r\n")).text).toBe("new\n")
+  for (const input of invalid) expect(replace(input).reason).toBeDefined()
+})
