@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import type { JSONSchema7 } from "ai"
 import { createPatch } from "diff"
 import { chmodSync, constants, fstatSync, closeSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
@@ -30,6 +31,20 @@ export function scope(directory: string, declared?: unknown) {
   if (new Set(files).size !== files.length || files.length > 32 || !files.every(file =>
     file.split("/").every(part => /^[a-z0-9_-][a-z0-9_.-]*$/i.test(part) && !part.endsWith(".")))) return
   return decoded.value
+}
+
+export function responseSchema(file: string): JSONSchema7 | undefined {
+  if (process.env.SOVEREIGN_REPAIR_STRUCTURED !== "1") return
+  return {
+    type: "object",
+    properties: {
+      path: { type: "string", enum: [file] },
+      before: { type: "string", minLength: 1 },
+      after: { type: "string" },
+    },
+    required: ["path", "before", "after"],
+    additionalProperties: false,
+  }
 }
 
 export function replacement(input: string, file: string, current: string) {

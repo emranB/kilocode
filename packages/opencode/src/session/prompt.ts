@@ -2023,7 +2023,7 @@ export const layer = Layer.effect(
             generate: Effect.fnUntraced(function* (content: string) {
               const outcome = yield* handle.process({ user: { ...lastUser, model: selection }, agent, sessionID, model,
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [], tools: {},
-                messages: [{ role: "user", content }] })
+                messages: [{ role: "user", content }], scopedEditSchema: Focused.responseSchema(spec.file) })
               if (handle.message.error) return yield* Effect.fail(new Error(handle.message.error.name))
               if (outcome === "compact" && !handle.message.finish) return yield* Effect.fail(new Error("Focused input exceeds model context."))
               if (handle.message.finish !== "stop") return ""

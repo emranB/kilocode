@@ -7,7 +7,7 @@ import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { Log } from "@opencode-ai/core/util/log" // kilocode_change
 import { Context, Effect, Layer } from "effect"
 import * as Stream from "effect/Stream"
-import { streamText, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
+import { APICallError, streamText, wrapLanguageModel, type JSONSchema7, type ModelMessage, type Tool } from "ai"
 import type { LLMEvent } from "@opencode-ai/llm"
 import { LLMClient } from "@opencode-ai/llm/route"
 import type { LLMClientService } from "@opencode-ai/llm/route"
@@ -66,6 +66,7 @@ export type StreamInput = {
   tools: Record<string, Tool>
   retries?: number
   toolChoice?: "auto" | "required" | "none"
+  scopedEditSchema?: JSONSchema7
   preflight?: boolean // kilocode_change - enable proactive threshold compaction for normal session turns
   reportedContextTokens?: number // kilocode_change - provider-reported context size from the last finished turn, source of truth for the output cap
 }
@@ -352,7 +353,11 @@ const live: Layer.Layer<
 
       // Runtime seam: native is an opt-in adapter over @opencode-ai/llm. It
       // either returns a ready LLMEvent stream or a concrete fallback reason.
-      if (flags.experimentalNativeLlm) {
+      const scopedEditSchema = input.model.api.npm === "@ai-sdk/openai-compatible" &&
+        (item.options.supportsStructuredOutputs === true ||
+          input.model.providerID === "ollama" && item.options.supportsStructuredOutputs !== false)
+        ? input.scopedEditSchema : undefined
+      if (flags.experimentalNativeLlm && !scopedEditSchema) {
         const native = LLMNativeRuntime.stream({
           model: input.model,
           provider: item,
@@ -464,6 +469,23 @@ const live: Layer.Layer<
           middleware: [
             {
               specificationVersion: "v3" as const,
+              async wrapStream({ doStream, params }) {
+                if (!scopedEditSchema) return doStream()
+                try {
+                  return await doStream()
+                } catch (error) {
+                  // Retry only an explicit pre-stream format rejection. Cancellation,
+                  // context errors and partial streams retain their normal handling.
+                  if (params.abortSignal?.aborted || !APICallError.isInstance(error) ||
+                    (error.statusCode !== 400 && error.statusCode !== 422) ||
+                    !/(response[_ ]format|json[_ ]schema|structured output)/i.test(error.responseBody || error.message) ||
+                    !/(unsupported|not supported|not implemented|unknown|unrecognized)/i.test(error.responseBody || error.message)) throw error
+                  bridge.fork(Effect.logInfo("scoped edit schema unsupported; retrying plain response", {
+                    providerID: input.model.providerID, modelID: input.model.id, "session.id": input.sessionID,
+                  }))
+                  return language.doStream({ ...params, responseFormat: undefined })
+                }
+              },
               async transformParams(args) {
                 if (args.type === "stream") {
                   // @ts-expect-error
@@ -472,6 +494,9 @@ const live: Layer.Layer<
                     input.model,
                     prepared.messageTransformOptions,
                   )
+                  if (scopedEditSchema) args.params.responseFormat = {
+                    type: "json", name: "sovereign_scoped_edit", schema: scopedEditSchema,
+                  }
                 }
                 return args.params
               },

@@ -7,8 +7,10 @@ import { resetDatabase } from "../fixture/db"
 const tiers = ["gemma4:12b-it-qat", "gemma4:26b-a4b-it-qat", "gemma4:31b-it-qat"]
 
 // Exercise the same /session/:id/message handler as the desktop. Only the provider transport is scripted.
-for (const scenario of ["repair", "progress", "cycle", "concurrent", "blocked", "deny-edit", "overflow", "focused-overflow", "stop"] as const) {
+for (const scenario of ["repair", "progress", "cycle", "concurrent", "blocked", "deny-edit", "overflow", "focused-overflow", "stop",
+  "structured", "structured-fallback", "structured-disabled", "structured-context"] as const) {
   test("normal Code focused repair: " + scenario, async () => {
+    const structured = scenario.startsWith("structured")
     const target = "value.cjs"
     const build = "node --check value.cjs"
     const check = "node smoke.cjs"
@@ -17,7 +19,8 @@ for (const scenario of ["repair", "progress", "cycle", "concurrent", "blocked", 
     const saved = globalThis.fetch
     const fixture = await tmpdir({ git: true, config: {
       model: "ollama/" + tiers[0], small_model: "ollama/" + tiers[0], enabled_providers: ["ollama"],
-      provider: { ollama: { npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://127.0.0.1:11434/v1" },
+      provider: { ollama: { npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://127.0.0.1:11434/v1",
+        ...(scenario === "structured-disabled" ? { supportsStructuredOutputs: false } : {}) },
         models: Object.fromEntries(tiers.map(tag => [tag, { name: tag, tool_call: true, limit: { context: 12288, output: 2048 } }])) } },
       snapshot: true, permission: { "*": "deny", read: "allow", edit: scenario === "deny-edit" ? "deny" : "allow",
         bash: { "*": "deny", [build]: "allow", [final]: "allow", [check]: scenario === "blocked" ? "deny" : "allow" } },
@@ -39,6 +42,8 @@ for (const scenario of ["repair", "progress", "cycle", "concurrent", "blocked", 
     let ordinary = 0
     try {
       process.env.SOVEREIGN_REPAIR_EXPERIMENT = "focused"
+      if (structured) process.env.SOVEREIGN_REPAIR_STRUCTURED = "1"
+      else delete process.env.SOVEREIGN_REPAIR_STRUCTURED
       process.env.SOVEREIGN_REPAIR_SCOPE = JSON.stringify({ directory, file: target, context: ["smoke.cjs"] })
       process.env.SOVEREIGN_AUTO_SWITCH_FILE = directory + "/routing.json"
       await Bun.write(process.env.SOVEREIGN_AUTO_SWITCH_FILE, JSON.stringify({ suite: "gemma", autoEscalation: true }))
@@ -58,14 +63,36 @@ for (const scenario of ["repair", "progress", "cycle", "concurrent", "blocked", 
         const body = await req.json()
         const fresh = JSON.stringify(body.messages).includes("exact unique text")
         let content = "Candidate ready."
+        if (!fresh) expect(body.response_format).toBeUndefined()
         if (fresh) {
+          if (structured && scenario !== "structured-disabled" && !(scenario === "structured-fallback" && probes.length)) {
+            expect(body.response_format).toEqual({
+              type: "json_schema",
+              json_schema: {
+                name: "sovereign_scoped_edit", strict: true,
+                schema: {
+                  type: "object",
+                  properties: {
+                    path: { type: "string", enum: [target] },
+                    before: { type: "string", minLength: 1 },
+                    after: { type: "string" },
+                  },
+                  required: ["path", "before", "after"],
+                  additionalProperties: false,
+                },
+              },
+            })
+          } else expect(body.response_format).toBeUndefined()
           expect((body.tools ?? []).length).toBe(0)
           expect(JSON.stringify(body.messages)).not.toContain("Candidate ready.")
           const prompt = JSON.parse(body.messages.at(-1).content)
           expect(prompt.requirement).toContain("Return two")
           expect(prompt.files[target]).toBe(scenario === "progress" && probes.length ? seed.replace("0", "1") : seed)
           probes.push(body.model)
-          if (scenario === "focused-overflow" && probes.length === 1)
+          if (scenario === "structured-fallback" && probes.length === 1)
+            return Response.json({ error: { code: "unsupported_response_format", type: "invalid_request_error",
+              message: "Structured output via response_format is not supported." } }, { status: 400 })
+          if ((scenario === "focused-overflow" || scenario === "structured-context") && probes.length === 1)
             return Response.json({ error: { code: "context_length_exceeded", type: "invalid_request_error",
               message: "This model's maximum context length is 12288 tokens. Your messages resulted in 50000 tokens." } }, { status: 400 })
           if (scenario === "concurrent") await Bun.write(file, kept)
@@ -117,7 +144,13 @@ for (const scenario of ["repair", "progress", "cycle", "concurrent", "blocked", 
         expect(transcript).toContain("repeated-failure")
       }
       if (scenario === "overflow") expect(probes).toEqual([tiers[0]])
-      if (scenario === "focused-overflow") {
+      if (scenario === "structured" || scenario === "structured-disabled")
+        expect(probes).toEqual([tiers[0]])
+      if (scenario === "structured-fallback") {
+        expect(probes).toEqual([tiers[0], tiers[0]])
+        expect(transcript).toContain("Focused repair verified")
+      }
+      if (scenario === "focused-overflow" || scenario === "structured-context") {
         expect(probes).toEqual([tiers[0], tiers[0]])
         expect(transcript).toContain("Focused repair context")
       }
@@ -127,11 +160,11 @@ for (const scenario of ["repair", "progress", "cycle", "concurrent", "blocked", 
       }
       if (scenario === "concurrent") expect(transcript).toContain("Workspace changed")
       if (scenario === "stop") expect(probes).toEqual([tiers[0]])
-      const expected = scenario === "repair" || scenario === "progress" || scenario === "overflow" || scenario === "focused-overflow" ? seed.replace("0", "2") : scenario === "concurrent" ? kept : seed
+      const expected = structured || scenario === "repair" || scenario === "progress" || scenario === "overflow" || scenario === "focused-overflow" ? seed.replace("0", "2") : scenario === "concurrent" ? kept : seed
       expect(await read()).toBe(expected)
     } finally {
       globalThis.fetch = saved
-      for (const key of ["SOVEREIGN_REPAIR_EXPERIMENT", "SOVEREIGN_REPAIR_SCOPE", "SOVEREIGN_AUTO_SWITCH_FILE"]) {
+      for (const key of ["SOVEREIGN_REPAIR_EXPERIMENT", "SOVEREIGN_REPAIR_STRUCTURED", "SOVEREIGN_REPAIR_SCOPE", "SOVEREIGN_AUTO_SWITCH_FILE"]) {
         if (previous[key] === undefined) delete process.env[key]
         else process.env[key] = previous[key]
       }
