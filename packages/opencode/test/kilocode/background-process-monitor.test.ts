@@ -157,6 +157,19 @@ describe("project verification", () => {
       expect(approved).toEqual(commands)
       expect(result.metadata.checks?.map((check) => [check.name, check.passed])).toEqual([["build", true], ["test", false]])
       expect(result.output).toContain("first failure")
+      const file = path.join(test.directory, "sovereign.verify.json")
+      yield* Effect.promise(async () => {
+        const checks = await Bun.file(file).json()
+        await Bun.write(file, JSON.stringify({ success: checks }))
+      })
+      approved.length = 0
+      const nested = yield* tool.execute({ action: "verify_project" }, {
+        ...ctx,
+        ask: (request) => Effect.sync(() => approved.push(...request.patterns)),
+      })
+      expect(approved).toEqual(commands)
+      expect(nested.metadata.checks?.map((check) => [check.name, check.passed])).toEqual([["build", true], ["test", false]])
+      expect(nested.output).toContain("first failure")
     }),
   )
 })

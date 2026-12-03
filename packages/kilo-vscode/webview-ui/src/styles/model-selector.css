@@ -21,16 +21,25 @@
   transition: height 0.2s ease;
 }
 
+.model-selector-controls {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 42%;
+  overflow-y: auto;
+}
+
 .model-selector-body .model-selector-list {
   order: 3;
   flex: 1;
-  min-height: 0;
+  min-height: min(72px, 22%);
   max-height: none;
 }
 
 .model-selector-preview {
   order: 1;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-height: 0;
+  max-height: 32%;
   overflow: hidden;
   height: 0;
 }

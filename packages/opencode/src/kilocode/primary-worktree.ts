@@ -73,8 +73,23 @@ export const primaryWorktree = Effect.fn("PrimaryWorktree.find")(function* (dir:
   if (resolve(gitdir) === resolve(common)) return resolve(root)
 
   const listing = yield* run(["worktree", "list", "--porcelain", "-z"])
-  const fields = listing?.split("\0\0", 1)[0]?.split("\0")
-  const worktree = fields?.find((field) => field.startsWith("worktree "))
-  if (!worktree || fields?.includes("bare")) return undefined
-  return resolve(worktree.slice("worktree ".length))
+  if (listing !== undefined) {
+    const fields = listing.split("\0\0", 1).at(0)?.split("\0")
+    const worktree = fields?.find((field) => field.startsWith("worktree "))
+    if (!worktree || fields?.includes("bare")) return undefined
+    return resolve(worktree.slice("worktree ".length))
+  }
+
+  // Older Git releases support porcelain output without NUL separators.
+  // Read through the HEAD field so embedded newlines remain part of the path.
+  const legacy = yield* run(["worktree", "list", "--porcelain"])
+  const primary = legacy?.match(/^worktree ([\s\S]+?)\r?\nHEAD [0-9a-f]+\r?\n/)?.at(1)
+  if (!primary) return undefined
+  const resolved = resolve(primary)
+  const verified = yield* git.run(
+    ["rev-parse", "--path-format=absolute", "--git-dir"],
+    { cwd: resolved },
+  )
+  if (verified.exitCode !== 0 || resolve(line(verified.text()) ?? "") !== resolve(common)) return undefined
+  return resolved
 })

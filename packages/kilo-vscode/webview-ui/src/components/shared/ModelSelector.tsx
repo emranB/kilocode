@@ -238,6 +238,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
 
   let searchRef: HTMLInputElement | undefined
   let searchWrapperRef: HTMLDivElement | undefined
+  let controlsRef: HTMLDivElement | undefined
   let splitterRef: HTMLDivElement | undefined
   let listRef: HTMLDivElement | undefined
   let bodyRef: HTMLDivElement | undefined
@@ -262,7 +263,10 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
       // Subtract fixed chrome (search wrapper + splitter) so the list always
       // retains at least 80px, rather than the preview consuming that space.
       const chrome =
-        (searchWrapperRef?.offsetHeight ?? 0) + (splitterRef?.offsetHeight ?? 0) + (footerRef?.offsetHeight ?? 0)
+        (controlsRef?.offsetHeight ?? 0) +
+        (searchWrapperRef?.offsetHeight ?? 0) +
+        (splitterRef?.offsetHeight ?? 0) +
+        (footerRef?.offsetHeight ?? 0)
       const max = body.offsetHeight - chrome - 80
       setPreviewHeight(Math.max(80, Math.min(max, startH + delta)))
     }
@@ -981,6 +985,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
               const h = bodyH()
               if (h === undefined) return
               const chrome =
+                (controlsRef?.offsetHeight ?? 0) +
                 (searchWrapperRef?.offsetHeight ?? 0) +
                 (splitterRef?.offsetHeight ?? 0) +
                 (footerRef?.offsetHeight ?? 0)
@@ -993,7 +998,9 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                 style={{ height: `${bodyH()}px` }}
                 ref={bodyRef}
               >
-                {props.controls}
+                <Show when={props.controls}>
+                  <div class="model-selector-controls" ref={controlsRef}>{props.controls}</div>
+                </Show>
                 <div class="model-selector-search-wrapper" ref={searchWrapperRef}>
                   <input
                     ref={searchRef}
@@ -1412,8 +1419,11 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
   onMount(() => vscode.postMessage({ type: "requestModelSuite" }))
   createEffect(() => {
     if (!ready() || selected() || props.blocked) return
-    const preferred = available().find((model) => model.id === "gemma4:26b-a4b-it-qat") ?? available()[0]
-    if (preferred) session.selectModel(preferred.providerID, preferred.id, id())
+    const suite = state()
+    const ordered = handoffOrder(suite, available().map(choice))
+    const first = available().at(0)
+    const preferred = suite.suite === "custom" && first ? choice(first) : ordered.at(-1)
+    if (preferred) session.selectModel(preferred.providerID, preferred.modelID, id())
   })
 
   return (

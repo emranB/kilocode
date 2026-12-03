@@ -1,4 +1,6 @@
-import { verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
+import { projectChecks, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
+import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
+import { Snapshot } from "@/snapshot" // kilocode_change
 import { existsSync } from "node:fs" // kilocode_change
 import { join as joinPath } from "node:path" // kilocode_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -170,6 +172,7 @@ export const layer = Layer.effect(
     const agents = yield* Agent.Service
     const provider = yield* Provider.Service
     const processor = yield* SessionProcessor.Service
+    const snapshots = yield* Snapshot.Service // kilocode_change
     const compaction = yield* SessionCompaction.Service
     const plugin = yield* Plugin.Service
     const commands = yield* Command.Service
@@ -1558,9 +1561,59 @@ export const layer = Layer.effect(
       let step = 0
       const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
-      // kilocode_change start - run declared project checks at either completion path
+      // kilocode_change start - recover normal desktop coding turns with the native tools and permissions
+      const configured = existsSync(joinPath(ctx.directory, "sovereign.verify.json"))
+      let recovery: ReturnType<typeof Sovereign.recovery> | undefined
+      let guidance: string | undefined
+      let checkpoint: string | undefined
+      let candidate: string | undefined
+      let failure: string | undefined
+      let checked: MessageID | undefined
+      let initialized = false
+      let original: MessageV2.WithParts | undefined
+      let reset: MessageV2.Assistant | undefined
+      let resetTree: string | undefined
+      const checks = configured ? yield* projectChecks : undefined
+      const declared = new Set(checks?.map((check) => check.command))
+
+      const retry = Effect.fnUntraced(function* (diagnostic: string, tree: string | undefined) {
+        if (!recovery) return false
+        const action = recovery.fail(JSON.stringify([tree ?? "", diagnostic]))
+        if (action === "stalled") {
+          yield* Effect.logInfo("sovereign recovery stalled", { "session.id": sessionID, model: recovery.model?.modelID })
+          return false
+        }
+        if (action === "handoff") compactionAttempts = 0
+        const direction = action === "requirements"
+          ? "Re-read the task and the failing contract. Change your approach and preserve compatible behavior."
+          : "Inspect the failing behavior and make a focused correction. Keep unrelated changes intact."
+        guidance = direction + "\n\nLatest verification failure:\n" + diagnostic.slice(-3600)
+        yield* Effect.logInfo("sovereign repair", { "session.id": sessionID, action, model: recovery.model?.modelID })
+        return true
+      })
+
+      const recoverContext = Effect.fnUntraced(function* (message: MessageV2.Assistant) {
+        if (
+          !recovery || !original || message.error?.name !== "ContextOverflowError" ||
+          KiloSessionPromptQueue.hasFollowup(sessionID)
+        ) return false
+        const tree = (yield* snapshots.track({ sessionID, messageID: message.id, snapshotInitialization: "wait" })) ?? candidate
+        const next = recovery.advance()
+        if (!next && reset && tree === resetTree) return false
+        resetTree = tree
+        reset = message
+        compactionAttempts = 0
+        closeReasons.delete(sessionID)
+        guidance = "The previous context exceeded the model limit. Resume the original request from the current files and preserve existing edits." +
+          (failure ? "\n\nLatest verification failure:\n" + failure.slice(-2400) : "")
+        yield* Effect.logInfo("sovereign context recovery", {
+          "session.id": sessionID, action: next ? "handoff" : "fresh-context", model: recovery.model?.modelID, checkpoint: tree,
+        })
+        return true
+      })
+
       const verifyTurn = Effect.fnUntraced(function* (lastUser: MessageV2.User, assistantID: MessageID) {
-        if (!existsSync(joinPath(ctx.directory, "sovereign.verify.json"))) return false
+        if (!configured || checked === assistantID || KiloSessionPromptQueue.hasFollowup(sessionID)) return false
         const msgs = yield* MessageV2.filterCompactedEffect(sessionID).pipe(Effect.provideService(Database.Service, database))
         const parts = msgs.filter(({ info }) => info.role === "assistant" && info.parentID === lastUser.id)
           .flatMap((message) => message.parts)
@@ -1574,7 +1627,15 @@ export const layer = Layer.effect(
           !/^(No change\.|Repeated write skipped\.)/.test(part.state.output),
         )
         const automaticChecks = parts.filter((part) => isVerification(part) && part.state.input.automatic === true)
-        if (changed && automaticChecks.length < 2) {
+        const tree = recovery ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" }) : undefined
+        const changedTree = !!tree && tree !== candidate
+        if (recovery && failure && !changedTree && !changed) {
+          checked = assistantID
+          return yield* retry(failure, tree)
+        }
+        if ((changed || changedTree) && (recovery || automaticChecks.length < 2)) {
+          checked = assistantID
+          candidate = tree ?? candidate
           const agent = yield* agents.get(lastUser.agent)
           if (agent) {
             const started = Date.now()
@@ -1594,13 +1655,26 @@ export const layer = Layer.effect(
                 permission, agents, sessions, agent, session,
                 request: { ...request, sessionID, tool: { messageID: assistantID, callID: part.callID } },
               }).pipe(Effect.asVoid, Effect.orDie),
-            }).pipe(Effect.catchCause((cause) => Effect.succeed({
+            }, checks ?? []).pipe(Effect.catchCause((cause) => Effect.succeed({
               title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
             })))
             yield* sessions.updatePart({
               ...part,
               state: { ...result, input: args, status: "completed", time: { start: started, end: Date.now() } },
             })
+            if (recovery) {
+              const failed = "checks" in result.metadata && result.metadata.checks?.find((check) => !check.passed)
+              if (failed) {
+                failure = Sovereign.diagnostic(failed)
+                return yield* retry(failure, tree)
+              }
+              if (result.title === "Project verification passed") {
+                failure = undefined
+                if (tree) checkpoint = tree
+                yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, model: recovery.model?.modelID, checkpoint })
+              }
+              return false
+            }
             return result.title !== "Project verification passed" && automaticChecks.length === 0
           }
         }
@@ -1619,6 +1693,16 @@ export const layer = Layer.effect(
         // kilocode_change end
         msgs = KiloSessionPromptQueue.scope(sessionID, msgs) // kilocode_change - hide later queued prompts
         msgs = KiloSessionPrompt.trimBeforeLastSummary(msgs) // kilocode_change - trim on any completed summary (e.g. manual /compact against a text user)
+        // kilocode_change start - restart model context without rewriting persisted history
+        if (reset && original) {
+          const pivot = reset
+          msgs = [
+            original,
+            ...msgs.filter(({ info }) => info.time.created > pivot.time.created ||
+              (info.time.created === pivot.time.created && info.id > pivot.id)),
+          ]
+        }
+        // kilocode_change end
 
         // kilocode_change start - select loop state by chronology after retained-tail projection
         const latest = KiloSessionMessageOrder.latest(msgs)
@@ -1631,6 +1715,25 @@ export const layer = Layer.effect(
         const lastAssistantMsg = msgs.findLast(
           (msg) => msg.info.role === "assistant" && msg.info.id === lastAssistant?.id,
         )
+        // kilocode_change start - limit automated repairs to normal root coding prompts
+        if (!initialized) {
+          initialized = true
+          if (
+            !session.parentID && !input.resume && !GoalState.active(sessionID) && configured &&
+            lastUser.agent === "code" && lastUser.format?.type !== "json_schema" &&
+            latest.userMessage?.parts.some((part) => part.type !== "text" || !part.synthetic)
+          ) {
+            const route = yield* Sovereign.installed(provider, lastUser.model)
+            recovery = Sovereign.recovery(route)
+            original = latest.userMessage
+            checkpoint = yield* snapshots.track({ sessionID, messageID: lastUser.id, snapshotInitialization: "wait" })
+            candidate = checkpoint
+            yield* Effect.logInfo("sovereign workflow started", {
+              "session.id": sessionID, model: recovery.model?.modelID, checkpoint,
+            })
+          }
+        }
+        // kilocode_change end
         // kilocode_change start - compare chronology, not generated IDs
         const userBeforeAssistant =
           latest.userMessage &&
@@ -1670,6 +1773,7 @@ export const layer = Layer.effect(
         // kilocode_change end
 
         if (
+          !guidance && // kilocode_change - the verifier can continue a completed turn
           lastAssistant?.finish &&
           !["tool-calls"].includes(lastAssistant.finish) &&
           lastAssistant.id !== input.resume && // kilocode_change
@@ -1695,7 +1799,8 @@ export const layer = Layer.effect(
 
         step++
 
-        const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
+        const selection = recovery?.model ?? lastUser.model // kilocode_change
+        const model = yield* getModel(selection.providerID, selection.modelID, sessionID)
         const task = tasks.pop()
 
         if (task?.type === "subtask") {
@@ -1723,6 +1828,10 @@ export const layer = Layer.effect(
           // setting a terminal error on the summary message: either a
           // ContextOverflowError or the empty-summary APIError; surface as turn error
           if (result === "stop") {
+            const failed = yield* sessions.findMessage(sessionID, (message) =>
+              message.info.role === "assistant" && message.info.error?.name === "ContextOverflowError")
+            if (Option.isSome(failed) && failed.value.info.role === "assistant" &&
+                (yield* recoverContext(failed.value.info))) continue
             closeReasons.set(sessionID, "error")
             break
           }
@@ -1747,6 +1856,7 @@ export const layer = Layer.effect(
             // message whose size tipped us past the compaction cap.
             yield* sessions.updateMessage(lastFinished)
             yield* events.publish(Session.Event.Error, { sessionID, error: guard.error })
+            if (yield* recoverContext(lastFinished)) continue
             break
           }
           compactionAttempts++
@@ -1754,7 +1864,7 @@ export const layer = Layer.effect(
           yield* compaction.create({
             sessionID,
             agent: lastUser.agent,
-            model: lastUser.model,
+            model: selection,
             auto: true,
             overflow: false,
           }) // kilocode_change
@@ -1783,7 +1893,7 @@ export const layer = Layer.effect(
           role: "assistant",
           mode: agent.name,
           agent: agent.name,
-          variant: lastUser.model.variant,
+          variant: selection.variant, // kilocode_change
           path: { cwd: ctx.directory, root: ctx.worktree },
           cost: 0,
           tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -1910,9 +2020,14 @@ export const layer = Layer.effect(
           ]
           const format = lastUser.format ?? { type: "text" as const }
           if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
+          // kilocode_change start - use native tasks and deliver verified failure context
+          if (recovery && tools.task) system.push(Sovereign.parallel)
+          const feedback = guidance
+          guidance = undefined
+          // kilocode_change end
           const result = yield* handle.process({
             // kilocode_change start - keep Ask/Plan tool filtering hardened against session allows
-            user: lastUser,
+            user: { ...lastUser, model: selection },
             agent,
             permission: KiloSessionPrompt.guardPermissions({ agent, session }),
             // kilocode_change end
@@ -1922,6 +2037,7 @@ export const layer = Layer.effect(
             messages: [
               ...modelMsgs,
               ...KiloSessionContinuation.context(!!input.resume && step === 1), // kilocode_change
+              ...(feedback ? [{ role: "user" as const, content: feedback }] : []), // kilocode_change
               ...(isLastStep ? [{ role: "user" as const, content: MAX_STEPS_PROMPT }] : []), // kilocode_change - avoid provider-incompatible assistant prefill
             ],
             tools,
@@ -2007,7 +2123,7 @@ export const layer = Layer.effect(
               yield* compaction.create({
                 sessionID,
                 agent: lastUser.agent,
-                model: lastUser.model,
+                model: selection,
                 auto: true,
                 overflow: handle.message.finish ? undefined : handle.compactError?.() !== undefined,
               })
@@ -2052,10 +2168,24 @@ export const layer = Layer.effect(
           Effect.onInterrupt(() => finalize),
         )
         if (outcome === "break") {
-          if (handle.message.error || closeReasons.get(sessionID) === "superseded") break
+          if (handle.message.error || closeReasons.get(sessionID) === "superseded") {
+            if (yield* recoverContext(handle.message)) continue // kilocode_change
+            break
+          }
           if (yield* verifyTurn(lastUser, handle.message.id)) continue // kilocode_change
           break
         }
+        // kilocode_change start - check a candidate as soon as the model runs a declared check
+        if (declared.size && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
+          const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+          if (parts.some((part) => part.type === "tool" && part.state.status === "completed" && (
+            (part.tool === "bash" && typeof part.state.input.command === "string" && declared.has(part.state.input.command.trim())) ||
+            (part.tool === "background_process" && part.state.input.action === "verify_project")
+          ))) {
+            yield* verifyTurn(lastUser, handle.message.id)
+          }
+        }
+        // kilocode_change end
         continue
       }
 
@@ -2718,6 +2848,7 @@ export const node = LayerNode.make({
     Agent.node,
     Provider.node,
     SessionProcessor.node,
+    Snapshot.node, // kilocode_change
     SessionCompaction.node,
     Plugin.node,
     Command.node,

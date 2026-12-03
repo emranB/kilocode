@@ -246,31 +246,42 @@ function verify(params: Params, info: BackgroundProcess.Info) {
   })))
 }
 
-const ProjectChecks = Schema.Struct({
+const Checks = Schema.Struct({
   build: Schema.optional(Schema.String),
   test: Schema.optional(Schema.String),
   browser: Schema.optional(Schema.String),
 })
+const ProjectChecks = Schema.Union([Schema.Struct({ success: Checks }), Checks])
 
-export function verifyProject(ctx: Tool.Context<Meta>) {
+export const projectChecks = Effect.gen(function* () {
+  const inst = yield* InstanceState.context
+  const file = path.join(inst.directory, "sovereign.verify.json")
+  const config = yield* Effect.tryPromise(async () => {
+    const resolved = await realpath(file)
+    if (!containsPath(resolved, inst)) throw new Error("Project verification file resolves outside the workspace")
+    return JSON.parse(await readFile(resolved, "utf8")) as unknown
+  }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ProjectChecks)), Effect.result)
+  if (config._tag === "Failure") return
+  const commands = "success" in config.success ? config.success.success : config.success
+  return (["build", "test", "browser"] as const).flatMap((name) => {
+    const command = commands[name]?.trim()
+    return command ? [{ name, command }] : []
+  })
+})
+
+export function verifyProject(
+  ctx: Tool.Context<Meta>,
+  approved?: NonNullable<Effect.Success<typeof projectChecks>>,
+) {
   return Effect.gen(function* () {
     if (yield* sandboxed) return invalid("verify_project", "Project verification is unavailable while the sandbox is enabled")
     const inst = yield* InstanceState.context
-    const file = path.join(inst.directory, "sovereign.verify.json")
-    const config = yield* Effect.tryPromise(async () => {
-      const resolved = await realpath(file)
-      if (!containsPath(resolved, inst)) throw new Error("Project verification file resolves outside the workspace")
-      return JSON.parse(await readFile(resolved, "utf8")) as unknown
-    }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ProjectChecks)), Effect.result)
-    if (config._tag === "Failure") {
+    const configured = approved ?? (yield* projectChecks)
+    if (!configured) {
       return { title: "Project verification unavailable", output: "Provide a valid sovereign.verify.json in the workspace root.", metadata: {} }
     }
-
-    const names = ["build", "test", "browser"] as const
     const checks: NonNullable<Meta["checks"]> = []
-    for (const name of names) {
-      const command = config.success[name]?.trim()
-      if (!command) continue
+    for (const { name, command } of configured) {
       yield* ctx.ask({
         permission: "bash",
         patterns: [command],
