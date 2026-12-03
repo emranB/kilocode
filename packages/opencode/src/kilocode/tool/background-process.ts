@@ -8,11 +8,12 @@ import { SessionID } from "@/session/schema"
 import { PositiveInt } from "@opencode-ai/core/schema"
 import { Effect, Schema } from "effect"
 import { enabled as sandboxed } from "@kilocode/sandbox"
+import { verifyParallel } from "@/kilocode/sovereign/parallel"
 import DESCRIPTION from "./background-process.txt"
 import path from "path"
 import { readFile, realpath } from "node:fs/promises"
 
-const Action = Schema.Literals(["start", "monitor", "verify", "verify_project", "list", "status", "logs", "stop", "stop_all", "restart"])
+const Action = Schema.Literals(["start", "monitor", "verify", "verify_project", "verify_parallel", "list", "status", "logs", "stop", "stop_all", "restart"])
 type Action = Schema.Schema.Type<typeof Action>
 
 const MONITOR_LINES = 200
@@ -69,7 +70,7 @@ export const Params = Schema.Struct({
         if (params.command?.trim()) return undefined
         return "command is required for monitor or verify"
       }
-      if (params.action === "list" || params.action === "stop_all" || params.action === "verify_project") return undefined
+      if (params.action === "list" || params.action === "stop_all" || params.action === "verify_project" || params.action === "verify_parallel") return undefined
       if (params.id) return undefined
       return "id is required when action is status, logs, stop, or restart"
     },
@@ -80,6 +81,7 @@ export type Params = Schema.Schema.Type<typeof Params>
 type Reason = "exit" | "lines" | "time"
 
 type Meta = {
+  parallel?: object
   processID?: BackgroundProcess.ID
   status?: BackgroundProcess.Status
   count?: number
@@ -319,6 +321,7 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
         if (params.action === "verify_project") {
           return yield* verifyProject(ctx)
         }
+        if (params.action === "verify_parallel") return yield* verifyParallel(ctx)
         if (params.action === "stop_all") {
           const results = yield* Effect.promise(() => BackgroundProcess.stopOwned(ctx.sessionID))
           const passed = results.every((result) => result.ok)

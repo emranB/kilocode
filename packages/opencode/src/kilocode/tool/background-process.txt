@@ -11,6 +11,7 @@ Actions:
 - `monitor`: run `command` and return its output as it arrives. Accepts optional `workdir`, `description`, `ready`, `lines`, and `timeout`; the process has session lifetime.
 - `verify`: run a finite, approved project command and wait for its exit status. Use for builds, automated browser tests, and cleanup checks. A running command or a log message cannot pass.
 - `verify_project`: run project checks declared in root sovereign.verify.json. The optional build, test, and browser keys contain approved commands, executed in that order. When the project supplies this file, verify changes before reporting completion. Repair the first failure, then rerun the checks.
+- `verify_parallel`: run the project’s configured isolated worker plan once, then apply its combined changes only if the integration checks pass. Use only when the task calls for that plan.
 - `list`: list background processes for this session.
 - `status`: inspect one process by `id`.
 - `logs`: return the retained tail output for one process.

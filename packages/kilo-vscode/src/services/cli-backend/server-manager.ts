@@ -148,6 +148,7 @@ export class ServerManager {
         }
       })
       const localConfig = path.join(this.context.extensionPath, "sovereign.local.jsonc")
+      const parallelModule = path.join(this.context.extensionPath, "dist", "sovereign-parallel.mjs")
       const serverProcess = spawn(cliPath, ["serve", "--port", "0"], {
         cwd: spawnCwd,
         env: {
@@ -191,6 +192,7 @@ export class ServerManager {
           ...resolveTreeSitterEnv(this.context.extensionPath),
           ...bwrapEnv,
           ...extraEnv,
+          SOVEREIGN_PARALLEL_MODULE: fs.existsSync(parallelModule) ? parallelModule : undefined,
           KILO_TELEMETRY_HOST_DISABLED: "1",
           KILO_DISABLE_MODELS_FETCH: "1",
           KILO_DISABLE_AUTOUPDATE: "1",

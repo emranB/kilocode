@@ -101,6 +101,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => {
     const extra = {
       model: input.model,
+      sovereignOllama: cfg.provider?.ollama?.options, // kilocode_change
       namedAgentTypes: input.namedAgentTypes, // kilocode_change
       promptOps: input.promptOps,
       goalOps: input.goalOps, // kilocode_change

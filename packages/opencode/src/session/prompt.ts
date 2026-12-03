@@ -1,3 +1,4 @@
+import { parallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { projectChecks, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -1569,12 +1570,15 @@ export const layer = Layer.effect(
       let candidate: string | undefined
       let failure: string | undefined
       let checked: MessageID | undefined
+      let consumedParallelFailure: PartID | undefined
+      let inspectionsAfterEdit: number | undefined
       let initialized = false
       let original: MessageV2.WithParts | undefined
       let reset: MessageV2.Assistant | undefined
       let resetTree: string | undefined
       const checks = configured ? yield* projectChecks : undefined
       const declared = new Set(checks?.map((check) => check.command))
+      const hasParallelPlan = configured && !!(yield* parallelPlan)
 
       const retry = Effect.fnUntraced(function* (diagnostic: string, tree: string | undefined) {
         if (!recovery) return false
@@ -1622,13 +1626,26 @@ export const layer = Layer.effect(
           part.tool === "background_process" && part.state.input.action === "verify_project"
         const latestVerification = parts.findLastIndex(isVerification)
         const changed = parts.slice(latestVerification + 1).some((part) =>
-          ["write", "edit", "apply_patch", "multiedit"].includes(part.tool) &&
+          (Sovereign.mutationTools.has(part.tool) ||
+            (part.tool === "background_process" && part.state.input.action === "verify_parallel" &&
+              part.state.status === "completed" && part.state.title === "Verified parallel changes applied")) &&
           part.state.status === "completed" &&
           !/^(No change\.|Repeated write skipped\.)/.test(part.state.output),
         )
         const automaticChecks = parts.filter((part) => isVerification(part) && part.state.input.automatic === true)
         const tree = recovery ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" }) : undefined
         const changedTree = !!tree && tree !== candidate
+        if (recovery && !changedTree && !changed && !failure) {
+          const rejected = parts.slice(latestVerification + 1).findLast((part) =>
+            part.tool === "background_process" && part.state.input.action === "verify_parallel" &&
+            part.state.status === "completed" && part.state.title === "Isolated parallel changes were not applied",
+          )
+          if (rejected && rejected.id !== consumedParallelFailure && rejected.state.status === "completed") {
+            consumedParallelFailure = rejected.id
+            failure = "The isolated worker plan failed. Continue with a focused edit in this workspace and run the project checks. Do not rerun the same plan.\n" +
+              rejected.state.output.slice(0, 2600)
+          }
+        }
         if (recovery && failure && !changedTree && !changed) {
           checked = assistantID
           return yield* retry(failure, tree)
@@ -1994,7 +2011,8 @@ export const layer = Layer.effect(
             instruction.system().pipe(Effect.orDie),
             sys.mcp(agent, session.permission),
           ])
-          let modelMsgs = yield* MessageV2.toModelMessagesEffect(msgs, model).pipe(
+          const modelInput = () => recovery ? Sovereign.dedupeObservations(msgs) : msgs
+          let modelMsgs = yield* MessageV2.toModelMessagesEffect(modelInput(), model).pipe(
             Effect.provideService(Database.Service, database),
           )
           const size = Buffer.byteLength(JSON.stringify(modelMsgs))
@@ -2002,7 +2020,7 @@ export const layer = Layer.effect(
             // prune marks cleared outputs on msgs, so re-convert only when it cleared something
             const cleared = yield* compaction.prune({ sessionID, reason: "payload-limit", messages: msgs })
             if (cleared > 0)
-              modelMsgs = yield* MessageV2.toModelMessagesEffect(msgs, model).pipe(
+              modelMsgs = yield* MessageV2.toModelMessagesEffect(modelInput(), model).pipe(
                 Effect.provideService(Database.Service, database),
               )
             const nextSize = cleared > 0 ? Buffer.byteLength(JSON.stringify(modelMsgs)) : size
@@ -2022,6 +2040,9 @@ export const layer = Layer.effect(
           if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
           // kilocode_change start - use native tasks and deliver verified failure context
           if (recovery && tools.task) system.push(Sovereign.parallel)
+          if (hasParallelPlan && agent.name === "code" && tools.background_process) {
+            system.push("This project declares an isolated worker plan. If the user asks to run it, first call background_process with action verify_parallel. Run it once, before editing. Use its result to continue the task.")
+          }
           const feedback = guidance
           guidance = undefined
           // kilocode_change end
@@ -2175,13 +2196,25 @@ export const layer = Layer.effect(
           if (yield* verifyTurn(lastUser, handle.message.id)) continue // kilocode_change
           break
         }
-        // kilocode_change start - check a candidate as soon as the model runs a declared check
+        // kilocode_change start - act on declared checks and isolated worker outcomes before the next model call
         if (declared.size && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
           const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
-          if (parts.some((part) => part.type === "tool" && part.state.status === "completed" && (
+          const completed = parts.filter((part): part is SessionV1.ToolPart =>
+            part.type === "tool" && part.state.status === "completed",
+          )
+          const explicit = completed.some((part) =>
             (part.tool === "bash" && typeof part.state.input.command === "string" && declared.has(part.state.input.command.trim())) ||
-            (part.tool === "background_process" && part.state.input.action === "verify_project")
-          ))) {
+            (part.tool === "background_process" &&
+              (part.state.input.action === "verify_project" || part.state.input.action === "verify_parallel")),
+          )
+          if (recovery && completed.some((part) => Sovereign.mutationTools.has(part.tool))) {
+            inspectionsAfterEdit = 0
+          } else if (inspectionsAfterEdit !== undefined && completed.length &&
+            completed.every((part) => Sovereign.observationTools.has(part.tool))) {
+            inspectionsAfterEdit++
+          }
+          if (explicit || (inspectionsAfterEdit ?? 0) >= 2) {
+            inspectionsAfterEdit = undefined
             yield* verifyTurn(lastUser, handle.message.id)
           }
         }

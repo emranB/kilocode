@@ -67,3 +67,26 @@ export function recovery(route: readonly Selection[]) {
     },
   }
 }
+
+export const mutationTools = new Set(["write", "edit", "apply_patch", "multiedit"])
+export const observationTools = new Set(["read", "glob", "grep"])
+
+// Preserve the latest copy of each identical observation in the model input.
+export function dedupeObservations(messages: MessageV2.WithParts[]): MessageV2.WithParts[] {
+  const seen = new Map<string, Set<string>>()
+  return messages.slice().reverse().map(message => ({
+    ...message,
+    parts: message.parts.slice().reverse().map(part => {
+      if (part.type !== "tool" || !observationTools.has(part.tool) ||
+        part.state.status !== "completed" || part.state.attachments?.length || part.state.time.compacted ||
+        part.state.output.length < 160) return part
+      const outputs = seen.get(part.tool) ?? new Set<string>()
+      seen.set(part.tool, outputs)
+      if (!outputs.has(part.state.output)) {
+        outputs.add(part.state.output)
+        return part
+      }
+      return { ...part, state: { ...part.state, output: "Identical result. See the most recent copy of this observation." } }
+    }).reverse(),
+  })).reverse()
+}
