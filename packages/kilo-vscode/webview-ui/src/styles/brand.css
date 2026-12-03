@@ -266,3 +266,57 @@ html[data-theme="kilo-vscode"] {
   opacity: 0.5;
   cursor: default;
 }
+
+.sovereign-backend {
+  position: relative;
+  margin-inline-start: auto;
+}
+.sovereign-backend + .sovereign-workspace-model {
+  margin-inline-start: 0;
+}
+.sovereign-backend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
+}
+.sovereign-backend [data-online="true"] .sovereign-backend-dot {
+  color: var(--vscode-testing-iconPassed);
+  opacity: 1;
+}
+.sovereign-backend-panel {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 20;
+  width: min(255px, 70vw);
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: 8px;
+  color: var(--vscode-foreground);
+  background: var(--vscode-editorWidget-background);
+  box-shadow: 0 8px 22px var(--vscode-widget-shadow);
+}
+.sovereign-backend-option {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  text-align: start;
+  padding: 7px 9px;
+  border: 1px solid var(--vscode-widget-border);
+  border-radius: 5px;
+  color: inherit;
+  background: var(--vscode-input-background);
+  cursor: pointer;
+}
+.sovereign-backend-option:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+.sovereign-backend-panel p {
+  margin: 0;
+  color: var(--vscode-errorForeground);
+}

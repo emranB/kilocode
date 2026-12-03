@@ -1850,6 +1850,9 @@ export type WebviewMessage =
   | OllamaPullMessage
   | { type: "addOllamaModel" }
   | { type: "requestModelSuite" }
+  | { type: "requestSovereignBackend" }
+  | { type: "connectSovereignBackend" }
+  | { type: "disconnectSovereignBackend" }
   | { type: "setModelSuite"; value: ModelSuite }
   | CompactRequest
   | RequestAgentsMessage

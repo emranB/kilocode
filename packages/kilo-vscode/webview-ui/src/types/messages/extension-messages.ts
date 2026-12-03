@@ -1,3 +1,4 @@
+import type { SovereignBackend } from "../../../../src/shared/sovereign-backend"
 import type { ModelSuite } from "@opencode-ai/core/util/sovereign-routing"
 import type { ProviderAuthAuthorization, ProviderAuthMethod, ProviderFailure } from "@kilocode/sdk/v2/client"
 import type { DiffSourceCapabilities, DiffSourceDescriptor } from "../../../../src/diff/sources/types"
@@ -1872,6 +1873,7 @@ export interface AgentManagerBrowserDevtoolsMessage {
 
 export type ExtensionMessage =
   | { type: "modelSuite"; value: ModelSuite }
+  | { type: "sovereignBackend"; value: SovereignBackend | null }
   | {
       type: "agentManager.resolveCommentResult" | "agentManager.unresolveCommentResult"
       projectId?: string

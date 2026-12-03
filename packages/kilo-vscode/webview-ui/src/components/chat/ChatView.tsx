@@ -1,3 +1,4 @@
+import type { SovereignBackend } from "../../../../src/shared/sovereign-backend"
 /** @jsxImportSource solid-js */
 
 /**
@@ -116,6 +117,17 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const hasMessages = createMemo(() => session.messages().length > 0 || session.submitting())
 
   const [editable, setEditable] = createSignal(false)
+  const [backend, setBackend] = createSignal<SovereignBackend | null | undefined>()
+  const [connections, setConnections] = createSignal(false)
+  const hasBackend = () => backend() === null || backend()?.status === "connected"
+  onCleanup(
+    vscode.onMessage((message) => {
+      if (message.type !== "sovereignBackend") return
+      setBackend(message.value)
+      if (message.value?.status === "connected") setConnections(false)
+    }),
+  )
+  vscode.postMessage({ type: "requestSovereignBackend" })
   const [editing, setEditing] = createSignal<{ sessionID: string; messageID: string }>()
   const edit = (sessionID: string, messageID: string) => {
     if (props.readonly || !editable() || editing()) return
@@ -458,7 +470,57 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                   <span>{language.t("sovereign.workspace.review")}</span>
                 </button>
               </Show>
-              <Show when={ownsPrompts()}>
+              <Show when={ownsPrompts() && backend()}>
+                {(target) => (
+                  <div
+                    class="sovereign-backend"
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setConnections(false)
+                    }}
+                  >
+                    <button
+                      type="button"
+                      class="sovereign-workspace-button"
+                      aria-expanded={connections()}
+                      aria-label="Backend connections"
+                      data-online={target().status === "connected"}
+                      onClick={() => setConnections(!connections())}
+                    >
+                      <span class="sovereign-backend-dot" aria-hidden="true" />
+                      <span>{target().status === "connected" ? target().name : "Backend not connected"}</span>
+                    </button>
+                    <Show when={connections()}>
+                      <section class="sovereign-backend-panel" aria-label="Backend connections">
+                        <strong>Backend connections</strong>
+                        <button
+                          type="button"
+                          class="sovereign-backend-option"
+                          disabled={target().status === "connecting"}
+                          onClick={() =>
+                            vscode.postMessage({
+                              type:
+                                target().status === "connected"
+                                  ? "disconnectSovereignBackend"
+                                  : "connectSovereignBackend",
+                            })
+                          }
+                        >
+                          <span>{target().name}</span>
+                          <span>
+                            {target().status === "connecting"
+                              ? "Connecting…"
+                              : target().status === "connected"
+                                ? "Disconnect"
+                                : "Connect"}
+                          </span>
+                        </button>
+                        <Show when={target().error}>{(error) => <p role="status">{error()}</p>}</Show>
+                      </section>
+                    </Show>
+                  </div>
+                )}
+              </Show>
+              <Show when={ownsPrompts() && hasBackend()}>
                 <div class="sovereign-workspace-model">
                   <ModelSelector
                     sessionID={() => session.currentSessionID() ?? pendingSessionID() ?? session.draftSessionID()}
@@ -516,7 +578,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
               />
               <Show when={ownsPrompts() && !props.readonly}>
                 <PromptInput
-                  blocked={blocked}
+                  blocked={() => blocked() || !hasBackend()}
                   modelInHeader={isSidebar()}
                   edit={editing()}
                   onEditComplete={() => setEditing(undefined)}

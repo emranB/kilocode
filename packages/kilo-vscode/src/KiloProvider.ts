@@ -1,3 +1,7 @@
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { ollamaInstalledModels } from "@opencode-ai/core/util/ollama"
+import type { SovereignBackend } from "./shared/sovereign-backend"
 import { inModelSuite, modelSuite } from "@opencode-ai/core/util/sovereign-routing"
 import { readModelSuite } from "./shared/sovereign-model-suite"
 import * as path from "path"
@@ -480,6 +484,11 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private providersRetry = false
   private providersGeneration = 0
   /** Re-fetch providers while an organization's Kilo catalog is unavailable. */
+  private readonly managedBackend = vscode.env.appName === "Sovereign IDE" || !!process.env.SOVEREIGN_BACKEND_LABEL
+  private backend: SovereignBackend = {
+    name: process.env.SOVEREIGN_BACKEND_LABEL || "Local Ollama",
+    status: "disconnected",
+  }
   private readonly catalogRetry = createCatalogRetry({ refresh: () => void this.fetchAndSendProviders() })
   private sandboxRevision = 0
   private cachedAgentsMessage: unknown = null
@@ -1443,6 +1452,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           }
           this.postMessage({ type: "webviewActiveChanged", active: this.active })
           this.postMessage({ type: "modelSuite", value: readModelSuite() })
+          this.sendSovereignBackend()
           this.visibleTaskStreams.clear()
           this.flushPendingKiloModel()
           await this.syncWebviewState("webviewReady")
@@ -1451,6 +1461,18 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           this.readyResolvers.splice(0).forEach((r) => r())
           break
         case "sendMessage": {
+          if (this.managedBackend && this.backend.status !== "connected") {
+            this.postMessage({
+              type: "sendMessageFailed",
+              text: message.text,
+              sessionID: message.sessionID,
+              draftID: message.draftID,
+              messageID: message.messageID,
+              files: message.files,
+              error: "Connect to a backend before sending a message.",
+            })
+            break
+          }
           if (
             !message.providerID ||
             !message.modelID ||
@@ -1610,6 +1632,19 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           break
         case "saveImage":
           return saveImage(this.getWorkspaceDirectory(this.currentSession?.id), message)
+        case "requestSovereignBackend":
+          this.sendSovereignBackend()
+          break
+        case "connectSovereignBackend":
+          void this.connectSovereignBackend()
+          break
+        case "disconnectSovereignBackend":
+          if (this.backend.status !== "connecting") {
+            this.backend = { name: this.backend.name, status: "disconnected" }
+            this.resetProviders()
+            this.sendSovereignBackend()
+          }
+          break
         case "requestModelSuite":
           this.postMessage({ type: "modelSuite", value: readModelSuite() })
           break
@@ -3057,7 +3092,46 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.postMessage({ type: "providersReset" })
   }
 
+  private sendSovereignBackend(): void {
+    this.postMessage({ type: "sovereignBackend", value: this.managedBackend ? this.backend : null })
+  }
+
+  private async connectSovereignBackend(): Promise<void> {
+    if (!this.managedBackend || this.backend.status === "connecting") return
+    const name = this.backend.name
+    this.backend = { name, status: "connecting" }
+    this.sendSovereignBackend()
+    try {
+      if (!this.client) await this.initializeConnection()
+      const client = this.client
+      if (!client) throw new Error("The local agent did not start.")
+      const launcher = process.env.SOVEREIGN_BACKEND_LAUNCHER
+      const peer = process.env.SOVEREIGN_BACKEND_PEER
+      if (process.platform === "win32" && launcher && peer && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(peer)) {
+        await promisify(execFile)(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-File", launcher, "-Peer", peer, "-TunnelOnly"],
+          { windowsHide: true, timeout: 25000 },
+        )
+      }
+      const config = (await client.config.get({ directory: this.settingsDirectory() }, { throwOnError: true })).data
+      const options = config?.provider?.ollama?.options
+      await ollamaInstalledModels(
+        typeof options?.baseURL === "string" ? options.baseURL : undefined,
+        typeof options?.apiKey === "string" ? options.apiKey : undefined,
+      )
+      if (client !== this.client) throw new Error("The agent connection changed. Try connecting again.")
+      this.backend = { name, status: "connected" }
+      this.sendSovereignBackend()
+      await this.fetchAndSendProviders()
+    } catch {
+      this.backend = { name, status: "error", error: "Ollama could not be reached. Check the server and retry." }
+      this.sendSovereignBackend()
+    }
+  }
+
   private async downloadOllamaModel(modelID: string, add = false): Promise<void> {
+    if (this.managedBackend && this.backend.status !== "connected") return
     if (!isOllamaModelTag(modelID) || this.ollamaDownloads.has(modelID)) return
     const controller = new AbortController()
     this.ollamaDownloads.set(modelID, controller)
@@ -3106,6 +3180,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
   /** Fetch providers and send to webview. Coalesced: at most one in-flight + one queued. */
   private async fetchAndSendProviders(): Promise<void> {
+    if (this.managedBackend && this.backend.status !== "connected") return
     const next = ++this.providersGeneration
     if (this.providersRefresh) {
       this.providersQueued = true
