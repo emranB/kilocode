@@ -2,6 +2,8 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { NodeFileSystem } from "@effect/platform-node"
 import { describe, expect } from "bun:test"
+import { InvalidToolInputError, NoSuchToolError } from "ai"
+import { LLMAISDK } from "../../src/session/llm/ai-sdk"
 import { Context, Effect, Layer, Schema } from "effect"
 import * as Stream from "effect/Stream"
 import { LLMEvent, type LLMEvent as Event } from "@opencode-ai/llm"
@@ -156,12 +158,12 @@ function step(index: number, ...events: Event[]): Event[] {
   ]
 }
 
-function success(index: number): Event[] {
+function success(index: number, name = "edit"): Event[] {
   const id = `ok-${index}`
   return [
-    LLMEvent.toolInputStart({ id, name: "edit" }),
-    LLMEvent.toolCall({ id, name: "edit", input: { value: `good-${index}` } }),
-    LLMEvent.toolResult({ id, name: "edit", result: { type: "text", value: "ok" } }),
+    LLMEvent.toolInputStart({ id, name }),
+    LLMEvent.toolCall({ id, name, input: { value: `good-${index}` } }),
+    LLMEvent.toolResult({ id, name, result: { type: "text", value: "ok" } }),
   ]
 }
 
@@ -238,7 +240,7 @@ describe("session processor invalid-argument circuit breaker", () => {
         expect(last.result).toBe("stop")
         expect(last.message.error?.name).toBe("APIError")
         if (last.message.error?.name !== "APIError") return
-        expect(last.message.error.data.message).toContain("consecutive invalid-argument failures")
+        expect(last.message.error.data.message).toContain("consecutive invalid tool calls")
         expect(last.message.error.data.isRetryable).toBe(false)
       }),
     ),
@@ -254,7 +256,57 @@ describe("session processor invalid-argument circuit breaker", () => {
         expect(last.result).toBe("stop")
         expect(last.message.error?.name).toBe("APIError")
         if (last.message.error?.name !== "APIError") return
-        expect(last.message.error.data.message).toContain("consecutive invalid-argument failures")
+        expect(last.message.error.data.message).toContain("consecutive invalid tool calls")
+      }),
+    ),
+  )
+
+  it.effect("limits alternating unavailable agents and SDK schema failures across model steps", () =>
+    provideTmpdirProject((dir) =>
+      Effect.gen(function* () {
+        const state = yield* turn(dir)
+        const errors = [
+          new NoSuchToolError({ toolName: "explore", availableTools: ["task"] }),
+          new InvalidToolInputError({ toolName: "task", toolInput: "{}", cause: new Error("missing description") }),
+          new NoSuchToolError({ toolName: "explore", availableTools: ["task"] }),
+        ]
+        for (const [index, error] of errors.entries()) {
+          const adapter = LLMAISDK.adapterState()
+          const call = { toolCallId: String(index), toolName: error.toolName, input: {}, dynamic: true as const }
+          const start = yield* LLMAISDK.toLLMEvents(adapter, { ...call, type: "tool-call", invalid: true, error })
+          const end = yield* LLMAISDK.toLLMEvents(adapter, { ...call, type: "tool-error", error: error.message })
+          const result = yield* run(state, step(index, ...start, ...end))
+          expect(result.result).toBe(index === 2 ? "stop" : "continue")
+        }
+      }),
+    ),
+  )
+
+  it.effect("bounds recurring invalid calls interleaved with successful unrelated tools", () =>
+    provideTmpdirProject((dir) =>
+      Effect.gen(function* () {
+        const state = yield* turn(dir)
+        for (let index = 0; index < 3; index++) {
+          expect((yield* run(state, step(index, ...invalid(index, detail, "task")))).result).toBe("continue")
+          yield* run(state, step(index, ...success(index, "glob")))
+        }
+        expect((yield* run(state, step(4, ...invalid(4, detail, "task")))).result).toBe("stop")
+      }),
+    ),
+  )
+
+  it.effect("a valid task call clears prior task failures", () =>
+    provideTmpdirProject((dir) =>
+      Effect.gen(function* () {
+        const state = yield* turn(dir)
+        for (let index = 0; index < 2; index++) {
+          yield* run(state, step(index, ...invalid(index, detail, "task")))
+          yield* run(state, step(index, ...success(index, "glob")))
+        }
+        yield* run(state, step(2, ...success(2, "task")))
+        yield* run(state, step(3, ...invalid(3, detail, "task")))
+        const last = yield* run(state, step(4, ...invalid(4, detail, "task")))
+        expect(last.result).toBe("continue")
       }),
     ),
   )

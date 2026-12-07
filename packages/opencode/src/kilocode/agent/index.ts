@@ -223,6 +223,31 @@ function restrictions(user: Permission.Ruleset) {
   return [...user.filter((rule) => rule.action === "deny" && rule.permission !== "edit"), ...editRestrictions(user)]
 }
 
+// Intersect explicit exceptions following a deny-by-default project policy with
+// Plan's own rules. Reapplying the default deny alone erases even native reads.
+export function planAllowlistExceptions(guard: Permission.Ruleset, user: Permission.Ruleset) {
+  const baseline = user.findLastIndex(rule => rule.permission === "*" && rule.pattern === "*" && rule.action === "deny")
+  if (baseline < 0) return []
+  const exceptions: Permission.Rule[] = []
+  const later = user.slice(baseline + 1)
+  for (const [i, rule] of later.entries()) {
+    if (rule.action === "deny" || !guard.some(ceiling => ceiling.permission === rule.permission)) continue
+    const subsequent = later.slice(i + 1).filter(item => Wildcard.match(rule.permission, item.permission))
+    if (rule.pattern === "*") {
+      if (subsequent.length) continue
+      for (const ceiling of guard.filter(item => item.permission === rule.permission)) {
+        exceptions.push({...ceiling, action: ceiling.action === "allow" ? rule.action : ceiling.action})
+      }
+    } else if (!/[*?]/.test(rule.pattern)) {
+      const project = Permission.evaluate(rule.permission, rule.pattern, user)
+      const native = Permission.evaluate(rule.permission, rule.pattern, guard)
+      if (project.action !== "deny" && native.action !== "deny")
+        exceptions.push({...rule, action: project.action === "ask" || native.action === "ask" ? "ask" : "allow"})
+    }
+  }
+  return exceptions
+}
+
 function askEditGuard() {
   return Permission.fromConfig({ edit: "deny" })
 }
@@ -558,6 +583,7 @@ export function patchAgents(
         baseline(guard, user, kilo.mcpRules),
         planEditGuard(worktree),
         restrictions(user),
+        planAllowlistExceptions(guard, user),
       ),
     }
   }

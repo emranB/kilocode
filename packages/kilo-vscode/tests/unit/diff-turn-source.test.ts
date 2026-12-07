@@ -95,10 +95,10 @@ describe("turn source descriptor + id helpers", () => {
     expect(turnSourceId("abc", "42")).toBe(`${TURN_PREFIX}abc:42`)
   })
 
-  it("produces a descriptor with type='turn' and no revert capability", () => {
+  it("produces a reviewable turn descriptor without generic revert", () => {
     const desc = turnDescriptor("abc", "42")
     expect(desc.id).toBe("turn:abc:42")
     expect(desc.type).toBe("turn")
-    expect(desc.capabilities).toEqual({ revert: false, comments: true })
+    expect(desc.capabilities).toEqual({ revert: false, comments: true, review: true })
   })
 })

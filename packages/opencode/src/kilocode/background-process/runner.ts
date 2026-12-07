@@ -15,6 +15,7 @@ export namespace BackgroundProcessRunner {
 
   export type Input = {
     token: string
+    keepStdin?: boolean
     scoped?: boolean
     shell: string
     args: string[]
@@ -43,6 +44,7 @@ export namespace BackgroundProcessRunner {
     return {
       token: value.token,
       scoped: value.scoped === true,
+      keepStdin: value.keepStdin === true,
       shell: value.shell,
       args: value.args.filter((item): item is string => typeof item === "string"),
       cwd: value.cwd,
@@ -382,7 +384,7 @@ export namespace BackgroundProcessRunner {
     const child = spawn(input.shell, input.args, {
       cwd: input.cwd,
       env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input.keepStdin ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
     })
     child.stdout?.on("data", output.append)

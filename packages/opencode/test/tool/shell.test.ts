@@ -318,6 +318,20 @@ describe("tool.shell permissions", () => {
     )
   }
 
+  // kilocode_change start
+  each("checks external directory listing paths before asking for shell permission", (item) =>
+    Effect.gen(function* () {
+      const outside = process.platform === "win32" ? process.env.WINDIR! : "/etc"
+      yield* runIn(projectRoot, Effect.gen(function* () {
+        const requests: Array<Omit<PermissionV1.Request, "id" | "sessionID" | "tool">> = []
+        const command = item.label === "cmd" ? "dir" : "ls"
+        yield* fail({ command: command + ' "' + outside + '"' }, capture(requests, new Error("stop")))
+        expect(requests[0]?.permission).toBe("external_directory")
+      }))
+    }),
+  )
+  // kilocode_change end
+
   each("asks for external_directory permission for wildcard external paths", () =>
     runIn(
       projectRoot,
@@ -1104,6 +1118,7 @@ describe("tool.shell abort", () => {
           command: `exit 42`,
         })
         expect(result.metadata.exit).toBe(42)
+        expect(result.output).toContain("Command failed with exit code 42")
       }),
     ),
   )
@@ -1177,6 +1192,17 @@ describe("tool.shell truncation", () => {
       }),
     ),
   )
+
+  // kilocode_change start - verify bytes before preview decoding
+  it.live("retains binary command bytes exactly", () =>
+    runIn(projectRoot, Effect.gen(function* () {
+      const result = yield* run({ command: `${bin} -e "process.stdout.write(Buffer.from([255,0,13,10,226,130,172]))"` })
+      const { outputPath, byteLength } = result.metadata as { outputPath: string; byteLength: number }
+      expect(byteLength).toBe(7)
+      expect(Array.from(yield* (yield* FSUtil.Service).readFile(outputPath))).toEqual([255,0,13,10,226,130,172])
+    })),
+  )
+  // kilocode_change end
 
   it.live("full output is saved to file when truncated", () =>
     runIn(

@@ -117,6 +117,25 @@ function context(sessionID: SessionID) {
 }
 
 describe("background_process verify", () => {
+  it.instance("returns the stopped receipt and releases a timed-out listener", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const net = yield* Effect.promise(() => import("node:net"))
+      const command = yield* Effect.promise(() => script(test.directory, "listen.cjs",
+        'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>console.log("port="+s.address().port))'))
+      const tool = yield* build()
+      const result = yield* tool.execute({ action: "verify", command, timeout: 5000 }, context(SessionID.descending()).ctx)
+      expect(result.output).toContain("FAIL (timed out after 5000 ms)")
+      expect(result.metadata.status).toBe("stopped")
+      const port = Number(result.output.match(/port=(\d+)/)?.[1])
+      expect(port).toBeGreaterThan(0)
+      yield* Effect.promise(() => new Promise<void>((resolve, reject) => {
+        const server = net.createServer()
+        server.once("error", reject)
+        server.listen(port, "127.0.0.1", () => server.close(err => err ? reject(err) : resolve()))
+      }))
+    }), 20_000)
+
   it.instance("requires a successful process exit", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
@@ -129,13 +148,61 @@ describe("background_process verify", () => {
       const failed = yield* tool.execute({ action: "verify", command: bad }, ctx)
       expect(passed.output).toContain("PASS (exit code 0)")
       expect(passed.output).toContain("build output")
-      expect(failed.output).toContain("FAIL")
+      expect(failed.output).toContain("FAIL (exit code 7)")
       expect(failed.output).toContain("misleading pass")
     }),
   )
 })
 
 describe("project verification", () => {
+  it.instance("stops a failed Node test after its output falls idle and retains the exact output", () =>
+    Effect.gen(function* () {
+      const instance = yield* TestInstance
+      const prior = process.env.SOVEREIGN_FAILED_TEST_IDLE_MS
+      const previousExperiment = process.env.SOVEREIGN_REPAIR_EXPERIMENT
+      const marker = "retained " + "z".repeat(7000)
+      const session = SessionID.descending()
+      try {
+        process.env.SOVEREIGN_FAILED_TEST_IDLE_MS = "300"
+        process.env.SOVEREIGN_REPAIR_EXPERIMENT = "focused"
+        yield* Effect.promise(async () => {
+          await Bun.write(path.join(instance.directory, "probe.test.cjs"), [
+            'const {test}=require("node:test"); const fs=require("node:fs");',
+            'test("contract check",async()=>{const server=require("node:net").createServer();',
+            'await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));',
+            'fs.writeFileSync("port",String(server.address().port));',
+            'console.log('+ JSON.stringify(marker) +'); throw Error("bad return");});',
+          ].join("\n"))
+          await Bun.write(path.join(instance.directory,"sovereign.verify.json"), JSON.stringify({test:"node --test probe.test.cjs"}))
+        })
+        const tool = yield* build()
+        const result = yield* tool.execute({action:"verify_project"}, context(session).ctx)
+        const check = result.metadata.checks?.[0]
+        expect(check?.passed).toBe(false)
+        expect(check?.stalled).toBe(true)
+        expect(check?.evidence?.kind).toBe("behavior")
+        expect(check?.output).toContain("Verification stopped before the command exited")
+        expect(check?.outputPath).toBeTruthy()
+        const saved = yield* Effect.promise(() => Bun.file(check!.outputPath!).text())
+        expect(saved).toContain(marker)
+        expect(check?.outputBytes).toBe(Buffer.byteLength(saved))
+        yield* Effect.promise(async () => {
+          const {createServer} = await import("node:net")
+          const port = Number(await Bun.file(path.join(instance.directory,"port")).text())
+          await new Promise<void>((resolve,reject) => {
+            const server = createServer().once("error",reject)
+            server.listen(port,"127.0.0.1",()=>server.close(()=>resolve()))
+          })
+        })
+      } finally {
+        if (prior === undefined) delete process.env.SOVEREIGN_FAILED_TEST_IDLE_MS
+        else process.env.SOVEREIGN_FAILED_TEST_IDLE_MS = prior
+        if (previousExperiment === undefined) delete process.env.SOVEREIGN_REPAIR_EXPERIMENT
+        else process.env.SOVEREIGN_REPAIR_EXPERIMENT = previousExperiment
+        yield* Effect.promise(() => BackgroundProcess.stopSession(session))
+      }
+    }), 15000)
+
   it.instance("runs project build and test commands and stops before browser on failure", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance
@@ -157,11 +224,66 @@ describe("project verification", () => {
       expect(approved).toEqual(commands)
       expect(result.metadata.checks?.map((check) => [check.name, check.passed])).toEqual([["build", true], ["test", false]])
       expect(result.output).toContain("first failure")
+      const file = path.join(test.directory, "sovereign.verify.json")
+      yield* Effect.promise(async () => {
+        const checks = await Bun.file(file).json()
+        await Bun.write(file, JSON.stringify({ success: checks }))
+      })
+      approved.length = 0
+      const nested = yield* tool.execute({ action: "verify_project" }, {
+        ...ctx,
+        ask: (request) => Effect.sync(() => approved.push(...request.patterns)),
+      })
+      expect(approved).toEqual(commands)
+      expect(nested.metadata.checks?.map((check) => [check.name, check.passed])).toEqual([["build", true], ["test", false]])
+      expect(nested.output).toContain("first failure")
     }),
   )
 })
 
 describe("background_process stop_all", () => {
+  it.instance("retains input for a service until stopped and verifies its port by binding", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const sessionID = SessionID.descending()
+      const tool = yield* build()
+      const { ctx } = context(sessionID)
+      const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("other") })
+      const port = probe.port!
+      yield* Effect.promise(() => probe.stop(true))
+      const command = yield* Effect.promise(() => script(test.directory, "stdin.cjs", `
+        const http = require("node:http")
+        const server = http.createServer((req, res) => res.end("alive"))
+        process.stdin.resume()
+        process.stdin.on("end", () => server.close(() => process.exit(0)))
+        server.listen(${port}, "127.0.0.1")
+      `, "node"))
+      const empty = yield* tool.execute({ action: "stop_all" }, ctx)
+      expect(empty.output).not.toContain("PASS")
+      try {
+        const started = yield* tool.execute({ action: "start", command, ready: { port, timeout: 5000 } }, ctx)
+        const id = started.metadata.processID!
+        yield* Effect.sleep("300 millis")
+        expect(yield* Effect.promise(async () => (await fetch("http://127.0.0.1:" + port)).text())).toBe("alive")
+        const stopped = yield* tool.execute({ action: "stop", id }, ctx)
+        expect(stopped.output).toContain("Listener released: yes")
+        const current = yield* Effect.promise(() => BackgroundProcess.get(id))
+        expect(current?.ready).toBe(false)
+        const replacement = Bun.serve({ port, hostname: "127.0.0.1", fetch: () => new Response("other") })
+        try {
+          const cleanup = yield* tool.execute({ action: "stop_all" }, ctx)
+          expect(cleanup.output).toContain("FAIL")
+          expect(cleanup.output).toContain("port " + port)
+          expect(yield* Effect.promise(async () => (await fetch("http://127.0.0.1:" + port)).text())).toBe("other")
+        } finally {
+          yield* Effect.promise(() => replacement.stop(true))
+        }
+      } finally {
+        yield* Effect.promise(() => BackgroundProcess.stopSession(sessionID))
+      }
+    }),
+  )
+
   it.instance("stops only processes owned by the caller", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance

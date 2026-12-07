@@ -5,10 +5,14 @@ export interface ModelSuite {
   suite: Suite
   models: string[]
   strongest: string
+  thinkMode: boolean
   autoEscalation: boolean
 }
 
-const gemma = ["gemma4:12b-it-qat", "gemma4:26b-a4b-it-qat", "gemma4:31b-it-qat"]
+const presets = {
+  gemma: ["ollama/gemma4:e4b-it-q4_K_M", "ollama/gemma4:26b-a4b-it-qat", "ollama/gemma4:31b-it-qat"],
+  qwen: ["ollama/qwen3.5:4b"],
+}
 
 export function modelSuite(value?: unknown, auto = true): ModelSuite {
   const input = value && typeof value === "object" ? (value as Partial<ModelSuite>) : {}
@@ -22,11 +26,17 @@ export function modelSuite(value?: unknown, auto = true): ModelSuite {
         ),
       ]
     : []
-  const strongest = models.includes(input.strongest ?? "") ? (input.strongest ?? "") : (models.at(-1) ?? "")
+  // Older custom settings chose a strongest model separately from the list order.
+  const previous = input.strongest
+  const ordered = previous && models.includes(previous) && models.at(-1) !== previous
+    ? [...models.filter((key) => key !== previous).slice(0, 2), previous]
+    : models.slice(0, 3)
+  const strongest = ordered.at(-1) ?? ""
   return {
     suite,
-    models,
+    models: ordered,
     strongest,
+    thinkMode: input.thinkMode === true,
     autoEscalation: typeof input.autoEscalation === "boolean" ? input.autoEscalation : auto,
   }
 }
@@ -41,30 +51,14 @@ export function modelKey(choice: Choice) {
 }
 
 export function inModelSuite(suite: ModelSuite, choice: Choice) {
-  if (suite.suite === "custom") return suite.models.includes(modelKey(choice))
-  if (choice.providerID !== "ollama") return false
-  const id = choice.modelID.split("/").at(-1) ?? ""
-  if (/embedding|rerank|vision-embed/.test(id)) return false
-  return new RegExp(`^${suite.suite}(?:[0-9.:-]|$)`, "i").test(id)
-}
-
-function strength(id: string) {
-  const known = gemma.indexOf(id)
-  if (known >= 0) return [12, 26, 31].at(known) ?? 0
-  return Number(
-    id
-      .split(":")
-      .at(1)
-      ?.match(/(?:^|[-_])(\d+(?:\.\d+)?)b(?=[-_]|$)/i)?.[1] ?? 0,
-  )
+  return (suite.suite === "custom" ? suite.models : presets[suite.suite]).includes(modelKey(choice))
 }
 
 export function handoffOrder<T extends Choice>(suite: ModelSuite, choices: readonly T[]) {
-  const allowed = choices.filter((choice) => inModelSuite(suite, choice))
-  if (suite.suite === "custom") {
-    const order = [suite.strongest, ...[...suite.models].reverse()]
-    return allowed.sort((a, b) => order.indexOf(modelKey(a)) - order.indexOf(modelKey(b)))
-  }
-  return allowed.sort((a, b) => strength(b.modelID) - strength(a.modelID) || a.modelID.localeCompare(b.modelID))
+  const order = suite.suite === "custom" ? suite.models : presets[suite.suite]
+  return order.slice().reverse().flatMap((key) => {
+    const model = choices.find((choice) => modelKey(choice) === key)
+    return model ? [model] : []
+  })
 }
 // kilocode_change end

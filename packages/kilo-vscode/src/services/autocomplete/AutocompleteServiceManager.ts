@@ -1,3 +1,4 @@
+import { readModelSuite } from "../../shared/sovereign-model-suite"
 import crypto from "crypto"
 import * as vscode from "vscode"
 import { t } from "../i18n"
@@ -27,7 +28,7 @@ export interface AutocompleteServiceSettings {
 
 function readSettings(): AutocompleteServiceSettings {
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION)
-  const info = getAutocompleteModel(config.get<string>("provider"), config.get<string>("model"))
+  const info = getAutocompleteModel(config.get<string>("provider"), config.get<string>("model"), readModelSuite().suite)
   return {
     enableAutoTrigger: config.get<boolean>("enableAutoTrigger") ?? true,
     enableSmartInlineTaskKeybinding: config.get<boolean>("enableSmartInlineTaskKeybinding") ?? true,
@@ -114,6 +115,7 @@ export class AutocompleteServiceManager {
     )
 
     this.config = vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("kilo-code.new.sovereignModelSuite")) void this.load()
       if (event.affectsConfiguration("kilo-code.new.language")) {
         this.updateStatusBar()
       }

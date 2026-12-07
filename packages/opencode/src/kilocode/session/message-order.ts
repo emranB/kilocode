@@ -17,6 +17,20 @@ export namespace KiloSessionMessageOrder {
     return indexA - indexB
   }
 
+  /** Find the request that must stay intact across automatic compaction. */
+  export function latestInstructionIndex(messages: MessageV2.WithParts[]) {
+    const users = (message: MessageV2.WithParts) =>
+      message.info.role === "user" && !message.parts.some((part) => part.type === "compaction")
+    const latest = messages.findLastIndex((message) =>
+      users(message) && message.parts.some((part) => part.type !== "text" || !part.synthetic),
+    )
+    if (latest >= 0) return latest
+    // Previously replayed requests can consist entirely of synthetic text.
+    return messages.findLastIndex((message) => users(message) &&
+      !message.parts.some((part) => part.type === "text" && part.metadata?.compaction_continue === true),
+    )
+  }
+
   /** Derive active messages by chronology while keeping queued tasks in model-facing projection order. */
   export function latest(msgs: MessageV2.WithParts[]) {
     let user: MessageV2.WithParts | undefined

@@ -1,3 +1,4 @@
+import { InvalidToolInputError, NoSuchToolError } from "ai"
 // kilocode_change - new file
 import { Telemetry, type ReviewCommand } from "@kilocode/kilo-telemetry"
 import { SessionNetwork } from "@/session/network"
@@ -228,48 +229,6 @@ export namespace KiloSessionProcessor {
     return url.replace(/\$\{([^}]+)\}/g, (match, key) => process.env[String(key)] ?? match)
   }
 
-  // Dynamic import: app-runtime depends on this module, so a static import would
-  // be circular; the annotated return type keeps the AppLayer type graph acyclic.
-  async function providerBaseURL(id: ProviderV2.ID | undefined, apiUrl: string | undefined): Promise<string | undefined> {
-    const url = (id ? await configured(id) : undefined) ?? apiUrl
-    if (!url) return url
-    // varsLoaders vars from resolveSDK are unreachable here; unexpanded names
-    // fail the endpoint probe and fall back to the public probe.
-    return expandEnv(url)
-  }
-
-  async function configured(id: ProviderV2.ID): Promise<string | undefined> {
-    const [runtime, provider] = await Promise.all([
-      import("@/effect/app-runtime").catch(() => undefined),
-      import("@/provider/provider").catch(() => undefined),
-    ])
-    if (!runtime || !provider) return undefined
-    // Bound the lookup: a wedged runtime must not stall the watchdog. The lookup
-    // keeps its own catch, so a rejection after the deadline is still handled,
-    // and the timer is cleared whichever side wins.
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const deadline = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), 2_000)
-    })
-    const lookup = Promise.resolve()
-      .then(() =>
-        runtime.AppRuntime.runPromise(
-          Effect.gen(function* () {
-            const svc = yield* provider.Provider.Service
-            return yield* svc.getProvider(id)
-          }),
-        ),
-      )
-      .catch((err) => {
-        log.warn("offline probe provider lookup failed", { err })
-        return undefined
-      })
-    const info = await Promise.race([lookup, deadline]).finally(() => clearTimeout(timer))
-    // Same resolution as resolveSDK: configured baseURL wins over the catalog URL.
-    const base = info?.options?.baseURL
-    return typeof base === "string" && base !== "" ? base : undefined
-  }
-
   /** Synthetic stall failure; its message is matched by SessionNetwork.disconnected(). */
   export class DisconnectedError extends Error {
     constructor() {
@@ -288,17 +247,11 @@ export namespace KiloSessionProcessor {
     stallMs?: number
     tickMs?: number
     check?: () => Promise<boolean>
-    providerID?: ProviderV2.ID
+    endpoint?: Effect.Effect<string | undefined>
     apiUrl?: string
   }) {
     const stall = input.stallMs ?? STALL_MS
     const tick = input.tickMs ?? 1_000
-    const check =
-      input.check ??
-      (async () => {
-        const baseURL = await providerBaseURL(input.providerID, input.apiUrl)
-        return SessionNetwork.probeProvider(baseURL)
-      })
     const state = { at: Date.now() }
     return {
       touch() {
@@ -313,8 +266,11 @@ export namespace KiloSessionProcessor {
             continue
           }
           // a rejected probe can't confirm connectivity either
+          // Keep the instance-scoped provider lookup in the active session fiber.
+          const endpoint = input.endpoint ? yield* input.endpoint : input.apiUrl
+          const target = endpoint || input.apiUrl
           const ok = yield* Effect.tryPromise({
-            try: check,
+            try: input.check ?? (() => SessionNetwork.probeProvider(target ? expandEnv(target) : undefined)),
             catch: () => new DisconnectedError(),
           })
           if (ok) {
@@ -379,51 +335,51 @@ export namespace KiloSessionProcessor {
    */
   export const REPEATED_TOOL_FAILURE_LIMIT = 3
 
-  /**
-   * Per-turn failure counts. A turn spans several `SessionProcessor.create`
-   * calls (one per model step), so the count is keyed by the parent user
-   * message rather than held in the processor instance. Entries clear on a
-   * completed tool call, a non-validation failure, or when they trip. A turn
-   * that ends without any of those leaves its entry for the 64-entry cache
-   * bound to evict; entries are small and the map is never unbounded.
-   */
-  const malformed = new Map<string, number>()
+  // Each model step has its own processor. Share a small history across steps of the same user turn.
+  // Keep at most eight failed calls so alternating tool names cannot grow the history indefinitely.
+  const intermittent = 4
+  const malformed = new Map<string, { streak: number; recent: string[] }>()
 
-  export function malformedToolFailure(tool: string) {
-    return new MessageV2.APIError({
-      message: `Stopped after ${REPEATED_TOOL_FAILURE_LIMIT} consecutive invalid-argument failures for the "${tool}" tool. The model kept re-issuing malformed input, so the turn was aborted to avoid burning tokens.`,
-      isRetryable: false,
-    }).toObject()
+  export function malformedToolName(error: unknown) {
+    if (error instanceof InvalidArgumentsError) return error.tool
+    if (NoSuchToolError.isInstance(error) || InvalidToolInputError.isInstance(error)) return error.toolName
   }
 
-  /**
-   * Circuit breaker for stuck tool validation. `inspect` returns a ready abort
-   * error once the turn accumulates `REPEATED_TOOL_FAILURE_LIMIT` consecutive
-   * invalid-argument failures, regardless of which tool failed or how the
-   * malformed input differed. A completed tool call or any other tool failure
-   * clears the count, so unrelated errors and progress cannot trip it. Call
-   * `reset` when a tool call completes.
-   */
   export const malformedToolGuard = {
-    inspect(key: string, error: unknown) {
-      if (!(error instanceof InvalidArgumentsError)) {
+    inspect(key: string, error: unknown, name: string) {
+      const tool = malformedToolName(error)
+      if (!tool) {
+        this.reset(key, name)
+        return undefined
+      }
+      const state = malformed.get(key) ?? { streak: 0, recent: [] }
+      state.streak++
+      state.recent.push(tool)
+      if (state.recent.length > intermittent * 2) state.recent.shift()
+      const consecutive = state.streak >= REPEATED_TOOL_FAILURE_LIMIT
+      if (consecutive || state.recent.filter((item) => item === tool).length >= intermittent) {
         malformed.delete(key)
-        return undefined
+        const reason = consecutive
+          ? `${REPEATED_TOOL_FAILURE_LIMIT} consecutive invalid tool calls`
+          : `${intermittent} invalid calls to "${tool}" without a valid retry`
+        return new MessageV2.APIError({
+          message: `Stopped after ${reason}. The last call targeted "${tool}". Check the available tools and their required parameters before retrying.`,
+          isRetryable: false,
+        }).toObject()
       }
-      const count = (malformed.get(key) ?? 0) + 1
-      if (count < REPEATED_TOOL_FAILURE_LIMIT) {
-        if (malformed.size >= 64 && !malformed.has(key)) {
-          const oldest = malformed.keys().next()
-          if (!oldest.done) malformed.delete(oldest.value)
-        }
-        malformed.set(key, count)
-        return undefined
+      if (malformed.size >= 64 && !malformed.has(key)) {
+        const oldest = malformed.keys().next()
+        if (!oldest.done) malformed.delete(oldest.value)
       }
-      malformed.delete(key)
-      return malformedToolFailure(error.tool)
+      malformed.set(key, state)
+      return undefined
     },
-    reset(key: string) {
-      malformed.delete(key)
+    reset(key: string, tool: string) {
+      const state = malformed.get(key)
+      if (!state) return
+      state.streak = 0
+      state.recent = state.recent.filter((item) => item !== tool)
+      if (!state.recent.length) malformed.delete(key)
     },
   }
 

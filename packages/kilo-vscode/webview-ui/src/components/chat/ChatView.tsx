@@ -6,7 +6,7 @@ import type { SovereignBackend } from "../../../../src/shared/sovereign-backend"
  * Main chat container that combines all chat components
  */
 
-import { type Component, type JSX, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import { type Component, type JSX, For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { AgentAvatarPalette } from "@kilocode/kilo-ui/agent-avatar"
 import { useData } from "@kilocode/kilo-ui/context/data"
 import { Button } from "@kilocode/kilo-ui/button"
@@ -91,6 +91,32 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const ownsPrompts = () => props.interactivePrompts !== false
 
   const id = () => session.currentSessionID()
+  let followedTurn: string | undefined
+  let openedReview: string | undefined
+  createEffect(() => {
+    if (!followAgent() || !isSidebar() || props.readonly) {
+      followedTurn = undefined
+      return
+    }
+    const sessionID = id()
+    const turn = session.messages().findLast((message) => message.role === "user")
+    if (!sessionID || !turn) return
+    const key = JSON.stringify([sessionID, turn.id])
+    if (session.status() === "busy") {
+      followedTurn = key
+      return
+    }
+    if (session.status() !== "idle" || key !== followedTurn || key === openedReview) return
+    const summary = turn.summary
+    const hasSnapshot = summary && typeof summary !== "boolean" && summary.diffs?.length
+    const hasEdit = session.messages().some(message => message.role === "assistant" && message.parentID === turn.id &&
+      session.getParts(message.id).some(part => part.type === "tool" && part.tool === "edit" && part.state.status === "completed" &&
+        !/^(No change\.|Repeated write skipped\.)/.test(part.state.output)))
+    if (!hasSnapshot && !hasEdit) return
+    openedReview = key
+    vscode.postMessage({ type: "openChanges", turnId: turn.id, inline: true })
+  })
+
   const openLink = (event: MouseEvent) => {
     if (!data.openUrl || !(event.target instanceof Element)) return
     const anchor = event.target.closest("a[href]")
@@ -119,12 +145,16 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const [editable, setEditable] = createSignal(false)
   const [backend, setBackend] = createSignal<SovereignBackend | null | undefined>()
   const [connections, setConnections] = createSignal(false)
+  const [backendAddress, setBackendAddress] = createSignal("")
   const hasBackend = () => backend() === null || backend()?.status === "connected"
   onCleanup(
     vscode.onMessage((message) => {
       if (message.type !== "sovereignBackend") return
       setBackend(message.value)
-      if (message.value?.status === "connected") setConnections(false)
+      if (message.value?.status === "connected" && !message.value.error) {
+        setConnections(false)
+        setBackendAddress("")
+      }
     }),
   )
   vscode.postMessage({ type: "requestSovereignBackend" })
@@ -487,33 +517,49 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                       onClick={() => setConnections(!connections())}
                     >
                       <span class="sovereign-backend-dot" aria-hidden="true" />
-                      <span>{target().status === "connected" ? target().name : "Backend not connected"}</span>
+                      <span>{target().status === "connected" ? target().endpoint : "Backend not connected"}</span>
                     </button>
                     <Show when={connections()}>
                       <section class="sovereign-backend-panel" aria-label="Backend connections">
                         <strong>Backend connections</strong>
-                        <button
-                          type="button"
-                          class="sovereign-backend-option"
-                          disabled={target().status === "connecting"}
-                          onClick={() =>
-                            vscode.postMessage({
-                              type:
-                                target().status === "connected"
-                                  ? "disconnectSovereignBackend"
-                                  : "connectSovereignBackend",
-                            })
-                          }
-                        >
-                          <span>{target().name}</span>
-                          <span>
-                            {target().status === "connecting"
-                              ? "Connecting…"
-                              : target().status === "connected"
-                                ? "Disconnect"
-                                : "Connect"}
-                          </span>
-                        </button>
+                        <Show when={target().status === "connected"}>
+                          <button type="button" class="sovereign-backend-option"
+                            onClick={() => vscode.postMessage({ type: "disconnectSovereignBackend" })}>
+                            <span>{target().endpoint}</span><span>Disconnect</span>
+                          </button>
+                        </Show>
+                        <Show when={target().status !== "connected" && !target().saved?.length}>
+                          <button type="button" class="sovereign-backend-option"
+                            disabled={target().status === "connecting"}
+                            onClick={() => vscode.postMessage({ type: "connectSovereignBackend" })}>
+                            Connect to configured endpoint
+                          </button>
+                        </Show>
+                        <For each={target().saved?.filter(endpoint =>
+                          target().status !== "connected" || endpoint !== target().endpoint)}>
+                          {(endpoint) => (
+                            <button type="button" class="sovereign-backend-option"
+                              disabled={target().status === "connecting"}
+                              onClick={() => vscode.postMessage({ type: "connectSovereignBackend", endpoint })}>
+                              <span>{endpoint}</span><span>Connect</span>
+                            </button>
+                          )}
+                        </For>
+                        <form onSubmit={(event) => {
+                          event.preventDefault()
+                          const endpoint = backendAddress().trim()
+                          if (endpoint) vscode.postMessage({ type: "connectSovereignBackend", endpoint })
+                        }}>
+                          <label>
+                            Add endpoint
+                            <input type="text" value={backendAddress()} placeholder="192.168.1.10:11434"
+                              disabled={target().status === "connecting"}
+                              onInput={(event) => setBackendAddress(event.currentTarget.value)} />
+                          </label>
+                          <button type="submit" disabled={!backendAddress().trim() || target().status === "connecting"}>
+                            {target().status === "connecting" ? "Connecting…" : "Connect"}
+                          </button>
+                        </form>
                         <Show when={target().error}>{(error) => <p role="status">{error()}</p>}</Show>
                       </section>
                     </Show>
@@ -545,6 +591,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                 questions={standaloneQuestions}
                 suggestions={standaloneSuggestions}
                 readonly={props.readonly}
+                followAgent={followAgent()}
                 interactivePrompts={ownsPrompts()}
                 emptyState={props.emptyState}
                 introduction={props.introduction}

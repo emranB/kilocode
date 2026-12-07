@@ -29,6 +29,7 @@ interface TranscriptRowViewProps {
   activeSearch?: boolean
   readonly?: boolean
   interactivePrompts?: boolean
+  followAgent?: boolean
   queuedDisabled?: boolean
   editDisabled?: boolean
 }
@@ -123,6 +124,9 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
       <Show when={props.row.type === "assistant" ? props.row : undefined}>
         {(row) => (
           <div class="vscode-session-turn-assistant">
+            <Show when={row().handoff}>
+              <div role="status" class="text-xs text-text-weak">Model handoff · {row().handoff}</div>
+            </Show>
             <AssistantMessage
               message={row().message as unknown as SDKAssistantMessage}
               parts={row().parts as unknown as SDKPart[]}
@@ -130,6 +134,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
               timing={row().timing}
               highlight={props.highlight}
               readonly={props.readonly}
+              followAgent={props.followAgent}
               interactivePrompts={props.interactivePrompts}
               feedback={{
                 enabled: feedback.telemetryEnabled(),

@@ -148,6 +148,9 @@ export class ServerManager {
         }
       })
       const localConfig = path.join(this.context.extensionPath, "sovereign.local.jsonc")
+      const parallelModule = path.join(this.context.extensionPath, "dist", "sovereign-parallel.mjs")
+      const packagedRipgrep = process.platform === "win32" ? path.join(vscode.env.appRoot, "node_modules.asar.unpacked",
+        "@vscode", "ripgrep-universal", "bin", "win32-" + process.arch, "rg.exe") : undefined
       const serverProcess = spawn(cliPath, ["serve", "--port", "0"], {
         cwd: spawnCwd,
         env: {
@@ -171,6 +174,8 @@ export class ServerManager {
           MIMALLOC_PURGE_DELAY: "0",
           KILO_SERVER_PASSWORD: password,
           SOVEREIGN_AUTO_SWITCH_FILE: routing,
+          ...(packagedRipgrep && fs.existsSync(packagedRipgrep) && { KILO_BUNDLED_RIPGREP: packagedRipgrep }),
+          SOVEREIGN_BACKEND_ENDPOINT_FILE: path.join(storage, "sovereign-backend-endpoint"),
           KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS: process.env.KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS ?? "true",
           // The CLI watches this PID and exits if the extension host is hard-killed without a
           // chance to run dispose(), so it is never orphaned. See parent-watchdog.ts.
@@ -191,6 +196,7 @@ export class ServerManager {
           ...resolveTreeSitterEnv(this.context.extensionPath),
           ...bwrapEnv,
           ...extraEnv,
+          SOVEREIGN_PARALLEL_MODULE: fs.existsSync(parallelModule) ? parallelModule : undefined,
           KILO_TELEMETRY_HOST_DISABLED: "1",
           KILO_DISABLE_MODELS_FETCH: "1",
           KILO_DISABLE_AUTOUPDATE: "1",

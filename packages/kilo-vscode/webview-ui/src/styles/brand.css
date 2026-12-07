@@ -316,6 +316,22 @@ html[data-theme="kilo-vscode"] {
 .sovereign-backend-option:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
 }
+.sovereign-backend-panel form,
+.sovereign-backend-panel form label {
+  display: grid;
+  gap: 5px;
+}
+
+.sovereign-backend-panel input {
+  width: 100%;
+  min-width: 0;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 4px;
+  padding: 5px 6px;
+}
+
 .sovereign-backend-panel p {
   margin: 0;
   color: var(--vscode-errorForeground);

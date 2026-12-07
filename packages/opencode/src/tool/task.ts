@@ -1,4 +1,9 @@
 import * as Tool from "./tool"
+import type { CheckFault } from "@/kilocode/sovereign/check-context"
+import { writeHandoffReceipt } from "@/kilocode/sovereign/handoff-receipt"
+import { workerCommandFault, workerCommands, workerTurn, type WorkerCommandHandoff } from "@/kilocode/sovereign/worker-turn"
+import { editReceipts, mutationTools } from "@/kilocode/sovereign/edit-receipts"
+import { unchangedPath } from "@/kilocode/session/unchanged-mutations"
 import DESCRIPTION from "./task.txt"
 import { ToolJsonSchema } from "./json-schema"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
@@ -240,7 +245,10 @@ export const TaskTool = Tool.define(
       )
       // kilocode_change end
 
+      const delegatedEdits = editReceipts()
+      const workerMetadata: {workerCheckFault?: CheckFault; workerCommandHandoff?: WorkerCommandHandoff; workerEdits?: ReturnType<typeof delegatedEdits.results>} = {workerEdits: []}
       const metadata = {
+        ...workerMetadata,
         parentSessionId: ctx.sessionID,
         sessionId: nextSession.id,
         model,
@@ -259,10 +267,14 @@ export const TaskTool = Tool.define(
       const runTask = Effect.fn("TaskTool.runTask")(
         function* () {
           const parts = yield* ops.resolvePromptParts(params.prompt)
+          if (typeof ctx.extra?.retainedWorkerGuidance === "string") {
+            parts.push({type: "text", synthetic: true, text: ctx.extra.retainedWorkerGuidance})
+          }
           KiloSessionProcessor.markReviewTelemetry(parts, params.command) // kilocode_change - carry review command into child session telemetry
           // kilocode_change start
+          const requestID = MessageID.ascending()
           const initial = yield* ops.prompt({
-            messageID: MessageID.ascending(),
+            messageID: requestID,
             sessionID: nextSession.id,
             model: {
               modelID: model.modelID,
@@ -284,20 +296,65 @@ export const TaskTool = Tool.define(
           // kilocode_change end
           // kilocode_change start - expose terminal child assistant errors through the task tool boundary,
           // including the resumable task_id so the parent agent can continue the subagent (#11620)
-          if (result.info.role === "assistant" && result.info.error) {
-            return yield* Effect.fail(new Error(`${errorMessage(result.info.error)}\n${resumeHint(nextSession.id)}`))
-          }
           const failed = result.parts.findLast((item) => item.type === "tool" && item.state.status === "error")
-          if (failed?.type === "tool" && failed.state.status === "error") {
-            return yield* Effect.fail(new Error(`${failed.state.error}\n${resumeHint(nextSession.id)}`))
-          }
           // kilocode_change end
           // kilocode_change start - ignore synthetic/ignored/empty text parts (e.g. the memory marker) when picking the task result (#13469)
-          return (
+          const answer = (
             result.parts
               .filter((item): item is MessageV2.TextPart => item.type === "text")
               .findLast((item) => !item.synthetic && !item.ignored && item.text.length > 0)?.text ?? ""
           )
+          // Output-limit finalization may create a separate, empty assistant message.
+          // Recover the tool outcomes from this invocation only, including after a resume.
+          const history = yield* sessions.messages({ sessionID: nextSession.id })
+          const outcomes = new Map<string, number>()
+          const commands: ReturnType<typeof workerCommands> = []
+          const activeFault = workerCommandFault()
+          for (const message of workerTurn(history, requestID)) {
+            if (message.info.role !== "assistant") continue
+            delegatedEdits.observe(message, message.info.path.cwd)
+            const stepCommands = workerCommands(message)
+            commands.push(...stepCommands)
+            for (const part of message.parts) {
+              if (part.type !== "tool") continue
+              const state = part.state
+              if (state.status === "completed" && (part.tool === "bash" || part.tool === "background_process" || part.tool === "task")) {
+                metadata.workerCheckFault = activeFault(state.metadata.workerCheckFault, stepCommands.find(row => row.partID === part.id))
+              }
+              const target = typeof state.input.filePath === "string" ? " " + state.input.filePath.slice(-150) : ""
+              const outcome = state.status === "error" ? part.tool + target + " rejected: " + state.error.slice(0, 450)
+                : state.status === "completed" && mutationTools.has(part.tool)
+                  ? part.tool + target + (unchangedPath(part) ? " unchanged" : " applied")
+                : state.status === "completed" && (part.tool === "task" || part.tool === "background_process")
+                  ? part.tool + ": " + state.output.slice(-550) : undefined
+              if (outcome) {
+                const count = outcomes.get(outcome) ?? 0
+                outcomes.delete(outcome)
+                outcomes.set(outcome, count + 1)
+              }
+            }
+          }
+          const workerEdits = delegatedEdits.results(16)
+          if (workerEdits.length) metadata.workerEdits = workerEdits
+          const receipts = [...outcomes].slice(-6).map(([text, count]) => text + (count > 1 ? " (×" + count + ")" : ""))
+          const latestCommand = commands.at(-1)
+          if (latestCommand) {
+            const receipt = yield* Effect.tryPromise(() => writeHandoffReceipt({ sessionID: nextSession.id, requestID, commands }))
+              .pipe(Effect.orElseSucceed(() => undefined))
+            const command = latestCommand.command.length > 320 ? latestCommand.command.slice(0, 320) + " … (command preview)" : latestCommand.command
+            const summary = "Latest worker command exited " + latestCommand.exit + ": " + command
+            metadata.workerCommandHandoff = { count: commands.length, latest: summary, snapshot: latestCommand.snapshot, receipt }
+            receipts.unshift(summary, latestCommand.snapshot ? "Worker command snapshot: " + latestCommand.snapshot : "No stable command snapshot recorded.",
+              receipt ? "Full worker command receipts: " + receipt : "Full command records remain in child session " + nextSession.id)
+          }
+          if (latestCommand || workerEdits.length) yield* ctx.metadata({title: params.description, metadata})
+          if (result.info.role === "assistant" && result.info.error)
+            return yield* Effect.fail(new Error([errorMessage(result.info.error), ...receipts, resumeHint(nextSession.id)].join("\n")))
+          if (!receipts.length && answer.trim()) return answer
+          if (failed?.type === "tool" && failed.state.status === "error")
+            return yield* Effect.fail(new Error([failed.state.error, ...receipts, resumeHint(nextSession.id)].join("\n")))
+          return ["Observed worker tool outcomes:", ...receipts, answer.trim() || "Worker ended without a text report.",
+            resumeHint(nextSession.id)].join("\n")
           // kilocode_change end
         },
         Effect.ensuring(KiloTaskBackgroundProcess.finish(nextSession.id)),
@@ -320,7 +377,7 @@ export const TaskTool = Tool.define(
             {
               type: "text",
               synthetic: true,
-              metadata: { background: true },
+              metadata: { background: true, workerEdits: metadata.workerEdits, workerCheckFault: metadata.workerCheckFault, workerCommandHandoff: metadata.workerCommandHandoff },
               text: renderOutput({
                 sessionID: nextSession.id,
                 state,

@@ -1,6 +1,5 @@
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
-import { ollamaInstalledModels } from "@opencode-ai/core/util/ollama"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { ollamaEndpoint, ollamaInstalledModels } from "@opencode-ai/core/util/ollama"
 import type { SovereignBackend } from "./shared/sovereign-backend"
 import { inModelSuite, modelSuite } from "@opencode-ai/core/util/sovereign-routing"
 import { readModelSuite } from "./shared/sovereign-model-suite"
@@ -69,6 +68,8 @@ import { removeAgent } from "./services/agent-removal"
 import { normalize, type SSEPayload, type SyncPayload, type WirePayload } from "./services/cli-backend/sdk-sse-adapter"
 import { slimInfo, slimPart, slimParts } from "./kilo-provider/slim-metadata"
 import { ToolInputStream } from "./kilo-provider/tool-input-stream"
+import { FollowEditPreview } from "./kilo-provider/follow-edit-preview"
+import { partial } from "./kilo-provider/partial-json"
 import { handleSidebarWorktreeMessage } from "./kilo-provider/sidebar-worktree"
 import { parseMessageFiles, type MessageFile } from "./kilo-provider/message-files"
 import { renameSession } from "./kilo-provider/rename-session"
@@ -459,6 +460,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private webview: vscode.Webview | null = null
   private currentSession: Session | null = null
   private followAgent = false
+  private readonly followPreview = new FollowEditPreview("sovereign-follow-" + this.instanceId)
   private followedPartID?: string
   /** Remembers the last selected session so /new can stay in the same worktree after clearSession. */
   private contextSessionID: string | undefined
@@ -486,7 +488,6 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   /** Re-fetch providers while an organization's Kilo catalog is unavailable. */
   private readonly managedBackend = vscode.env.appName === "Sovereign IDE" || !!process.env.SOVEREIGN_BACKEND_LABEL
   private backend: SovereignBackend = {
-    name: process.env.SOVEREIGN_BACKEND_LABEL || "Local Ollama",
     status: "disconnected",
   }
   private readonly catalogRetry = createCatalogRetry({ refresh: () => void this.fetchAndSendProviders() })
@@ -561,7 +562,13 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private lastReconciledAt = new Map<string, number>() // Per-session focus-mode reconcile timestamp.
   private pendingSessionRefresh = false // Refresh requested before the client is ready.
   private readonly streams = new SessionStreamScheduler((msg) => this.postMessage(msg))
-  private readonly inputs = new ToolInputStream((msg) => this.streams.push(msg))
+  private readonly inputs = new ToolInputStream((msg) => this.streams.push(msg), (part, input, raw) => {
+    const active = () => this.followAgent && this.currentSession?.id === part.sessionID
+    if (!active()) return
+    // The replacement may be open; its anchor and file path must already be complete.
+    const args = part.tool === "edit" ? partial(raw, new Set(["newString"])) : input
+    if (args) this.followPreview.update(part.id, part.tool, args, raw, this.getWorkspaceDirectory(part.sessionID), active)
+  })
   private readonly visibleTaskStreams = new VisibleTaskStreams((id, visible) => this.streams.setVisible(id, visible))
   private readonly confirmations = new MessageConfirmation()
   private readonly costs = new MaxCostNudge()
@@ -702,6 +709,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   }
 
   private setCurrentSession(session: Session | null): void {
+    if (this.currentSession?.id !== session?.id) this.followPreview.clear()
     const ids = new Set([this.currentSession?.id, session?.id])
     for (const id of ids) {
       if (id) this.refreshes.set(id, (this.refreshes.get(id) ?? 0) + 1)
@@ -1327,6 +1335,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       }
       if (message.type === "setFollowAgent" && typeof message.enabled === "boolean") {
         this.followAgent = message.enabled
+        if (!message.enabled) this.followPreview.clear()
         return
       }
       const intercepted = await interceptMessage(message, {
@@ -1419,7 +1428,8 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           post: (msg) => this.postMessage(msg),
           openAgentManager: () => vscode.commands.executeCommand("kilo-code.new.agentManagerOpen"),
           openAdvancedWorktree: () => vscode.commands.executeCommand("kilo-code.new.agentManager.advancedWorktree"),
-          openChanges: (sessionId?: string, turnId?: string) => this.openChanges(sessionId, turnId),
+          openChanges: (sessionId?: string, turnId?: string, inline?: boolean) =>
+            this.openChanges(sessionId, turnId, undefined, inline),
           openProfile: (login) =>
             vscode.commands.executeCommand("kilo-code.new.profileButtonClicked", login ? { login: true } : undefined),
           currentSessionId: this.currentSession?.id,
@@ -1636,11 +1646,11 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           this.sendSovereignBackend()
           break
         case "connectSovereignBackend":
-          void this.connectSovereignBackend()
+          void this.connectSovereignBackend(message.endpoint)
           break
         case "disconnectSovereignBackend":
           if (this.backend.status !== "connecting") {
-            this.backend = { name: this.backend.name, status: "disconnected" }
+            this.backend = { ...this.backend, status: "disconnected", error: undefined }
             this.resetProviders()
             this.sendSovereignBackend()
           }
@@ -2070,7 +2080,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.releaseChildSession(message.sessionID)
   }
 
-  private async openChanges(sessionId?: string, turnId?: string, comment?: PRReviewCommentData): Promise<void> {
+  private async openChanges(sessionId?: string, turnId?: string, comment?: PRReviewCommentData, inline?: boolean): Promise<void> {
     const id = sessionId ?? this.currentSession?.id
     const dir = this.routeSessionDirectory(id)
     if (dir === null) return
@@ -2095,6 +2105,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       },
     }
     if (this.diffViewerProvider) {
+      if (inline && id && turnId && await this.diffViewerProvider.followInline(id, turnId, this.getWorkspaceDirectory(id))) return
       this.diffViewerProvider.openFromCommand(args)
       return
     }
@@ -3093,39 +3104,76 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   }
 
   private sendSovereignBackend(): void {
-    this.postMessage({ type: "sovereignBackend", value: this.managedBackend ? this.backend : null })
+    this.postMessage({ type: "sovereignBackend", value: this.managedBackend ? {
+      ...this.backend,
+      saved: this.extensionContext?.globalState.get<string[]>("sovereignBackendEndpoints") ?? [],
+    } : null })
   }
 
-  private async connectSovereignBackend(): Promise<void> {
+  private async connectSovereignBackend(address?: string): Promise<void> {
     if (!this.managedBackend || this.backend.status === "connecting") return
-    const name = this.backend.name
-    this.backend = { name, status: "connecting" }
+    const previous = this.backend
+    if ([...this.sessionStatusMap.values()].some(status => status !== "idle")) {
+      this.backend = { ...previous, error: "Wait for the active agent turn before switching endpoints." }
+      this.sendSovereignBackend()
+      return
+    }
+    this.backend = { ...previous, status: "connecting", error: undefined }
     this.sendSovereignBackend()
+    let endpoint: string | undefined
+    let restoreEndpoint: (() => Promise<void>) | undefined
     try {
       if (!this.client) await this.initializeConnection()
       const client = this.client
       if (!client) throw new Error("The local agent did not start.")
-      const launcher = process.env.SOVEREIGN_BACKEND_LAUNCHER
-      const peer = process.env.SOVEREIGN_BACKEND_PEER
-      if (process.platform === "win32" && launcher && peer && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(peer)) {
-        await promisify(execFile)(
-          "powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-File", launcher, "-Peer", peer, "-TunnelOnly"],
-          { windowsHide: true, timeout: 25000 },
-        )
-      }
-      const config = (await client.config.get({ directory: this.settingsDirectory() }, { throwOnError: true })).data
+      const directory = this.settingsDirectory()
+      const config = (await client.config.get({ directory }, { throwOnError: true })).data
       const options = config?.provider?.ollama?.options
-      await ollamaInstalledModels(
-        typeof options?.baseURL === "string" ? options.baseURL : undefined,
-        typeof options?.apiKey === "string" ? options.apiKey : undefined,
-      )
+      const configured = ollamaEndpoint(typeof options?.baseURL === "string" ? options.baseURL : "http://127.0.0.1:11434")
+      endpoint = address ? ollamaEndpoint(address) : configured
+      await ollamaInstalledModels(endpoint, endpoint === configured && typeof options?.apiKey === "string" ? options.apiKey : undefined)
       if (client !== this.client) throw new Error("The agent connection changed. Try connecting again.")
-      this.backend = { name, status: "connected" }
+      const context = this.extensionContext
+      if (address && context) {
+        const storage = context.globalStorageUri.fsPath
+        await mkdir(storage, { recursive: true })
+        const file = path.join(storage, "sovereign-backend-endpoint")
+        const temporary = file + "." + this.instanceId
+        const prior = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error
+          return undefined
+        })
+        const replaceEndpoint = async (value: string) => {
+          await writeFile(temporary, value, { mode: 0o600 })
+          await rename(temporary, file)
+        }
+        await replaceEndpoint(endpoint)
+        restoreEndpoint = async () => {
+          if (prior === undefined) await rm(file, { force: true })
+          else await replaceEndpoint(prior)
+          await client.global.dispose()
+        }
+        await client.global.dispose()
+        const current = (await client.config.get({ directory }, { throwOnError: true })).data
+        if (ollamaEndpoint(String(current?.provider?.ollama?.options?.baseURL)) !== endpoint)
+          throw new Error("The agent configuration declined the selected endpoint.")
+      }
+      if (context) {
+        const saved = context.globalState.get<string[]>("sovereignBackendEndpoints") ?? []
+        await context.globalState.update("sovereignBackendEndpoints", [endpoint, ...saved.filter(value => value !== endpoint)].slice(0, 12))
+      }
+      this.resetProviders()
+      this.backend = { endpoint, status: "connected" }
+      restoreEndpoint = undefined
       this.sendSovereignBackend()
       await this.fetchAndSendProviders()
-    } catch {
-      this.backend = { name, status: "error", error: "Ollama could not be reached. Check the server and retry." }
+    } catch (error) {
+      await restoreEndpoint?.().catch(restoreError => console.warn("Unable to restore the prior Ollama endpoint", restoreError))
+      const message = error instanceof TypeError ? "Enter a valid Ollama address, such as 192.168.1.10:11434." :
+        error instanceof Error && error.message.startsWith("Enter an HTTP") ? error.message :
+        "Ollama could not be reached. Check the address and retry."
+      this.backend = previous.status === "connected" ? { ...previous, error: message } :
+        { endpoint, status: "error", error: message }
       this.sendSovereignBackend()
     }
   }
@@ -6026,6 +6074,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       const sid = event.properties.sessionID
       if (this.removedSessionIds.has(sid)) return
       const status = event.properties.status
+      if (sid === this.currentSession?.id && status.type === "idle") this.followPreview.clear()
       this.mark(sid, directory)
       this.aborts.observe(sid, status.type, directory)
       this.publish(sid, status)
@@ -6072,6 +6121,9 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
 
     if (event.type === "message.part.updated") {
       this.refreshGitStatusFromPart(event, sessionID)
+      const part = event.properties.part
+      if (part.type === "tool" && (part.state.status === "completed" || part.state.status === "error"))
+        this.followPreview.clear(part.id)
       if (this.followAgent && sessionID && this.currentSession?.id === sessionID) {
         this.followCompletedEdit(event.properties.part, sessionID)
       }
@@ -6909,6 +6961,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.visibleTaskStreams.clear()
     this.commandTerminals.dispose()
     this.inputs.dispose()
+    this.followPreview.dispose()
     this.streams.dispose()
     this.isWebviewReady = false
     this.webview = null

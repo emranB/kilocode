@@ -66,6 +66,7 @@ export interface DiffFile {
   tracked?: boolean
   generatedLike?: boolean
   summarized?: boolean
+  reviewDecisions?: Record<string, "accept" | "reject">
   stamp?: string
   kind?: "image"
   image?: DiffImage

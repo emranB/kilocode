@@ -1,3 +1,4 @@
+import { readModelSuite } from "../../../shared/sovereign-model-suite"
 import * as vscode from "vscode"
 import type { AutocompleteContext, VisibleCodeContext } from "../types"
 import { removePrefixOverlap } from "../continuedev/core/autocomplete/postprocessing/removePrefixOverlap.js"
@@ -77,7 +78,7 @@ export class ChatTextAreaAutocomplete {
 
   async getCompletion(userText: string, visibleCodeContext?: VisibleCodeContext): Promise<{ suggestion: string }> {
     const cfg = vscode.workspace.getConfiguration("kilo-code.new.autocomplete")
-    const entry = getAutocompleteModel(cfg.get<string>("provider"), cfg.get<string>("model"))
+    const entry = getAutocompleteModel(cfg.get<string>("provider"), cfg.get<string>("model"), readModelSuite().suite)
     const startTime = Date.now()
 
     // Build context for telemetry

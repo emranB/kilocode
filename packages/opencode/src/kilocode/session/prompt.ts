@@ -72,6 +72,19 @@ export namespace KiloSessionPrompt {
     )
   })
 
+  /** Only a standalone question about this session, with no attachments or additional instructions. */
+  export function asksWorkingDirectory(parts: MessageV2.Part[]) {
+    if (parts.length !== 1) return false
+    const [part] = parts
+    if (part.type !== "text" || part.synthetic || part.ignored) return false
+    const question = part.text.trim().toLowerCase().replace(/\s+/g, " ").replace(/\?$/, "")
+    if (/^what (?:dir|directory|folder) (?:am i|are we|are you) in$/.test(question)) return true
+    const match = /^what(?: is|'s) (?:the |my |our |your )?(.+)$/.exec(question)
+    if (!match) return false
+    const subject = match[1].replace(/^predent /, "present ")
+    return subject === "cwd" || /^(?:(?:current|present)(?: working)?|working) (?:dir|directory|folder)$/.test(subject)
+  }
+
   export function titleID(sessionID: SessionID) {
     return `title-${sessionID}`
   }

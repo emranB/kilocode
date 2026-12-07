@@ -7,7 +7,7 @@ import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { Log } from "@opencode-ai/core/util/log" // kilocode_change
 import { Context, Effect, Layer } from "effect"
 import * as Stream from "effect/Stream"
-import { streamText, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
+import { APICallError, streamText, wrapLanguageModel, type JSONSchema7, type ModelMessage, type Tool } from "ai"
 import type { LLMEvent } from "@opencode-ai/llm"
 import { LLMClient } from "@opencode-ai/llm/route"
 import type { LLMClientService } from "@opencode-ai/llm/route"
@@ -29,9 +29,11 @@ import { Auth } from "@/auth"
 // kilocode_change start
 import { InstanceState } from "@/effect/instance-state"
 import { KiloSession } from "@/kilocode/session"
+import { localToolCall } from "@/kilocode/session/local-read" // kilocode_change
 import { KiloLLM } from "@/kilocode/session/llm"
 import { KiloWorkflowTools } from "@/kilocode/session/workflow-tools"
 import { KiloSessionOverflow } from "@/kilocode/session/overflow"
+import { fitOllamaRequest } from "@/kilocode/session/ollama-budget"
 import { KiloToolSchema } from "@/kilocode/session/tool-schema"
 import { KiloMessageDiagnostics } from "@/kilocode/session/message-diagnostics"
 import { SessionExport } from "@/kilocode/session-export"
@@ -66,7 +68,16 @@ export type StreamInput = {
   tools: Record<string, Tool>
   retries?: number
   toolChoice?: "auto" | "required" | "none"
+  scopedEditSchema?: JSONSchema7
+  recoveryThinking?: boolean
+  recoveryBudgetStage?: number
   preflight?: boolean // kilocode_change - enable proactive threshold compaction for normal session turns
+  localQuestion?: { id: string; input: { questions: { header: string; question: string; options: { label: string; description: string }[]; custom: boolean }[] } }
+  localParallel?: string
+  localGrep?: { id: string; input: { path: string; pattern: string; limit: number } }
+  localGlob?: { id: string; input: { path: string; pattern: string } }
+  localStop?: { callID: string; processID: string }
+  localRead?: { id: string; input: { filePath: string; offset?: number; limit?: number } } // kilocode_change
   reportedContextTokens?: number // kilocode_change - provider-reported context size from the last finished turn, source of truth for the output cap
 }
 
@@ -167,7 +178,19 @@ const live: Layer.Layer<
       })
 
       // kilocode_change start - compact at the configured threshold before contacting the provider
-      const tools = yield* Effect.promise(() => KiloToolSchema.sanitize(base.tools))
+      let tools = yield* Effect.promise(() => KiloToolSchema.sanitize(base.tools))
+      let messages = base.messages
+      const fit = input.recoveryBudgetStage !== undefined && input.model.providerID === "ollama" && input.model.limit.context > 0
+        ? yield* Effect.promise(() => fitOllamaRequest(messages, tools, input.model.limit.context,
+            base.params.maxOutputTokens ?? input.model.limit.output, input.recoveryBudgetStage!, input.reportedContextTokens,
+            input.recoveryThinking === true && base.params.options.think === true &&
+              input.agent.options.adaptiveThinking === true && flags.outputTokenMax === undefined))
+        : undefined
+      if (fit) {
+        if (fit.output < 1) return yield* Effect.fail(new KiloSessionOverflow.PreflightError())
+        messages = fit.messages
+        tools = fit.tools
+      }
       const isOpenaiOauth = item.id === "openai" && info?.type === "oauth"
       const estimated: ModelMessage[] =
         isOpenaiOauth || isWorkflow
@@ -178,14 +201,14 @@ const live: Layer.Layer<
               },
               ...base.messages,
             ]
-          : base.messages
+          : messages
       const preflight = input.preflight === true && KiloSessionOverflow.enabled({ cfg, model: input.model })
       const cap = KiloLLM.needsEstimate({ model: input.model, configured: base.params.maxOutputTokens })
       const usage =
         cap || preflight
           ? KiloSessionOverflow.measure({ messages: estimated, tools })
           : undefined
-      const maxOutputTokens = KiloLLM.capOutputTokens({
+      const maxOutputTokens = fit?.output ?? KiloLLM.capOutputTokens({
         model: input.model,
         messages: estimated,
         tools,
@@ -200,16 +223,16 @@ const live: Layer.Layer<
           cfg,
           model: input.model,
           usable: usable({ cfg, model: input.model, outputTokenMax: flags.outputTokenMax }), // kilocode_change
-          tokens: usage.normalized,
+          tokens: fit?.tokens ?? usage.normalized,
           tail: usage.tail,
           overhead: usage.overhead,
           continuation: usage.continuation,
-          reported: input.reportedContextTokens,
+          reported: fit ? undefined : input.reportedContextTokens,
         })
       ) {
         return yield* Effect.fail(new KiloSessionOverflow.PreflightError())
       }
-      const prepared = { ...base, tools, params: { ...base.params, maxOutputTokens } }
+      const prepared = { ...base, messages, tools, params: { ...base.params, maxOutputTokens } }
       // kilocode_change end
 
       // Wire up toolExecutor for DWS workflow models so that tool calls
@@ -352,7 +375,11 @@ const live: Layer.Layer<
 
       // Runtime seam: native is an opt-in adapter over @opencode-ai/llm. It
       // either returns a ready LLMEvent stream or a concrete fallback reason.
-      if (flags.experimentalNativeLlm) {
+      const scopedEditSchema = input.model.api.npm === "@ai-sdk/openai-compatible" &&
+        (item.options.supportsStructuredOutputs === true ||
+          input.model.providerID === "ollama" && item.options.supportsStructuredOutputs !== false)
+        ? input.scopedEditSchema : undefined
+      if (flags.experimentalNativeLlm && !scopedEditSchema) {
         const native = LLMNativeRuntime.stream({
           model: input.model,
           provider: item,
@@ -464,6 +491,37 @@ const live: Layer.Layer<
           middleware: [
             {
               specificationVersion: "v3" as const,
+              async wrapStream({ doStream, params }) {
+                // kilocode_change start - dispatch local folder lookups only through an active read tool
+                if (input.localQuestion && params.tools?.some(tool => tool.type === "function" && tool.name === "question"))
+                  return localToolCall(input.localQuestion.id, "question", input.localQuestion.input)
+                if (input.localRead && params.tools?.some(tool => tool.type === "function" && tool.name === "read"))
+                  return localToolCall(input.localRead.id, "read", input.localRead.input)
+                if (input.localGrep && params.tools?.some(tool => tool.type === "function" && tool.name === "grep"))
+                  return localToolCall(input.localGrep.id, "grep", input.localGrep.input)
+                if (input.localGlob && params.tools?.some(tool => tool.type === "function" && tool.name === "glob"))
+                  return localToolCall(input.localGlob.id, "glob", input.localGlob.input)
+                if (input.localParallel && params.tools?.some(tool => tool.type === "function" && tool.name === "background_process"))
+                  return localToolCall(input.localParallel, "background_process", { action: "verify_parallel" })
+                if (input.localStop && params.tools?.some(tool => tool.type === "function" && tool.name === "background_process"))
+                  return localToolCall(input.localStop.callID, "background_process", { action: "stop", id: input.localStop.processID })
+                // kilocode_change end
+                if (!scopedEditSchema) return doStream()
+                try {
+                  return await doStream()
+                } catch (error) {
+                  // Retry only an explicit pre-stream format rejection. Cancellation,
+                  // context errors and partial streams retain their normal handling.
+                  if (params.abortSignal?.aborted || !APICallError.isInstance(error) ||
+                    (error.statusCode !== 400 && error.statusCode !== 422) ||
+                    !/(response[_ ]format|json[_ ]schema|structured output)/i.test(error.responseBody || error.message) ||
+                    !/(unsupported|not supported|not implemented|unknown|unrecognized)/i.test(error.responseBody || error.message)) throw error
+                  bridge.fork(Effect.logInfo("scoped edit schema unsupported; retrying plain response", {
+                    providerID: input.model.providerID, modelID: input.model.id, "session.id": input.sessionID,
+                  }))
+                  return language.doStream({ ...params, responseFormat: undefined })
+                }
+              },
               async transformParams(args) {
                 if (args.type === "stream") {
                   // @ts-expect-error
@@ -472,6 +530,9 @@ const live: Layer.Layer<
                     input.model,
                     prepared.messageTransformOptions,
                   )
+                  if (scopedEditSchema) args.params.responseFormat = {
+                    type: "json", name: "sovereign_scoped_edit", schema: scopedEditSchema,
+                  }
                 }
                 return args.params
               },

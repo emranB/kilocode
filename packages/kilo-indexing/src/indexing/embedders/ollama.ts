@@ -79,6 +79,7 @@ export class CodeIndexOllamaEmbedder implements IEmbedder {
         },
         body: JSON.stringify({
           model: modelToUse,
+          ...(modelToUse === "embeddinggemma-2:270m" && { options: { num_gpu: 0 } }),
           input: processedTexts,
           dimensions,
         }),
@@ -203,6 +204,7 @@ export class CodeIndexOllamaEmbedder implements IEmbedder {
           },
           body: JSON.stringify({
             model: this.defaultModelId,
+            ...(this.defaultModelId === "embeddinggemma-2:270m" && { options: { num_gpu: 0 } }),
             input: ["test"],
           }),
           signal: testController.signal,

@@ -32,6 +32,7 @@ export interface TranscriptAssistantRow extends TranscriptMeta {
   message: Message
   parts: Part[]
   copy?: string
+  handoff?: string
   timing?: TurnTiming
 }
 
@@ -106,7 +107,7 @@ function equal(a: TranscriptRow, b: TranscriptRow) {
     )
   }
   if (a.type === "assistant" && b.type === "assistant") {
-    return a.message === b.message && same(a.parts, b.parts) && a.copy === b.copy && sameTiming(a.timing, b.timing)
+    return a.message === b.message && same(a.parts, b.parts) && a.copy === b.copy && a.handoff === b.handoff && sameTiming(a.timing, b.timing)
   }
   if (a.type === "diff" && b.type === "diff") {
     return a.message === b.message && same(a.diffs, b.diffs)
@@ -213,7 +214,16 @@ export function transcriptRows(
     }
 
     const assistant: TranscriptAssistantRow[] = []
+    const modelName = (msg: Message) => {
+      const id = msg.modelID ?? msg.model?.modelID
+      const provider = msg.providerID ?? msg.model?.providerID
+      return id && (provider ? `${provider}/${id}` : id)
+    }
+    let previousModel = modelName(turn.user)
     for (const msg of turn.assistant) {
+      const model = modelName(msg)
+      const handoff = previousModel && model && model !== previousModel ? `${previousModel} → ${model}` : undefined
+      previousModel = model ?? previousModel
       const visible = parts(msg.id)
       if (visible.length === 0) {
         rows.push({
@@ -222,6 +232,7 @@ export function transcriptRows(
           key: `${turn.id}:assistant:${msg.id}:empty`,
           message: msg,
           parts: visible,
+          handoff,
           copy: copied,
         })
         continue
@@ -234,6 +245,7 @@ export function transcriptRows(
           key: `${turn.id}:assistant:${msg.id}:${chunk[0]!.id}`,
           message: msg,
           parts: chunk,
+          handoff: start === 0 ? handoff : undefined,
           copy: copied,
         }
         assistant.push(row)

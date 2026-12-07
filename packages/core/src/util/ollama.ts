@@ -1,4 +1,13 @@
 // kilocode_change start - share Ollama inventory and endpoint handling across packages.
+export function ollamaEndpoint(value: string): string {
+  const text = value.trim()
+  const url = new URL(text.includes("://") ? text : "http://" + text)
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("Enter an HTTP or HTTPS endpoint without credentials, a query, or a fragment.")
+  }
+  return url.origin + url.pathname.replace(/\/v1\/?$/, "").replace(/\/$/, "")
+}
+
 export function ollamaAPI(baseURL: string, endpoint: "tags" | "pull") {
   const url = new URL(baseURL)
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {

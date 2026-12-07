@@ -6,7 +6,7 @@ import {
   validAutocompleteProvider as validUpstreamProvider,
 } from "@kilocode/kilo-gateway/autocomplete"
 
-export const DEFAULT_AUTOCOMPLETE_MODEL = {
+const qwen = {
   id: "ollama/qwen3.5:4b",
   modelID: "qwen3.5:4b",
   requestModel: "qwen3.5:4b",
@@ -16,18 +16,29 @@ export const DEFAULT_AUTOCOMPLETE_MODEL = {
   temperature: 0,
 } as const
 
-export const AUTOCOMPLETE_MODELS = [DEFAULT_AUTOCOMPLETE_MODEL, ...upstreamModels]
+export const DEFAULT_AUTOCOMPLETE_MODEL = {
+  ...qwen,
+  id: "ollama/codegemma:2b-code",
+  modelID: "codegemma:2b-code",
+  requestModel: "codegemma:2b-code",
+  label: "CodeGemma 2B Code",
+} as const
 
-export function getAutocompleteModel(provider?: string, model?: string) {
-  return provider === "ollama" || (!provider && !model) ? DEFAULT_AUTOCOMPLETE_MODEL : getUpstreamModel(provider, model)
+export const AUTOCOMPLETE_MODELS = [DEFAULT_AUTOCOMPLETE_MODEL, qwen, ...upstreamModels]
+
+export function getAutocompleteModel(provider?: string, model?: string, suite?: string) {
+  if (provider === "ollama" || (!provider && !model)) {
+    return model === qwen.modelID || (!model && suite === "qwen") ? qwen : DEFAULT_AUTOCOMPLETE_MODEL
+  }
+  return getUpstreamModel(provider, model)
 }
 
 export function getAutocompleteModelById(id: string) {
-  return id === DEFAULT_AUTOCOMPLETE_MODEL.id ? DEFAULT_AUTOCOMPLETE_MODEL : getUpstreamModelById(id)
+  return AUTOCOMPLETE_MODELS.find((model) => model.id === id) ?? getUpstreamModelById(id)
 }
 
 export function validAutocompleteModel(value: unknown) {
-  return value === DEFAULT_AUTOCOMPLETE_MODEL.modelID || validUpstreamModel(value)
+  return value === qwen.modelID || value === DEFAULT_AUTOCOMPLETE_MODEL.modelID || validUpstreamModel(value)
 }
 
 export function validAutocompleteProvider(value: unknown) {

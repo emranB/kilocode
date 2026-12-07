@@ -14,6 +14,7 @@ import { Database } from "@opencode-ai/core/database/database" // kilocode_chang
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { SessionID } from "@/session/schema" // kilocode_change - used by AllowEverythingInput
 // kilocode_change start
+import { blockedInput } from "@/kilocode/sovereign/immutable-inputs"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { KiloHeadless } from "@/kilocode/permission/headless"
 import { drainCovered } from "@/kilocode/permission/drain"
@@ -201,6 +202,14 @@ const layer = Layer.effect(
       const s = yield* InstanceState.get(state)
       const local = s.session[request.sessionID] ?? []
       // kilocode_change end
+      if (request.permission === "edit") {
+        const inputs = (yield* config.get()).immutable_inputs
+        if (inputs && Object.keys(inputs).length) {
+          const ctx = yield* InstanceState.context
+          const file = yield* Effect.promise(() => blockedInput(ctx.worktree === "/" ? ctx.directory : ctx.worktree, inputs, request.patterns))
+          if (file) return yield* new DeniedError({ ruleset: { permission: "edit", pattern: file, action: "deny" } })
+        }
+      }
       let needsAsk = false
       let approvedRule: Rule | undefined // kilocode_change - remember the rule that auto-approved
 
@@ -267,7 +276,8 @@ const layer = Layer.effect(
         patterns: request.patterns,
         // kilocode_change start - disable persistence for protected config paths outside one exact global skill
         metadata: {
-          ...request.metadata,
+          // Pending requests share this JSON representation between SSE and the HTTP list.
+          ...JSON.parse(JSON.stringify(request.metadata)) as Record<string, unknown>,
           ...(skill ? { rules: [skill] } : {}),
           ...(isProtected && skill === undefined
             ? { [ConfigProtection.DISABLE_ALWAYS_KEY]: true, [ConfigProtection.CONFIG_PROTECTED_KEY]: true }

@@ -20,7 +20,7 @@ import type { SessionID } from "./schema"
 import { SessionRetry } from "./retry"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
-import type { Provider } from "@/provider/provider"
+import { Provider } from "@/provider/provider"
 import { Question } from "@/question"
 // kilocode_change start
 import { KiloSessionProcessor, type ReviewTelemetry } from "@/kilocode/session/processor"
@@ -41,6 +41,9 @@ import { Usage, type LLMEvent } from "@opencode-ai/llm"
 
 const DOOM_LOOP_THRESHOLD = 3
 export type Result = "compact" | "stop" | "continue"
+
+type GovernedToolRecovery = (attempt: {tool: string; fields: string[]; error: string; guardReached: boolean}) => boolean
+type ProcessInput = LLM.StreamInput & { holdEditReport?: boolean; recoverInvalidTool?: GovernedToolRecovery }
 
 export interface Handle {
   readonly message: SessionV1.Assistant
@@ -63,7 +66,7 @@ export interface Handle {
       attachments?: SessionV1.FilePart[]
     },
   ) => Effect.Effect<void>
-  readonly process: (streamInput: LLM.StreamInput) => Effect.Effect<Result>
+  readonly process: (streamInput: ProcessInput) => Effect.Effect<Result>
   readonly compactError?: () => ReturnType<typeof MessageV2.ContextOverflowError.prototype.toObject> | undefined // kilocode_change
 }
 
@@ -115,6 +118,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const session = yield* Session.Service
     const config = yield* Config.Service
+    const provider = yield* Provider.Service
     const snapshot = yield* Snapshot.Service
     const agents = yield* Agent.Service
     const llm = yield* LLM.Service
@@ -161,6 +165,8 @@ const layer = Layer.effect(
       }
       let aborted = false
       const ac = new AbortController() // kilocode_change — abort controller for offline handler
+      let recoverInvalidTool: GovernedToolRecovery | undefined
+      let holdEditReport = false // kilocode_change
       let attempt = KiloSessionProcessor.attempt() // kilocode_change
 
       // kilocode_change start
@@ -294,7 +300,7 @@ const layer = Layer.effect(
         }
         // kilocode_change end
         yield* settleToolCall(toolCallID)
-        KiloSessionProcessor.malformedToolGuard.reset(ctx.assistantMessage.parentID) // kilocode_change - a completed tool call is progress, so the failure streak ends
+        KiloSessionProcessor.malformedToolGuard.reset(ctx.assistantMessage.parentID, match.part.tool) // kilocode_change - a completed tool call is progress, so the failure streak ends
       })
 
       const failToolCall = Effect.fn("SessionProcessor.failToolCall")(function* (toolCallID: string, error: unknown) {
@@ -307,7 +313,8 @@ const layer = Layer.effect(
             input: match.part.state.input,
             error: errorMessage(error),
             // Keep metadata streamed while running so failures retain progress detail (e.g. execute's child calls).
-            metadata: match.part.state.metadata,
+            metadata: error instanceof PermissionV1.DeniedError
+              ? { ...match.part.state.metadata, permissionDecision: "rule-denied" } : match.part.state.metadata,
             time: { start: match.part.state.time.start, end: Date.now() },
           },
         })
@@ -322,8 +329,11 @@ const layer = Layer.effect(
         }
         // kilocode_change start - abort after repeated malformed tool calls instead of retrying forever (#14143)
         // The streak lives per user turn because each model step creates a new processor.
-        const stopped = KiloSessionProcessor.malformedToolGuard.inspect(ctx.assistantMessage.parentID, error)
-        if (stopped && !ctx.assistantMessage.error) {
+        const stopped = KiloSessionProcessor.malformedToolGuard.inspect(ctx.assistantMessage.parentID, error, match.part.tool)
+        const target = KiloSessionProcessor.malformedToolName(error)
+        const handled = target && !ctx.blocked && !aborted && !ac.signal.aborted && !ctx.assistantMessage.error &&
+          recoverInvalidTool?.({tool: target, fields: Object.keys(match.part.state.input), error: errorMessage(error), guardReached: !!stopped})
+        if (stopped && !handled && !ctx.assistantMessage.error) {
           ctx.blocked = true
           ctx.assistantMessage.error = stopped
           yield* events.publish(Session.Event.Error, { sessionID: ctx.sessionID, error: stopped })
@@ -406,6 +416,11 @@ const layer = Layer.effect(
 
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
         KiloSessionProcessor.observe(attempt, value) // kilocode_change
+        // kilocode_change - while an edit is unresolved, publish its verified status after tool execution
+        if (holdEditReport && (value.type === "text-start" || value.type === "text-delta" || value.type === "text-end")) {
+          if (value.type === "text-delta" && value.text.trim()) ctx.step.text = true
+          return
+        } // kilocode_change
         switch (value.type) {
           case "reasoning-start":
             if (value.id in ctx.reasoningMap) return
@@ -954,10 +969,7 @@ const layer = Layer.effect(
             return
           }
           ctx.needsCompaction = true
-          // kilocode_change start - let compaction publish overflow only after recovery is exhausted
-          if (!ctx.assistantMessage.summary)
-            yield* events.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
-          // kilocode_change end
+          // kilocode_change - compaction reports the error if recovery is exhausted
           return
         }
         ctx.assistantMessage.error = error
@@ -974,7 +986,7 @@ const layer = Layer.effect(
       }
       // kilocode_change end
 
-      const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
+      const process = Effect.fn("SessionProcessor.process")(function* (streamInput: ProcessInput) {
         yield* Effect.logInfo("process", {
           "session.id": input.sessionID,
           messageID: input.assistantMessage.id,
@@ -986,6 +998,8 @@ const layer = Layer.effect(
         )
         if (!exists) return "stop"
         // kilocode_change end
+        recoverInvalidTool = streamInput.recoverInvalidTool
+        holdEditReport = streamInput.holdEditReport === true // kilocode_change
         ctx.needsCompaction = false
         ctx.compactionError = undefined // kilocode_change
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
@@ -1017,7 +1031,11 @@ const layer = Layer.effect(
               // kilocode_change start - fail the attempt when the provider stalls on a dead network
               const guard = KiloSessionProcessor.offlineGuard({
                 busy: () => KiloSessionProcessor.executingTools(ctx.toolcalls),
-                providerID: input.model.providerID, // probe the provider's own endpoint
+                endpoint: provider.getProvider(input.model.providerID).pipe(
+                  Effect.map(info => typeof info.options?.baseURL === "string" ? info.options.baseURL : undefined),
+                  Effect.raceFirst(Effect.sleep("2 seconds").pipe(Effect.as(undefined))),
+                  Effect.catchCause(() => Effect.succeed(undefined)),
+                ),
                 apiUrl: input.model.api.url,
               })
               // kilocode_change end
@@ -1149,6 +1167,7 @@ export const node = LayerNode.make({
   deps: [
     Session.node,
     Config.node,
+    Provider.node,
     Snapshot.node,
     Agent.node,
     LLM.node,

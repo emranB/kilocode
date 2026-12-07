@@ -22,6 +22,7 @@ import { filterDiagnostics } from "./diagnostics" // kilocode_change
 import { ConfigValidation } from "../kilocode/config-validation" // kilocode_change
 import * as EncodedIO from "../kilocode/tool/encoded-io" // kilocode_change
 import * as Encoding from "../kilocode/encoding" // kilocode_change
+import { exactReplacementPresent } from "@/kilocode/session/exact-replacement"
 import { assertMutablePath } from "../kilocode/agent-manager/protection" // kilocode_change
 
 const MAX_DIFF_CONTENT = 500_000 // kilocode_change
@@ -165,7 +166,7 @@ export const EditTool = Tool.define(
               const old = convertToLineEnding(normalizeLineEndings(params.oldString), ending)
               const replacement = convertToLineEnding(normalizeLineEndings(params.newString), ending)
 
-              const next = Bom.split(replace(contentOld, old, replacement, params.replaceAll))
+              const next = Bom.split(replace(contentOld, old, replacement, params.replaceAll, ctx.extra?.preserveCheckBoundary === true))
               const desiredBom = source.bom || next.bom
               contentNew = next.text
 
@@ -752,7 +753,7 @@ function replaceNumberedLines(content: string, oldString: string, newString: str
 }
 // kilocode_change end
 
-export function replace(content: string, oldString: string, newString: string, replaceAll = false): string {
+export function replace(content: string, oldString: string, newString: string, replaceAll = false, preserveCheckBoundary = false): string {
   if (oldString === newString) {
     throw new Error("No changes to apply: oldString and newString are identical.")
   }
@@ -789,19 +790,31 @@ export function replace(content: string, oldString: string, newString: string, r
           "Refusing replacement because the matched span is much larger than oldString. Re-read the file and provide the full exact oldString for the intended replacement.",
         )
       }
-      if (replaceAll) {
-        return content.replaceAll(search, newString)
-      }
       const lastIndex = content.lastIndexOf(search)
-      if (index !== lastIndex) continue
-      return content.substring(0, index) + newString + content.substring(index + search.length)
+      if (index !== lastIndex) {
+        if (replaceAll) return content.replaceAll(search, newString)
+        continue
+      }
+      const remainder = content.substring(index + search.length)
+      if (preserveCheckBoundary && search.includes("\n") && /\S[ \t]*$/.test(search) && /^[^\n\r]*\S/.test(remainder.split(/\r?\n/,1)[0])) {
+        const tail = remainder.trimEnd()
+        if (tail.length >= 80 && tail.split(/\r?\n/).filter(s => s.trim()).length >= 4 && newString.trimEnd().endsWith(tail)) {
+          const line = content.slice(0,index+search.length).split("\n").length
+          throw new Error("Edit would duplicate the existing multiline suffix after the match ends inside line " + line +
+            ". The file was left unchanged. newString already includes " + tail.length + " characters following oldString. " +
+            "Make small exact edits for the changed lines, or include the complete intended span in oldString. " +
+            "Existing text immediately after the match: " + JSON.stringify(tail.slice(0,90)))
+        }
+      }
+      if (replaceAll) return content.replaceAll(search, newString)
+      return content.substring(0, index) + newString + remainder
     }
   }
 
   if (notFound) {
-    throw new Error(
-      "Could not find oldString in the file. It must match exactly, including whitespace, indentation, and line endings.",
-    )
+    const replacement = !replaceAll && newString ? content.indexOf(newString) : -1
+    const observation = replacement >= 0 && replacement === content.lastIndexOf(newString) ? " " + exactReplacementPresent : ""
+    throw new Error("Could not find oldString in the file. It must match exactly, including whitespace, indentation, and line endings." + observation)
   }
   throw new Error("Found multiple matches for oldString. Provide more surrounding context to make the match unique.")
 }

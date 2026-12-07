@@ -61,7 +61,7 @@ export namespace RipgrepBinary {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            `$global:ProgressPreference = 'SilentlyContinue'; Expand-Archive -LiteralPath '${archive.replaceAll("'", "''")}' -DestinationPath '${dir.replaceAll("'", "''")}' -Force`,
+            `$ErrorActionPreference = 'Stop'; $global:ProgressPreference = 'SilentlyContinue'; Expand-Archive -LiteralPath '${archive.replaceAll("'", "''")}' -DestinationPath '${dir.replaceAll("'", "''")}' -Force`,
           ])
           if (result.code !== 0)
             throw new Error(
@@ -91,6 +91,8 @@ export namespace RipgrepBinary {
       return Service.of({
         filepath: yield* Effect.cached(
           Effect.gen(function* () {
+            const packaged = process.env.KILO_BUNDLED_RIPGREP
+            if (packaged && path.isAbsolute(packaged) && (yield* fs.isFile(packaged).pipe(Effect.orDie))) return packaged
             // kilocode_change - Git for Windows may expose an incompatible MSYS rg.exe
             const system = yield* Effect.sync(() => (process.platform === "win32" ? undefined : which("rg")))
             if (system && (yield* fs.isFile(system).pipe(Effect.orDie))) return system

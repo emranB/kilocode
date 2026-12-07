@@ -19,6 +19,34 @@ export function parsed(file: ReviewFile) {
   return patches[0]
 }
 
+export function inlineReviewHunks(file: ReviewFile, decisions: Record<string, unknown>) {
+  if (!file.patch || file.status !== "modified") return []
+  return parsed(file).hunks.flatMap((hunk, index) => {
+    const blocks: { line: number; removed: string[]; added: string[] }[] = []
+    let next = hunk.newStart
+    let block: (typeof blocks)[number] | undefined
+    for (const [offset, text] of hunk.lines.entries()) {
+      const kind = text[0]
+      if (kind === " ") {
+        block = undefined
+        next++
+      } else if (kind === "+" || kind === "-") {
+        if (!decisions[index + ":" + offset]) {
+          if (!block) {
+            block = { line: next, removed: [], added: [] }
+            blocks.push(block)
+          }
+          ;(kind === "+" ? block.added : block.removed).push(text.slice(1))
+        } else {
+          block = undefined
+        }
+        if (kind === "+") next++
+      }
+    }
+    return blocks
+  })
+}
+
 export function getReviewLines(file: ReviewFile): ReviewLine[] {
   if (!file.patch || file.status !== "modified") return []
   return parsed(file).hunks.flatMap((hunk, index) => {

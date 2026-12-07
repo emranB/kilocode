@@ -127,7 +127,7 @@ const layer = Layer.effect(
           locations,
         ).pipe(Effect.map((references) => references.filter((reference) => reference.description !== undefined)))
         return [
-          ...KilocodeSystemPrompt.environment({ ctx, model, editor: editorContext }),
+          ...KilocodeSystemPrompt.environment({ ctx, model, editor: editorContext, shell: cfg.shell }),
           references.length === 0
             ? undefined
             : [

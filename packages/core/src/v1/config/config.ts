@@ -203,6 +203,9 @@ export const Info = Schema.Struct({
     description:
       "Model-specific variant overrides for task-tool subagents, keyed by provider/model. Valid overrides take precedence over saved, agent-specific, and inherited variants.",
   }),
+  immutable_inputs: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
+    description: "Immutable verification inputs. Map workspace-relative file paths to the SHA-256 digests of the approved contents.",
+  }),
   memory_model: Schema.optional(Schema.NullOr(Schema.String)).annotate({
     description:
       "Model for automatic project memory saves in the format of provider/model. If unset or unavailable, memory uses the session model.",

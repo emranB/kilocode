@@ -1333,6 +1333,7 @@ export interface EnhancePromptRequest {
 // Open the standalone changes viewer tab from the sidebar
 export interface OpenChangesRequest {
   type: "openChanges"
+  inline?: boolean
   /**
    * When set, opens the viewer scoped to a single turn (identified by the
    * user message ID). The source picker is hidden and polling is disabled
@@ -1851,7 +1852,7 @@ export type WebviewMessage =
   | { type: "addOllamaModel" }
   | { type: "requestModelSuite" }
   | { type: "requestSovereignBackend" }
-  | { type: "connectSovereignBackend" }
+  | { type: "connectSovereignBackend"; endpoint?: string }
   | { type: "disconnectSovereignBackend" }
   | { type: "setModelSuite"; value: ModelSuite }
   | CompactRequest

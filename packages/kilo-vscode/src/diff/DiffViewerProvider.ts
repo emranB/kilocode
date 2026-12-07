@@ -1,5 +1,8 @@
 import * as vscode from "vscode"
 import { randomUUID } from "node:crypto"
+import * as path from "node:path"
+import { inlineReviewHunks } from "./shared/review-lines"
+import type { DiffSource } from "./sources/types"
 import { isHttpsUrl, type PRReviewCommentData } from "../shared/review-comments"
 import { thread } from "../shared/pr-review"
 import type { KiloConnectionService } from "../services/cli-backend"
@@ -113,6 +116,7 @@ export interface DiffViewerProviderOptions {
  */
 export class DiffViewerProvider implements vscode.Disposable {
   public static readonly viewType = "kilo-code.new.DiffViewerPanel"
+  private readonly inline = new Map<string, { source: DiffSource; directory: string }>()
 
   private panel: vscode.WebviewPanel | undefined
   private ctx: PanelContext | undefined
@@ -215,6 +219,44 @@ export class DiffViewerProvider implements vscode.Disposable {
    * the source picker hidden — the view becomes a static "diff of this turn"
    * rather than the switchable workspace/session viewer.
    */
+  async followInline(sessionId: string, turnId: string, directory: string): Promise<boolean> {
+    const key = turnSourceId(sessionId, turnId)
+    const source = this.catalog.build(key, context({ turnId }, sessionId, directory, key))
+    this.inline.set(key, { source, directory })
+    try {
+      const visible = await this.refreshInline(key)
+      if (!visible) this.inline.delete(key)
+      return visible
+    } catch {
+      this.inline.delete(key)
+      return false
+    }
+  }
+
+  async keepInline(key: string, file?: string): Promise<void> {
+    const entry = this.inline.get(key)
+    if (!entry?.source.review || (file !== undefined && typeof file !== "string")) return
+    await entry.source.review({ action: "accept", file })
+    await this.refreshInline(key)
+    if (this.controller?.currentId === key) await this.controller.refresh()
+  }
+
+  private async refreshInline(key: string): Promise<boolean> {
+    const entry = this.inline.get(key)
+    if (!entry) return false
+    const { diffs } = await entry.source.fetch()
+    const files = diffs.flatMap(item => {
+      const file = item.file
+      const relative = path.relative(entry.directory, path.resolve(entry.directory, file))
+      if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return []
+      const hunks = inlineReviewHunks({ file, patch: item.patch ?? "", status: item.status }, item.reviewDecisions ?? {})
+      return hunks.length ? [{ file, resource: vscode.Uri.file(path.join(entry.directory, relative)), hunks }] : []
+    })
+    const present = await vscode.commands.executeCommand<boolean>("_sovereign.inlineReview.set", key, files)
+    if (!files.length) this.inline.delete(key)
+    return present === true
+  }
+
   openFromCommand(arg?: OpenArgs): void {
     const sessionId = arg?.sessionId ?? this.sessionIdProvider()
     const dir = openDirectory(arg, sessionId, this.sessionDirectoryProvider)
@@ -231,6 +273,7 @@ export class DiffViewerProvider implements vscode.Disposable {
 
   dispose(): void {
     this.prPolling.stop()
+    this.inline.clear()
     this.target = undefined
     this.controller?.dispose()
     this.controller = undefined
@@ -286,6 +329,7 @@ export class DiffViewerProvider implements vscode.Disposable {
     this.controller?.dispose()
     this.controller = undefined
     this.prPolling.stop()
+    this.inline.clear()
     this.target = undefined
     this.fontConfigDisposable?.dispose()
     this.fontConfigDisposable = undefined
@@ -375,7 +419,11 @@ export class DiffViewerProvider implements vscode.Disposable {
       const controller = this.controller
       if (!panel || !controller) return
       const result = (error?: string) => panel.webview.postMessage({ type: "diffViewer.reviewResult", requestId: msg.requestId, error })
-      void controller.review({ action, file, line }).then(() => result(), (error: Error) => result(error.message))
+      const source = controller.currentId
+      void controller.review({ action, file, line }).then(async () => {
+        if (source && this.inline.has(source)) await this.refreshInline(source)
+        return result()
+      }).catch((error: Error) => result(error.message))
     },
     "diffViewer.revertFile": (msg) => {
       if (typeof msg.file === "string") void this.controller?.revertFile(msg.file)

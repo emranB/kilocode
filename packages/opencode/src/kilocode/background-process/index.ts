@@ -7,6 +7,8 @@ import { Instance, type InstanceContext } from "@/kilocode/instance"
 import { KiloShutdown } from "@/kilocode/cli/shutdown"
 import { model as modelEnv } from "@/kilocode/process/env"
 import { SessionID } from "@/session/schema"
+import { ToolID } from "@/tool/schema"
+import { TRUNCATION_DIR } from "@/tool/truncation-dir"
 import { Shell } from "@opencode-ai/core/shell"
 import { ProjectV2 } from "@opencode-ai/core/project"
 import { Process } from "@/util/process"
@@ -21,7 +23,7 @@ import { Filesystem } from "@/util/filesystem"
 import { isRecord } from "@/util/record"
 import { BackgroundProcessRunner } from "./runner"
 import { BackgroundProcessWindows } from "./windows"
-import { chmod, mkdir, readFile, readdir, rm, stat } from "fs/promises"
+import { chmod, mkdir, open, readFile, readdir, rm, stat } from "fs/promises"
 import { randomUUID } from "crypto"
 import { hostname } from "os"
 import { spawn, type ChildProcess } from "child_process"
@@ -86,6 +88,7 @@ export namespace BackgroundProcess {
     sessionID: SessionID,
     pid: optionalOmitUndefined(PositiveInt),
     command: Schema.String,
+    shell: optionalOmitUndefined(Schema.String),
     cwd: Schema.String,
     description: optionalOmitUndefined(Schema.String),
     ports: Schema.mutable(Schema.Array(PositiveInt)),
@@ -108,6 +111,8 @@ export namespace BackgroundProcess {
   export const StartInput = Schema.Struct({
     sessionID: SessionID,
     command: Schema.String.annotate({ description: "Command to run in the configured shell" }),
+    shell: optionalOmitUndefined(Schema.String),
+    keepStdin: optionalOmitUndefined(Schema.Boolean),
     cwd: optionalOmitUndefined(Schema.String).annotate({
       description: "Working directory. Defaults to the project directory",
     }),
@@ -161,6 +166,7 @@ export namespace BackgroundProcess {
     drain?: ReturnType<typeof setTimeout>
     scan?: Promise<boolean>
     log?: string
+    receipt?: string
     control?: string
     token?: string
     shared?: Shared
@@ -482,7 +488,7 @@ export namespace BackgroundProcess {
 
   function ready(active: Active) {
     if (active.disposed) return
-    if (active.info.ready) return
+    if (active.info.ready || terminal(active.info.status) || active.info.status === "stopping") return
     active.info.ready = true
     active.info.status = "ready"
     active.info.time.updated = Date.now()
@@ -496,7 +502,7 @@ export namespace BackgroundProcess {
     if (active.disposed) return
     active.info.output = clamp(active.info.output + chunk)
     active.info.time.updated = Date.now()
-    if (active.pattern?.test(active.info.output)) ready(active)
+    if (!active.start.ready?.port && active.pattern?.test(active.info.output)) ready(active)
     schedule(active)
   }
 
@@ -514,7 +520,7 @@ export namespace BackgroundProcess {
     if (signal === null) delete active.info.signal
     else active.info.signal = signal
     active.info.ports = []
-    active.info.ready = active.info.ready && code === 0
+    active.info.ready = false
     active.info.status = active.info.status === "stopping" ? "stopped" : code === 0 ? "exited" : "failed"
     active.info.time.updated = Date.now()
     active.info.time.ended = active.info.time.updated
@@ -555,7 +561,7 @@ export namespace BackgroundProcess {
 
   async function wait(active: Active, input: Ready) {
     if (!input.pattern && !input.port) return false
-    if (input.pattern && active.pattern?.test(active.info.output)) {
+    if (!input.port && input.pattern && active.pattern?.test(active.info.output)) {
       ready(active)
       return true
     }
@@ -577,7 +583,7 @@ export namespace BackgroundProcess {
       const poll = async () => {
         if (!input.port) return
         while (!terminal(active.info.status) && !active.info.ready && active.resolve) {
-          if (await connected(input.port)) {
+          if ((!active.pattern || active.pattern.test(active.info.output)) && await connected(input.port)) {
             ready(active)
             return
           }
@@ -947,8 +953,8 @@ export namespace BackgroundProcess {
     return false
   }
 
-  async function launch(state: State, input: StartInput, id = ID.ascending()) {
-    const sh = Shell.acceptable()
+  async function launch(state: State, input: StartInput, id = ID.ascending(), capture = false) {
+    const sh = Shell.acceptable(input.shell)
     const cwd = path.resolve(state.dir, input.cwd ?? state.dir)
     const readyPattern = pattern(input.ready?.pattern)
     if (input.ready?.port && (await connected(input.ready.port))) {
@@ -956,7 +962,7 @@ export namespace BackgroundProcess {
     }
     const args = Shell.args(sh, input.command, cwd)
     const lifetime = input.lifetime ?? "session"
-    const start = { ...input, cwd, lifetime }
+    const start = { ...input, cwd, shell: sh, lifetime }
     const token = lifetime === "persistent" ? randomUUID() : undefined
     const logpath = lifetime === "persistent" ? logfile(state.shared, id) : undefined
     const control = lifetime === "persistent" ? controlfile(state.shared, id) : undefined
@@ -969,16 +975,21 @@ export namespace BackgroundProcess {
     const scoped = process.platform === "win32" && lifetime !== "persistent"
     const cmd =
       scoped
-        ? BackgroundProcessRunner.command({ token: randomUUID(), shell: sh, args, cwd, log: "", control: "", scoped })
+        ? BackgroundProcessRunner.command({ token: randomUUID(), shell: sh, args, cwd, log: "", control: "", scoped, keepStdin: input.keepStdin })
         : logpath && token && control
-        ? BackgroundProcessRunner.command({ token, shell: sh, args, cwd, log: logpath, control })
+        ? BackgroundProcessRunner.command({ token, shell: sh, args, cwd, log: logpath, control, keepStdin: input.keepStdin })
         : [sh, ...args]
+    // A verifier reads a bounded tail for display. Redirect its actual byte
+    // stream to an owned receipt so verbose checks cannot exhaust a pipe buffer.
+    const receipt = capture && lifetime !== "persistent" ? path.join(TRUNCATION_DIR, ToolID.ascending()) : undefined
+    if (receipt) await mkdir(TRUNCATION_DIR, { recursive: true, mode: 0o700 })
+    const recording = receipt ? await open(receipt, "wx", 0o600) : undefined
     const proc = await Promise.resolve()
       .then(() =>
         spawn(cmd[0], cmd.slice(1), {
           cwd,
           env: env(id, token),
-          stdio: [scoped ? "pipe" : "ignore", "pipe", "pipe"],
+          stdio: [scoped || (!logpath && input.keepStdin) ? "pipe" : "ignore", recording?.fd ?? "pipe", recording?.fd ?? "pipe"],
           detached: lifetime === "persistent" || process.platform !== "win32",
           windowsHide: true,
         }),
@@ -986,8 +997,9 @@ export namespace BackgroundProcess {
       .catch(async (err) => {
         if (logpath) await rm(logpath, { force: true })
         if (control) await rm(control, { force: true })
+        if (receipt) await rm(receipt, { force: true })
         throw err
-      })
+      }).finally(() => recording?.close())
     const now = Date.now()
     const active: Active = {
       ctx: state.ctx,
@@ -996,6 +1008,7 @@ export namespace BackgroundProcess {
         sessionID: input.sessionID,
         pid: proc.pid,
         command: input.command,
+        shell: sh,
         cwd,
         description: input.description,
         ports: [],
@@ -1012,6 +1025,7 @@ export namespace BackgroundProcess {
       start,
       pattern: readyPattern,
       log: logpath,
+      receipt,
       control,
       token,
       shared: lifetime === "persistent" ? state.shared : undefined,
@@ -1247,8 +1261,8 @@ export namespace BackgroundProcess {
     return runtime.dispose()
   }
 
-  export async function start(input: StartInput) {
-    return launch(await state(), input)
+  export async function start(input: StartInput, capture = false) {
+    return launch(await state(), input, undefined, capture)
   }
 
   export async function list(input?: { sessionID?: SessionID }) {
@@ -1260,11 +1274,17 @@ export namespace BackgroundProcess {
       .toSorted((a, b) => a.time.started - b.time.started || a.id.localeCompare(b.id))
   }
 
-  export async function get(id: ID) {
+  export async function get(id: ID): Promise<(Info & { outputPath?: string; outputBytes?: number }) | undefined> {
     const current = await state()
     if (!find(current, id)) await adopt(current)
     const active = find(current, id)
-    return active ? clone(active.info) : undefined
+    if (!active) return
+    if (!active.receipt) return clone(active.info)
+    const size = (await stat(active.receipt)).size
+    const file = Bun.file(active.receipt)
+    const output = size <= MAX ? await file.text() :
+      await file.slice(0, MAX / 2).text() + "\n[Output preview. Full bytes retained in the receipt.]\n" + await file.slice(size - MAX / 2).text()
+    return { ...clone(active.info), output, outputPath: active.receipt, outputBytes: size }
   }
 
   export async function logs(id: ID): Promise<Logs | undefined> {
@@ -1275,9 +1295,25 @@ export namespace BackgroundProcess {
     return { id: active.info.id, sessionID: active.info.sessionID, output: active.info.output }
   }
 
+  async function bindable(port: number) {
+    const deadline = performance.now() + 2_000
+    while (true) {
+      const result = await new Promise<"free" | "busy" | "failed">((resolve) => {
+        const server = net.createServer()
+        server.once("error", (error: NodeJS.ErrnoException) => resolve(error.code === "EADDRINUSE" ? "busy" : "failed"))
+        server.listen({ port, host: "127.0.0.1", exclusive: true }, () => {
+          server.close((error) => resolve(error ? "failed" : "free"))
+        })
+      })
+      if (result !== "busy" || performance.now() >= deadline) return result === "free"
+      // Process exit can precede the OS releasing the last descendant's listener.
+      await Bun.sleep(50)
+    }
+  }
+
   export async function portReleased(id: ID) {
     const port = find(await state(), id)?.start.ready?.port
-    return port === undefined ? undefined : !(await connected(port))
+    return port === undefined ? undefined : await bindable(port)
   }
 
   export async function stop(id: ID) {
@@ -1302,23 +1338,25 @@ export namespace BackgroundProcess {
   export async function stopOwned(sessionID: SessionID) {
     const current = await state()
     const owned = Array.from(current.processes.values()).filter(
-      (active) => active.info.sessionID === sessionID && active.info.lifetime === "session" && !terminal(active.info.status),
+      (active) => active.info.sessionID === sessionID && active.info.lifetime === "session" && (!terminal(active.info.status) || active.start.ready?.port !== undefined),
     )
-    return Promise.all(owned.map(async (active) => {
+    const stopped = await Promise.allSettled(owned.map(active => terminate(current, active)))
+    const ports = new Set(owned.map(active => active.start.ready?.port).filter(port => port !== undefined))
+    const released = new Map(await Promise.all([...ports].map(async port => [port, await bindable(port)] as const)))
+    return owned.map((active, index) => {
       const id = active.info.id
-      try {
-        await terminate(current, active)
-        const port = active.start.ready?.port
-        const released = port === undefined || !(await connected(port))
-        return {
-          id,
-          ok: terminal(active.info.status) && released,
-          detail: active.info.status + (port === undefined ? "" : " | port " + port + (released ? " released" : " still listening")),
-        }
-      } catch (error) {
-        return { id, ok: false, detail: error instanceof Error ? error.message : String(error) }
+      const stop = stopped[index]
+      if (stop.status === "rejected") {
+        return { id, ok: false, detail: stop.reason instanceof Error ? stop.reason.message : String(stop.reason) }
       }
-    }))
+      const port = active.start.ready?.port
+      const free = port === undefined || released.get(port) === true
+      return {
+        id,
+        ok: terminal(active.info.status) && free,
+        detail: active.info.status + (port === undefined ? "" : " | port " + port + (free ? " released" : " unavailable")),
+      }
+    })
   }
 
   export async function stopSession(sessionID: SessionID) {

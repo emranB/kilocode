@@ -12,7 +12,7 @@ describe("BackgroundProcessTool", () => {
     expect(json.type).toBe("object")
     expect(json.anyOf).toBeUndefined()
     expect(json.properties?.action).toEqual(
-      expect.objectContaining({ enum: ["start", "monitor", "verify", "verify_project", "list", "status", "logs", "stop", "stop_all", "restart"] }),
+      expect.objectContaining({ enum: ["start", "monitor", "verify", "verify_project", "verify_parallel", "list", "status", "logs", "stop", "stop_all", "restart"] }),
     )
   })
 

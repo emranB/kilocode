@@ -1,3 +1,4 @@
+import { ollamaEndpoint } from "@opencode-ai/core/util/ollama"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
@@ -932,6 +933,24 @@ const layer = Layer.effect(
             true,
           )
           // kilocode_change end
+        }
+
+        // The desktop connection selector owns this file outside the workspace.
+        const endpointFile = process.env.SOVEREIGN_BACKEND_ENDPOINT_FILE
+        if (endpointFile) {
+          const raw = yield* readConfigFile(endpointFile)
+          if (raw) {
+            const endpoint = ollamaEndpoint(raw)
+            const ollama = result.provider?.ollama
+            if (ollama) {
+              const options = { ...ollama.options }
+              delete options.apiKey
+              result.provider = { ...result.provider, ollama: { ...ollama, options: { ...options, baseURL: endpoint + "/v1" } } }
+            }
+            if (result.indexing) {
+              result.indexing = { ...result.indexing, ollama: { ...result.indexing.ollama, baseUrl: endpoint } }
+            }
+          }
         }
 
         const activeAccount = Option.getOrUndefined(

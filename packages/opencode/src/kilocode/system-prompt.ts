@@ -1,5 +1,6 @@
 // kilocode_change - new file
 
+import { Shell } from "@opencode-ai/core/shell"
 import { Global } from "@opencode-ai/core/global"
 import { Effect } from "effect"
 import { staticEnvLines, type EditorContext } from "@/kilocode/editor-context"
@@ -17,14 +18,17 @@ export namespace KilocodeSystemPrompt {
     return agent !== "title" && agent !== "branch-name"
   }
 
-  export function environment(input: { ctx: InstanceContext; model: Provider.Model; editor?: EditorContext }) {
+  export function environment(input: { ctx: InstanceContext; model: Provider.Model; editor?: EditorContext; shell?: string }) {
     return [
       [
         `You are powered by the model named ${input.model.api.id}. The exact model ID is ${input.model.providerID}/${input.model.api.id}`,
         `Here is some useful information about the environment you are running in:`,
+        "Answer questions about the current working directory directly from the Working directory field in the latest <environment_details>.",
         `<env>`,
         `  Is directory a git repo: ${input.ctx.project.vcs === "git" ? "yes" : "no"}`,
         `  Platform: ${process.platform}`,
+        `  Command tool shell: ${Shell.name(Shell.acceptable(input.shell))} (tool name: bash). Use this shell's syntax for commands.`,
+        "  To locate a named workspace folder, use read on the working directory first. It lists immediate children, including empty folders, with a trailing slash. Glob searches files.",
         `  Today's date: ${new Date().toDateString()}`,
         `  Project config: .kilo/command/*.md, .kilo/agent/*.md, kilo.json, AGENTS.md. Put new commands and agents in .kilo/. Do not use .kilocode/ or .opencode/.`,
         `  Global config: ${Global.Path.config}/ (same structure)`,

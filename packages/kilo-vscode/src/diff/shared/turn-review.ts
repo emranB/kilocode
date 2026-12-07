@@ -17,7 +17,7 @@ export interface ReviewDecision {
   line?: string
 }
 
-async function readSnapshotPath(root: string, file: string) {
+export async function readSnapshotPath(root: string, file: string) {
   if (!file || file.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git") ||
       /[\x00-\x1f\\:]/.test(file) || file.startsWith("/")) throw new Error("Unsupported snapshot path")
   const path = resolve(root, file)

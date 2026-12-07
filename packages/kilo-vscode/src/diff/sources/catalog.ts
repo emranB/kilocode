@@ -1,3 +1,9 @@
+import { createHash } from "node:crypto"
+import * as path from "node:path"
+import { applyPatch, formatPatch, parsePatch, reversePatch, structuredPatch } from "diff"
+import { realpath } from "node:fs/promises"
+import { readSnapshotPath } from "../shared/turn-review"
+import { fetchMessagePage, MESSAGE_PAGE_LIMIT } from "../../kilo-provider/message-page"
 import * as vscode from "vscode"
 import type { KiloConnectionService } from "../../services/cli-backend"
 import { GitOps } from "../../agent-manager/GitOps"
@@ -59,7 +65,54 @@ export class DiffSourceCatalog implements vscode.Disposable {
     const { data } = await client.session.message({ sessionID, messageID, directory }, { throwOnError: true })
     const info = data?.info
     if (!info || info.role !== "user") return []
-    return info.summary?.diffs ?? []
+    if (info.summary?.diffs?.length || !directory) return info.summary?.diffs ?? []
+
+    // Some workspaces have no Git snapshot even though a native edit supplied
+    // the exact file contents. Use only receipts from this turn in that case.
+    const edits = new Map<string, string[]>()
+    let cursor: string | undefined
+    do {
+      const page = await fetchMessagePage(client, { sessionID, workspaceDir: directory, limit: MESSAGE_PAGE_LIMIT, before: cursor })
+      for (const item of page.items.toReversed()) {
+        if (item.info.role !== "assistant" || item.info.parentID !== messageID) continue
+        for (const part of item.parts.toReversed()) {
+          if (part.type !== "tool" || part.state.status !== "completed" || part.tool !== "edit") continue
+          const receipt = part.state.metadata.filediff as { file?: unknown; patch?: unknown } | undefined
+          if (!receipt || typeof receipt.file !== "string" || typeof receipt.patch !== "string" || !receipt.patch) continue
+          const relative = path.relative(directory, path.resolve(directory, receipt.file)).split(path.sep).join("/")
+          if (!relative || relative === ".." || relative.startsWith("../") || path.isAbsolute(relative) ||
+            relative.split("/").some(segment => segment.toLowerCase() === ".git")) continue
+          const patches = edits.get(relative) ?? []
+          patches.push(receipt.patch)
+          edits.set(relative, patches)
+        }
+      }
+      cursor = page.items.some(item => item.info.id === messageID) || cursor === page.cursor ? undefined : page.cursor
+    } while (cursor)
+    if (!edits.size) return []
+    const root = await realpath(directory)
+    const blob = (text: string) => createHash("sha1").update("blob " + Buffer.byteLength(text) + "\0").update(text).digest("hex")
+    const files = await Promise.all([...edits].map(async ([file, patches]) => {
+      const current = await readSnapshotPath(root, file).catch(() => undefined)
+      if (!current) return undefined
+      const after = current.toString("utf8")
+      if (!Buffer.from(after).equals(current) || after.includes("\0")) return undefined
+      let before = after
+      for (const patch of patches) {
+        const parsed = parsePatch(patch)
+        if (parsed.length !== 1) return undefined
+        const previous = applyPatch(before, reversePatch(parsed[0]), { fuzzFactor: 0 })
+        if (previous === false) return undefined
+        before = previous
+      }
+      if (before === after) return undefined
+      const diff = structuredPatch("a/" + file, "b/" + file, before, after, "", "")
+      const patch = "index " + blob(before) + ".." + blob(after) + " 100644\n" + formatPatch(diff)
+      const lines = diff.hunks.flatMap(hunk => hunk.lines)
+      return { file, patch, status: "modified" as const, additions: lines.filter(line => line[0] === "+").length,
+        deletions: lines.filter(line => line[0] === "-").length }
+    }))
+    return files.filter(file => file !== undefined)
   }
 
   private readonly checkSnapshotsEnabled: SnapshotEnabledCheck = async (directory) => {

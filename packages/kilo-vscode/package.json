@@ -1026,11 +1026,13 @@
         "kilo-code.new.autocomplete.model": {
           "type": "string",
           "enum": [
+            "codegemma:2b-code",
             "qwen3.5:4b",
             "mistralai/codestral-2508",
             "codestral-2508"
           ],
           "enumDescriptions": [
+            "CodeGemma 2B Code via Ollama",
             "Qwen 3.5 4B via Ollama",
             "Codestral via Kilo Gateway",
             "Codestral via your connected Mistral provider API key"

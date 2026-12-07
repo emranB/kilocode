@@ -324,6 +324,18 @@ exports[`tool parameters JSON Schema (wire shape) read 1`] = `
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "byteLimit": {
+      "description": "Page size in bytes, 1 to 8192 (default 3072)",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer",
+    },
+    "byteOffset": {
+      "description": "Zero-based byte offset for an exact base64 page",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer",
+    },
     "filePath": {
       "description": "The absolute path to the file or directory to read",
       "type": "string",
@@ -379,6 +391,10 @@ exports[`tool parameters JSON Schema (wire shape) task 1`] = `
     "description": {
       "description": "A short (3-5 words) description of the task",
       "type": "string",
+    },
+    "escalate": {
+      "description": "Request a stronger model for a difficult or blocked subtask. Sovereign uses the strongest available model approved by the user when auto escalation is enabled.",
+      "type": "boolean",
     },
     "model": {
       "anyOf": [

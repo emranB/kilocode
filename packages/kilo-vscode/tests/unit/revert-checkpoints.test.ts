@@ -32,7 +32,7 @@ function exported(name: string) {
 
 describe("message revert checkpoints", () => {
   it("keeps revert actions available after a session is already reverted", () => {
-    expect(src).toMatch(/onRevert=\{\s*row\(\)\.answered\s*\? \(\) =>/)
+    expect(src).toMatch(/onRevert=\{\s*row\(\)\.answered\s*&&\s*!props\.readonly\s*\?\s*\(\)\s*=>\s*checkpoint\(row\(\)\.message\.id\)/)
     expect(src).not.toMatch(/onRevert=\{[\s\S]*?&& !session\.revert\(\)[\s\S]*?\? \(\) =>/)
   })
 

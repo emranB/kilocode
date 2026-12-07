@@ -71,7 +71,7 @@ export function TurnChangeReview(props: { scope: string; files: WorktreeFileDiff
       }
       return next
     })
-    setNotice(action === "accept" ? "Changes accepted." : "Changes rejected. The Git index was left intact.")
+    setNotice(action === "accept" ? "Changes kept." : "Changes rejected. The Git index was left intact.")
   }
 
   window.addEventListener("message", receive)
@@ -93,7 +93,7 @@ export function TurnChangeReview(props: { scope: string; files: WorktreeFileDiff
     return (
       <div class="turn-review-actions">
         <Button size="small" variant="secondary" disabled={!!pending()} onClick={() => decide("accept", file, line)}>
-          Accept {scope}
+          {scope === "all" ? "Keep All" : scope === "file" ? "Keep File" : "Keep Line"}
         </Button>
         <Button
           size="small"
@@ -165,7 +165,7 @@ export function TurnChangeReview(props: { scope: string; files: WorktreeFileDiff
                 <Show when={state()?.pending}>{controls("file", file.file)}</Show>
                 <Show when={state() && !state()?.pending}>
                   <span class="turn-review-state">
-                    {state()?.accepted && state()?.rejected ? "Reviewed" : state()?.accepted ? "Accepted" : "Rejected"}
+                    {state()?.accepted && state()?.rejected ? "Reviewed" : state()?.accepted ? "Kept" : "Rejected"}
                   </span>
                 </Show>
               </header>
@@ -180,7 +180,7 @@ export function TurnChangeReview(props: { scope: string; files: WorktreeFileDiff
                       <code>{row.text}</code>
                       <Show when={status(file, row.id)} fallback={controls("line", file.file, row.id)}>
                         {(value) => (
-                          <span class="turn-review-state">{value() === "accept" ? "Accepted" : "Rejected"}</span>
+                          <span class="turn-review-state">{value() === "accept" ? "Kept" : "Rejected"}</span>
                         )}
                       </Show>
                     </div>

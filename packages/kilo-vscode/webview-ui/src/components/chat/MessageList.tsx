@@ -82,6 +82,7 @@ interface MessageListProps {
   readonly?: boolean
   /** Whether inline questions and suggestions are actionable on this surface. */
   interactivePrompts?: boolean
+  followAgent?: boolean
   queuedDisabled?: boolean
   editDisabled?: boolean
   /** Optionally replace the standard welcome content while the conversation is empty. */
@@ -852,6 +853,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
           highlight={highlight}
           activeSearch={activeKey() === key}
           readonly={props.readonly}
+          followAgent={props.followAgent}
           interactivePrompts={props.interactivePrompts}
         />
       ) as HTMLElement
@@ -983,6 +985,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
                   editDisabled={props.editDisabled}
                   activeSearch={activeKey() === row.key}
                   readonly={props.readonly}
+                  followAgent={props.followAgent}
                   interactivePrompts={props.interactivePrompts}
                 />
               )}

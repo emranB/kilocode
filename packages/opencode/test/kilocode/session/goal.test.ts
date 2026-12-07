@@ -1,4 +1,5 @@
 import path from "path"
+import { Shell } from "@opencode-ai/core/shell"
 import { pathToFileURL } from "node:url"
 import { expect, spyOn, test } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect"
@@ -201,7 +202,8 @@ it.instance(
     })
     expect(requests).toHaveLength(7)
     const first = requests.at(0)!
-    expect(JSON.stringify(first.messages.at(0))).toContain("Default shell: /bin/fish")
+    expect(JSON.stringify(first.messages.at(0))).toContain("Editor terminal shell: /bin/fish")
+    expect(JSON.stringify(first.messages.at(0))).toContain(`Command tool shell: ${Shell.name(Shell.acceptable())}`)
     for (const [index, request] of requests.slice(1).entries()) {
       const previous = requests.at(index)!
       expect(request.tools).toEqual(first.tools)
@@ -941,7 +943,7 @@ it.instance(
     const bodies = (yield* llm.hits).map((hit) => JSON.stringify(hit.body))
     expect(bodies.some((body) => body.includes("Answer this instead"))).toBe(true)
     expect(bodies.some((body) => body.includes("Continue working toward this session goal"))).toBe(true)
-    expect(bodies.at(-1)).toContain("Default shell: /bin/fish")
+    expect(bodies.at(-1)).toContain("Editor terminal shell: /bin/fish")
     expect(bodies.at(-1)).toContain("Use the latest human context.")
   }),
   30_000,
@@ -1852,7 +1854,7 @@ for (const kind of ["replay", "continue", "stop"] as const) {
       })
       yield* run.wait(count + 1)
       expect(JSON.stringify((yield* run.llm.hits).at(-1)?.body)).toContain(objective)
-      expect(JSON.stringify((yield* run.llm.hits).at(-1)?.body)).toContain("Default shell: /bin/fish")
+      expect(JSON.stringify((yield* run.llm.hits).at(-1)?.body)).toContain("Editor terminal shell: /bin/fish")
       expect(JSON.stringify((yield* run.llm.hits).at(-1)?.body)).toContain("Retain the goal context after compaction.")
       yield* run.prompt.cancel(run.session.id)
     }),

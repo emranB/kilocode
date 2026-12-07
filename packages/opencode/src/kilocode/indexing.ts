@@ -1,3 +1,4 @@
+import { readModelRouting } from "./sovereign/routing"
 import z from "zod"
 import path from "path"
 import { realpathSync } from "node:fs"
@@ -230,6 +231,7 @@ export namespace KiloIndexing {
   }
 
   type Cache = {
+    family?: "gemma" | "qwen"
     promise: Promise<Entry>
     ready: Promise<Entry>
     resolve(entry: Entry): void
@@ -295,11 +297,16 @@ export namespace KiloIndexing {
     }
 
     log.info("initializing project indexing", { workspacePath: dir, baselineDirectory: baseline })
-    const root = path.join(Global.Path.state, "indexing")
+    const root = path.join(Global.Path.state, "indexing", hit.family ?? "")
     const auth = await kiloAuth(cfg)
     const globalConfig = await AppRuntime.runPromise(Config.Service.use((svc) => svc.getGlobal()))
     const global = globalConfig.indexing
-    const merged = indexingWithKiloDefault({ ...global, ...cfg.indexing }, auth) ?? {}
+    const preset = hit.family === "gemma"
+      ? { provider: "ollama" as const, model: "embeddinggemma-2:270m", dimension: 512 }
+      : hit.family === "qwen"
+        ? { provider: "ollama" as const, model: "qwen3-embedding:sovereign-8k", dimension: 1024 }
+        : {}
+    const merged = indexingWithKiloDefault({ ...global, ...cfg.indexing, ...preset }, auth) ?? {}
     let cfgInput: Awaited<ReturnType<typeof model>>
     try {
       cfgInput = await model(
@@ -473,15 +480,21 @@ export namespace KiloIndexing {
   const hit = () => {
     const dir = Instance.directory
     const existing = cache.get(dir)
-    if (existing) return existing
+    const routing = readModelRouting()
+    const family = typeof routing === "object" && routing.suite !== "custom" ? routing.suite : undefined
+    if (existing && existing.family === family) return existing
+    if (existing) existing.disposed = true
 
     const gate = Promise.withResolvers<Entry>()
     const next = {
+      family,
       ready: gate.promise,
       resolve: gate.resolve,
       reject: gate.reject,
     } as Cache
-    next.promise = boot(next)
+    next.promise = Promise.resolve(existing?.promise).catch(() => undefined)
+      .then((previous) => previous?.dispose())
+      .then(() => boot(next))
       .then(async (entry) => {
         if (next.disposed) {
           await entry.dispose()

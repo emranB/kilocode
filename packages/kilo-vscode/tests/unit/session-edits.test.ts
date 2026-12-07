@@ -1,5 +1,19 @@
 import { describe, expect, it } from "bun:test"
-import { editPaths } from "../../src/kilo-provider/session-edits"
+import { editPaths, previewEdit } from "../../src/kilo-provider/session-edits"
+
+describe("streamed edit preview", () => {
+  it("shows the growing replacement in the original document", () => {
+    const original = "before\r\nanchor\r\nafter"
+    expect(previewEdit("edit", { oldString: "anchor", newString: "re" }, original)).toBe("before\r\nre\r\nafter")
+    expect(previewEdit("edit", { oldString: "anchor", newString: "replace" }, original)).toBe("before\r\nreplace\r\nafter")
+  })
+
+  it("does not guess ambiguous locations or interpret replacement syntax", () => {
+    expect(previewEdit("edit", { oldString: "a", newString: "b" }, "a a")).toBeUndefined()
+    expect(previewEdit("edit", { oldString: "a", newString: "$&", replaceAll: true }, "a a")).toBe("$& $&")
+    expect(previewEdit("write", { content: "in progress" }, "original")).toBe("in progress")
+  })
+})
 
 describe("session edit paths", () => {
   it("ignores read tools and returns every file from mutating tools", () => {

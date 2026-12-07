@@ -1,0 +1,126 @@
+import { test, expect } from "bun:test"
+import type { MessageV2 } from "@/session/message-v2"
+import { PartID, SessionID, MessageID } from "@/session/schema"
+import { Permission } from "@/permission"
+import { planAllowlistExceptions } from "@/kilocode/agent"
+import { debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
+
+function message(role: string, id: string, text: string, sessionID = "s", parentID = "u") {
+  return { info: {role, id, agent: "debug", sessionID, parentID}, parts: [{type:"text", text}] } as MessageV2.WithParts
+}
+const request = message("user", "u", "Repair the failure.")
+const diagnosis = message("assistant", "a", "I observed the wrong counter. May I apply the correction?")
+test("diagnosis authorization needs an actual affirmative in the same owning session and turn", () => {
+  for (const reply of ["Yes.", "I confirm the diagnosis. Apply the proposed one-line correction."]) {
+    expect(debugFixApproved([request, diagnosis, message("user", "v", reply)], "v", "s")).toBe(true)
+  }
+  for (const reply of ["Yes, but do not fix it.", "No.", "Can you show me the issue?", "I confirm the diagnosis is wrong."]) {
+    expect(debugFixApproved([request, diagnosis, message("user", "v", reply)], "v", "s")).toBe(false)
+  }
+  expect(debugFixApproved([request, diagnosis, message("user", "v", "Yes.", "another")], "v", "another")).toBe(false)
+  expect(debugFixApproved([request, diagnosis, message("user", "later", "Another task."), message("user", "v", "Yes.")], "v", "s")).toBe(false)
+  expect(debugFixApproved([request, message("assistant", "old", "Do you like this?"), message("user", "v", "Yes.")], "v", "s")).toBe(false)
+})
+test("diagnostic tool projection preserves reads and registered checks and prevents preapproval source edits", () => {
+  expect(availableDuringDiagnosis("read")).toBe(true)
+  for (const name of ["write", "edit", "task", "apply_patch", "background_process", "execute"]) expect(availableDuringDiagnosis(name)).toBe(false)
+  expect(diagnosticCommandAllowed("node verify.cjs", new Set(["node verify.cjs"]))).toBe(true)
+  expect(diagnosticCommandAllowed("node unregistered.cjs", new Set(["node verify.cjs"]))).toBe(false)
+})
+test("repeat evidence keys ignore duplicate reads and change with actual native output", () => {
+  const m = (output: string) => ({...diagnosis,parts:[{type:"tool", id:PartID.ascending(), sessionID:SessionID.make("ses_meter"), messageID:MessageID.make("msg_meter"), callID:"read", tool:"read", state:{status:"completed", input:{filePath:"meter.js"}, output, title:"meter.js", metadata:{}, time:{start:0, end:1}}}]}) as MessageV2.WithParts
+  expect(turnEvidence([m("one"), m("one")], "u").key).toEqual(turnEvidence([m("one")], "u").key)
+  expect(turnEvidence([m("one"), m("two")], "u").key).not.toEqual(turnEvidence([m("one")], "u").key)
+})
+
+test("deny-by-default project exceptions remain bounded by native Plan permissions", () => {
+  const guard = Permission.fromConfig({"*":"deny",read:{"*":"allow","*.env":"ask"},glob:"allow",
+    edit:{"*":"deny","plans/*.md":"allow"},bash:{"*":"deny",ls:"allow"}})
+  const project = Permission.fromConfig({"*":"deny",read:"allow",edit:"allow",bash:{"ls":"allow","node verify.cjs":"allow"}})
+  const exceptions = planAllowlistExceptions(guard, project)
+  const action = (name: string, pattern: string) => Permission.evaluate(name, pattern, Permission.fromConfig({"*":"deny"}), exceptions).action
+  expect(action("read", "meter.cjs")).toBe("allow")
+  expect(action("read", "secret.env")).toBe("ask")
+  expect(action("edit", "plans/meter.md")).toBe("allow")
+  expect(action("edit", "meter.cjs")).toBe("deny")
+  expect(action("bash", "ls")).toBe("allow")
+  expect(action("bash", "node verify.cjs")).toBe("deny")
+  expect(action("glob", "*")).toBe("deny")
+  expect(action("unknown", "*")).toBe("deny")
+})
+
+test("explicit questions with a recommendation stay at the user decision boundary", () => {
+  expect(awaitsModeDecision("Which format do you need? I recommend a compact report.")).toBe(true)
+  expect(awaitsModeDecision("Please choose the output format.")).toBe(true)
+  expect(awaitsModeDecision("A ternary `flag ? a : b` controls the result.")).toBe(false)
+  expect(debugFixApproved([request, message("assistant", "a", "I cannot confirm the diagnosis until I inspect the file."), message("user", "v", "Yes.")], "v", "s")).toBe(false)
+})
+
+test("scope-bearing approval answers only the prior decision with its original file authority", () => {
+  const request = message("user","u","Repair modules/units.ts and run the registered tests.")
+  const response = message("assistant","a","The conversion is off by one. Do you confirm this diagnosis before I modify `modules/units.ts`?")
+  const scope = (answer: string) => debugApproval([request,response,message("user","v",answer)], "v", "s")
+  const yes = "Yes, apply the fix to modules/units.ts and run the registered check."
+  expect(scope(yes)).toEqual({files:["modules/units.ts"]})
+  for (const answer of ["Yes, apply the fix to private.ts and run the registered check.", "Yes, but do not apply the fix.",
+    "Yes, apply the fix to modules/units.ts only if deployment succeeds.", "Yes, apply the fix to modules/units.ts and publish it."]) expect(scope(answer)).toBeUndefined()
+  const decision = pendingDiagnosis((response.parts[0] as MessageV2.TextPart).text, (request.parts[0] as MessageV2.TextPart).text, "s", "u", "a")!
+  const marked = {...response,parts:[{...response.parts[0],metadata:{diagnosisDecision:{...decision,sessionID:"other"}}}]} as MessageV2.WithParts
+  expect(debugApproval([request,marked,message("user","v",yes)],"v","s")).toBeUndefined()
+  expect(scopedEditAllowed("units.ts",{directory:"/tmp/example",files:["modules/units.ts"]})).toBe(false)
+})
+
+test("only real user-named workspace files become reads from a simulated action trace", () => {
+  const task = "Plan repairs for stations/core.ts and tests/core.test.ts."
+  const parts = (text: string) => [message("assistant","a",text).parts[0]]
+  expect(narratedInspections(parts("[actions: stations/core.ts]\\n[observes tests/core.test.ts]".replace("\\n","\n")),task)).toEqual(["stations/core.ts","tests/core.test.ts"])
+  expect(narratedInspections(parts("[runs echo report; read config.env]"),task)).toEqual([])
+  expect(narratedInspections(parts("The plan is complete."),task)).toEqual([])
+  expect(namedWorkspaceFiles("../config.env /credentials.json https://example.org/chart.js modules/item.ts")).toEqual(["modules/item.ts"])
+})
+
+test("discovered approval scope requires a completed read from the decision's own turn", () => {
+  const m = message("assistant", "sample", "")
+  const observed = {...m, parts:[{type:"tool",tool:"read",id:PartID.ascending(),sessionID:SessionID.make("ses_meter"),
+    messageID:MessageID.make("msg_meter"),callID:"file",state:{status:"completed",input:{filePath:"/project/module.cjs"},output:"ok", title:"module",metadata:{},time:{start:1,end:2}}}]} as MessageV2.WithParts
+  const prompt = "The issue is in `module.cjs` and perhaps `other.cjs`. May I apply the proposed fix?"
+  expect(pendingDiagnosis(prompt,"Diagnose the counters.","s","u","a",[observed],"/project")?.files).toEqual(["module.cjs"])
+  expect(pendingDiagnosis(prompt,"Diagnose the counters.","s","v","a",[observed],"/project")?.files).toEqual([])
+})
+
+test("a grounded diagnosis leads to the user's requested scoped decision independently of the closing punctuation", () => {
+  const read = {...diagnosis, parts:[{type:"tool",tool:"read",id:PartID.ascending(),sessionID:SessionID.make("ses_meter"),
+    messageID:MessageID.make("msg_meter"),callID:"input",state:{status:"completed",input:{filePath:"/project/clock.js"},output:"wrong",
+      title:"Clock",metadata:{},time:{start:1,end:2}}}]} as MessageV2.WithParts
+  const task = "The contract is wrong. Ask me to confirm the diagnosis before any changes. Change only clock.js. Leave check.js unchanged."
+  for (const end of ["Confirm if I should change `clock.js` to the expected value.", "The repair is ready for review."]) {
+    const report = "Reading `clock.js` shows the invalid initial value.\\n\\n".replace(/\\n/g,"\n") + end
+    const gate = pendingDiagnosis(report,task,"s","u","a",[read],"/project")
+    expect(gate?.evidenceReady).toBe(true)
+    expect(gate?.files).toEqual(["clock.js"])
+    expect(pendingDiagnosis(report,task,"s","other","a",[read],"/project")?.evidenceReady).not.toBe(true)
+  }
+  expect(pendingDiagnosis("Reading `clock.js` showed two options. Which timezone should the date use?", task,"s","u","a",[read],"/project")).toBeUndefined()
+})
+
+test("persisted native approval belongs to the exact owner, question and displayed file ceiling", () => {
+  const task = "Change only clock.js. Leave suite.js unchanged."
+  const user = message("user","u",task)
+  const report = "The clock starts at zero. May I apply the correction?"
+  const response = message("assistant","a",report)
+  const marker = {...pendingDiagnosis(report,task,"s","u","a")!,transport:"native",callID:"owned"}
+  const marked = (data: typeof marker) => ({...response,parts:[{...response.parts[0],metadata:{diagnosisDecision:data}}]}) as MessageV2.WithParts
+  const reply = (session = "s", id = "owned", files = ["clock.js"], answer = "Apply fix") => ({
+    info: {...response.info, id:"q", sessionID:session},
+    parts:[{type:"tool",tool:"question",callID:id,state:{status:"completed",input:{questions:[{question:decisionQuestion(files)}]},
+      metadata:{answers:[[answer]]}}}]
+  }) as unknown as MessageV2.WithParts
+  const approved = (parts: MessageV2.WithParts[]) => debugApproval([user,...parts],"u","s")
+  expect(approved([marked(marker),reply()])).toEqual({files:["clock.js"]})
+  for (const other of [reply("elsewhere"), reply("s","different"), reply("s","owned",["suite.js"]),
+    reply("s","owned",["clock.js"],"Keep unchanged")]) expect(approved([marked(marker),other])).toBeUndefined()
+  for (const amended of [{...marker,questionHash:"stale"}, {...marker,files:[]}, {...marker,files:["suite.js"]}]) {
+    expect(approved([marked(amended),reply("s","owned",amended.files)])).toBeUndefined()
+  }
+  expect(debugApproval([user,marked(marker),message("user","next","Yes.")],"next","s")).toBeUndefined()
+})

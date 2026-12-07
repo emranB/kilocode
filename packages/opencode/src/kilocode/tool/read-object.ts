@@ -16,6 +16,7 @@ export namespace KiloReadObject {
   export type File = FileInfo & {
     handle: FileHandle
     read: (limit?: number, signal?: AbortSignal) => Promise<Buffer>
+    page: (offset: number, limit: number, signal?: AbortSignal) => Promise<Buffer>
     sample: (limit: number, signal?: AbortSignal) => Promise<Buffer>
     stream: (signal?: AbortSignal) => Readable
   }
@@ -49,7 +50,7 @@ export namespace KiloReadObject {
     return info satisfies FileInfo
   })
 
-  async function bytes(handle: FileHandle, limit?: number, signal?: AbortSignal) {
+  async function bytes(handle: FileHandle, limit?: number, signal?: AbortSignal, start = 0) {
     const chunks: Buffer[] = []
     const size = 64 * 1024
     const cap = limit === undefined ? Number.MAX_SAFE_INTEGER : limit
@@ -57,7 +58,7 @@ export namespace KiloReadObject {
     while (offset < cap) {
       signal?.throwIfAborted()
       const buffer = Buffer.allocUnsafe(Math.min(size, cap - offset))
-      const result = await handle.read(buffer, 0, buffer.length, offset)
+      const result = await handle.read(buffer, 0, buffer.length, start + offset)
       if (result.bytesRead === 0) break
       chunks.push(buffer.subarray(0, result.bytesRead))
       offset += result.bytesRead
@@ -112,6 +113,7 @@ export namespace KiloReadObject {
             ...info,
             handle,
             read: (limit, signal) => bytes(handle, limit, signal),
+            page: (offset, limit, signal) => bytes(handle, limit, signal, offset),
             sample: (limit, signal) => bytes(handle, limit, signal),
             stream: (signal) => {
               const stream = Readable.from(chunks(handle, signal))

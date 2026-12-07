@@ -8,6 +8,7 @@ interface Msg {
   branchName?: string
   sessionId?: string
   turnId?: string
+  inline?: boolean
   login?: boolean
 }
 
@@ -15,7 +16,7 @@ interface Ctx {
   post: (msg: unknown) => void
   openAgentManager: () => Thenable<unknown>
   openAdvancedWorktree: () => Thenable<unknown>
-  openChanges: (sessionId?: string, turnId?: string) => Thenable<unknown>
+  openChanges: (sessionId?: string, turnId?: string, inline?: boolean) => Thenable<unknown>
   openProfile: (login?: boolean) => Thenable<unknown>
   currentSessionId?: string
   createWorktree?: (baseBranch?: string, branchName?: string) => Promise<void>
@@ -57,7 +58,7 @@ export async function handleSidebarWorktreeMessage(message: Msg, ctx: Ctx) {
   }
 
   if (message.type === "openChanges") {
-    await ctx.openChanges(ctx.currentSessionId, message.turnId)
+    await ctx.openChanges(ctx.currentSessionId, message.turnId, message.inline)
     return true
   }
 

@@ -8,10 +8,19 @@ import { KiloSessionOverflow } from "@/kilocode/session/overflow" // kilocode_ch
 
 const COMPACTION_BUFFER = 20_000
 
+export function ollamaActionReserve(context: number, output: number) {
+  return Math.min(output, Math.max(1, Math.min(2048, Math.floor(context / 8))))
+}
+
 export function usable(input: { cfg: ConfigV1.Info; model: Provider.Model; outputTokenMax?: number }) {
   const context = input.model.limit.context
   if (context === 0) return 0
 
+  if (input.model.providerID === "ollama") {
+    const output = ProviderTransform.maxOutputTokens(input.model, input.outputTokenMax)
+    const reserve = input.cfg.compaction?.reserved ?? ollamaActionReserve(context, output)
+    return Math.max(0, Math.min(context, input.model.limit.input ?? context) - reserve)
+  }
   const reserved =
     input.cfg.compaction?.reserved ??
     Math.min(COMPACTION_BUFFER, ProviderTransform.maxOutputTokens(input.model, input.outputTokenMax))

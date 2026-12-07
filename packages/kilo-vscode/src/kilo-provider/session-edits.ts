@@ -11,6 +11,19 @@ function value(input: unknown): string | undefined {
   return typeof input === "string" && input.length > 0 ? input : undefined
 }
 
+/** A preview may show an incomplete replacement, but only against an exact anchor. */
+export function previewEdit(tool: string, input: Record<string, unknown>, original: string): string | undefined {
+  if (tool === "write") return typeof input.content === "string" ? input.content : undefined
+  if (tool !== "edit" || typeof input.oldString !== "string" || !input.oldString || typeof input.newString !== "string")
+    return undefined
+  const before = input.oldString
+  const after = input.newString
+  if (input.replaceAll === true) return original.includes(before) ? original.replaceAll(before, () => after) : undefined
+  const offset = original.indexOf(before)
+  if (offset < 0 || original.indexOf(before, offset + before.length) >= 0) return undefined
+  return original.slice(0, offset) + after + original.slice(offset + before.length)
+}
+
 function files(part: Record<string, unknown>): string[] {
   const state = record(part.state)
   if (part.type !== "tool" || state?.status !== "completed") return []

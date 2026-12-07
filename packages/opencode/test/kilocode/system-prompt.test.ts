@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { SystemPrompt } from "../../src/session/system"
+import { directoryName } from "../../src/kilocode/session/directory-lookup"
 import { environmentDetails } from "../../src/kilocode/editor-context"
 import { KiloSessionPrompt } from "../../src/kilocode/session/prompt"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -192,6 +193,38 @@ describe("environmentDetails", () => {
     const result = environmentDetails({}, new Date("2026-08-24T12:34:56.123Z"))
 
     expect(result).toContain("Message time: 2026-08-24T12:34:56Z")
+  })
+})
+
+describe("standalone workspace directory questions", () => {
+  const part = { type: "text", text: "what is the present working directory?" } as MessageV2.TextPart
+  test("recognizes literal workspace folder lookups and leaves actions and other locations to the model", () => {
+    expect(directoryName([{ ...part, text: "Locate Empty-Folder in this workspace." }])).toBeUndefined()
+    expect(directoryName([{ ...part, text: "Locate Empty-Folder folder in this workspace." }])).toBe("Empty-Folder")
+    for (const text of [
+      "Run pwd using the shell tool",
+      "Find the ../outside directory in this workspace",
+      "Find the sample folder in my home directory",
+      "Find the sample folder in this workspace and delete it",
+    ]) expect(directoryName([{ ...part, text }])).toBeUndefined()
+    expect(directoryName([part, part])).toBeUndefined()
+  })
+
+  test.each(["what is predent dir", "What is my current folder?", "What dir am I in?"])(
+    "recognizes a standalone directory question: %s",
+    (text) => expect(KiloSessionPrompt.asksWorkingDirectory([{ ...part, text }])).toBe(true),
+  )
+  test.each(["What is the parent directory?", "What is a directory?", "What is the current folder of the server?"])(
+    "leaves distinct questions to the model: %s",
+    (text) => expect(KiloSessionPrompt.asksWorkingDirectory([{ ...part, text }])).toBe(false),
+  )
+  test("recognizes a plain question and preserves compound requests and attachments", () => {
+    expect(KiloSessionPrompt.asksWorkingDirectory([part])).toBe(true)
+    expect(KiloSessionPrompt.asksWorkingDirectory([{ ...part, text: "What's my CWD?" }])).toBe(true)
+    expect(KiloSessionPrompt.asksWorkingDirectory([{ ...part, text: "What is the current working directory of the server?" }])).toBe(false)
+    expect(KiloSessionPrompt.asksWorkingDirectory([{ ...part, text: part.text + " Then list the files." }])).toBe(false)
+    expect(KiloSessionPrompt.asksWorkingDirectory([part, part])).toBe(false)
+    expect(KiloSessionPrompt.asksWorkingDirectory([{ ...part, synthetic: true }])).toBe(false)
   })
 })
 

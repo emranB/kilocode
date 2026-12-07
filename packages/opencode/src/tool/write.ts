@@ -63,7 +63,7 @@ export const WriteTool = Tool.define(
           if (exists && contentOld === contentNew && desiredBom === source.bom) {
             return {
               title: path.relative(instance.worktree, filepath),
-              metadata: { filepath, exists, diagnostics: {}, diff: "", filediff: buildFileDiff(filepath, contentOld, contentNew) },
+              metadata: { filepath, exists, unchanged: true, confirmedExistingContent: true, diagnostics: {}, diff: "", filediff: buildFileDiff(filepath, contentOld, contentNew) },
               output: "No change. This file already contains the requested content. Move to the next unfinished file or run the relevant check.",
             }
           }
@@ -82,7 +82,7 @@ export const WriteTool = Tool.define(
           })) {
             return {
               title: path.relative(instance.worktree, filepath),
-              metadata: { filepath, exists, diagnostics: {}, diff: "", filediff: buildFileDiff(filepath, contentOld, contentOld) },
+              metadata: { filepath, exists, unchanged: true, confirmedExistingContent: false, diagnostics: {}, diff: "", filediff: buildFileDiff(filepath, contentOld, contentOld) },
               output: "Repeated write skipped. Read or verify the current file before changing it again, or continue with the next unfinished file.",
             }
           }
@@ -136,6 +136,8 @@ export const WriteTool = Tool.define(
               diagnostics: filterDiagnostics(diagnostics, [normalizedFilepath]), // kilocode_change
               filepath,
               exists: exists,
+              unchanged: false,
+              confirmedExistingContent: false,
               diff, // kilocode_change
               filediff, // kilocode_change
             },

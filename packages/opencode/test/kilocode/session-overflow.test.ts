@@ -792,3 +792,11 @@ describe("Kilo preflight compaction", () => {
     ).toBe(true)
   })
 })
+
+test("Ollama post-step compaction reserves an action instead of the maximum generation allowance", () => {
+  const mdl = { ...model({ context: 32768, output: 32768 }), providerID: "ollama" } as Provider.Model
+  expect(usable({ cfg: cfg(), model: mdl })).toBe(30720)
+  expect(isOverflow({ cfg: cfg(), model: mdl, tokens: tokens(10516) })).toBe(false)
+  expect(isOverflow({ cfg: cfg(), model: mdl, tokens: tokens(30720) })).toBe(true)
+  expect(usable({ cfg: cfg({ reserved: 4096 }), model: mdl })).toBe(28672)
+})

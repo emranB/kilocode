@@ -19,6 +19,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { isOverflow as overflow, usable } from "./overflow"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 // kilocode_change start
+import { KiloSessionMessageOrder } from "@/kilocode/session/message-order"
 import { KiloSessionPromptQueue } from "@/kilocode/session/prompt-queue"
 import { KiloCompactionPayloadRecovery } from "@/kilocode/session/compaction-payload-recovery"
 import { KiloCompactionChunks } from "@/kilocode/session/compaction-chunks"
@@ -393,7 +394,8 @@ const layer = Layer.effect(
           }
         | undefined
       // kilocode_change start - false is preflight replay; undefined disables replay
-      if (input.overflow !== undefined) {
+      const protectLatest = input.auto && userMessage.model.providerID === "ollama"
+      if (!protectLatest && input.overflow !== undefined) {
         const idx = input.messages.findIndex((m) => m.info.id === input.parentID)
         for (let i = idx - 1; i >= 0; i--) {
           const msg = input.messages[i]
@@ -435,7 +437,12 @@ const layer = Layer.effect(
       const previousSummary = prior.at(-1)?.summary
       // kilocode_change start
       const available = history.filter((_, index) => !hidden.has(index))
-      const selected = replay
+      // A native context rejection may include tool schemas or an unfinished
+      // tool turn. Keep the actual user instruction and everything after it.
+      const protectedIndex = protectLatest ? KiloSessionMessageOrder.latestInstructionIndex(available) : -1
+      const selected = protectedIndex >= 0
+        ? { head: available.slice(0, protectedIndex), tail_start_id: available[protectedIndex].info.id }
+        : replay
         ? { head: available, tail_start_id: undefined }
         : yield* select({ messages: available, cfg, model })
       // kilocode_change end
@@ -507,6 +514,18 @@ const layer = Layer.effect(
           created: Date.now(),
         },
       }
+      // kilocode_change start - only older turns can be compacted
+      if (protectLatest && !selected.head.length) {
+        msg.error = new SessionV1.ContextOverflowError({
+          message: "The current request, tools and active turn exceed the Ollama context. Increase the model context or shorten the request.",
+        }).toObject()
+        msg.finish = "error"
+        msg.time.completed = Date.now()
+        yield* session.updateMessage(msg)
+        yield* events.publish(Session.Event.Error, { sessionID: input.sessionID, error: msg.error })
+        return "stop"
+      }
+      // kilocode_change end
       yield* session.updateMessage(msg)
       const processor = yield* processors.create({
         assistantMessage: msg,
@@ -689,7 +708,7 @@ const layer = Layer.effect(
             })
             KiloSessionPromptQueue.retarget(input.sessionID, continueMsg.id) // kilocode_change - expose auto-continue to scope()
             const text =
-              (input.overflow
+              (input.overflow && !protectLatest // kilocode_change
                 ? "The previous request exceeded the provider's size limit due to large media attachments. The conversation was compacted and media files were removed from context. If the user was asking about attached images or files, explain that the attachments were too large to process and suggest they try again with smaller or fewer files.\n\n"
                 : "") +
               "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."

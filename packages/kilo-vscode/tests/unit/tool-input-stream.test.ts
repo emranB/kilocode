@@ -33,6 +33,20 @@ function setup() {
 }
 
 describe("ToolInputStream", () => {
+  test("delivers growing edit text to the editor even when the chat line count stays the same", async () => {
+    const contents: unknown[] = []
+    const pushed: PartUpdate[] = []
+    const stream = new ToolInputStream((update) => pushed.push(update), (_, input) => contents.push(input.newString))
+    stream.track(part("edit", "pending"))
+    stream.delta({ callID: "call_1", delta: '{"filePath":"src/a.ts","oldString":"before","newString":"a' })
+    await wait()
+    stream.delta({ callID: "call_1", delta: "fter" })
+    await wait()
+    expect(contents).toEqual(["a", "after"])
+    expect(pushed).toHaveLength(1)
+    stream.dispose()
+  })
+
   test("turns streamed input into one pending part update per interval", async () => {
     const { pushed, stream } = setup()
     stream.track(part("write", "pending"))

@@ -1,6 +1,6 @@
 import { Effect, Fiber, Stream } from "effect" // kilocode_change - Fiber
 import os from "os"
-import { createWriteStream } from "node:fs"
+import { appendFile } from "node:fs/promises" // kilocode_change
 import * as Tool from "./tool"
 import path from "path"
 import { containsPath, type InstanceContext } from "../project/instance-context"
@@ -20,6 +20,7 @@ import { ShellID } from "./shell/id"
 import * as Truncate from "./truncate"
 import { Plugin } from "@/plugin"
 import { normalizeUrls } from "@/kilocode/util/url" // kilocode_change
+import { packageCommand } from "@/kilocode/session/package-check"
 import { CommandTimeout } from "@/kilocode/command-timeout" // kilocode_change
 import { heredocs } from "@/kilocode/tool/shell-heredoc" // kilocode_change
 import { unparsed } from "@/kilocode/tool/shell-unparsed" // kilocode_change
@@ -38,6 +39,12 @@ const KILL_AFTER = "3 seconds" // kilocode_change
 const CWD = new Set(["cd", "chdir", "popd", "pushd", "push-location", "set-location"])
 const FILES = new Set([
   ...CWD,
+  // kilocode_change start - check external paths for directory listings too
+  "ls",
+  "dir",
+  "gci",
+  "get-childitem",
+  // kilocode_change end
   "rm",
   "cp",
   "mv",
@@ -560,40 +567,18 @@ export const ShellTool = Tool.define(
     ) {
       const limits = yield* trunc.limits()
       const keep = limits.maxBytes * 2
-      let full = ""
+      // kilocode_change start - retain raw pipe bytes before decoding the preview
+      const file = yield* trunc.write("")
+      const decoder = new TextDecoder()
+      let byteLength = 0
+      let drainTimedOut = false
+      // kilocode_change end
       let last = ""
       const list: Chunk[] = []
       let used = 0
-      let file = ""
-      let sink: ReturnType<typeof createWriteStream> | undefined
       let cut = false
       let expired = false
       let aborted = false
-
-      const closeSink = Effect.fnUntraced(function* () {
-        const stream = sink
-        if (!stream) return
-        sink = undefined
-        if (stream.destroyed || stream.closed) return
-        yield* Effect.promise(
-          () =>
-            new Promise<void>((resolve) => {
-              let settled = false
-              const done = () => {
-                if (settled) return
-                settled = true
-                stream.off("close", done)
-                stream.off("error", done)
-                stream.off("finish", done)
-                resolve()
-              }
-              stream.once("close", done)
-              stream.once("error", done)
-              stream.once("finish", done)
-              stream.end(done)
-            }),
-        ).pipe(Effect.catch(() => Effect.void))
-      })
 
       yield* ctx.metadata({
         metadata: {
@@ -603,7 +588,6 @@ export const ShellTool = Tool.define(
 
       const code: number | null = yield* Effect.scoped(
         Effect.gen(function* () {
-          yield* Effect.addFinalizer(closeSink)
           // kilocode_change start - POSIX provides an owned process group after the shell exits
           const child = cmd(input.shell, input.command, input.cwd, input.env)
           const handle = yield* spawner.spawn(process.platform === "win32" ? child : SpawnExit.attach(child))
@@ -611,7 +595,12 @@ export const ShellTool = Tool.define(
 
           const reader = yield* Effect.forkScoped(
             // kilocode_change - keep the fiber so trailing output can be drained
-            Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
+            // kilocode_change start - await disk writes for backpressure and preserve arbitrary bytes
+            Stream.runForEach(handle.all, (bytes) => Effect.gen(function* () {
+              yield* Effect.promise(() => appendFile(file, bytes))
+              byteLength += bytes.byteLength
+              const chunk = decoder.decode(bytes, { stream: true })
+              // kilocode_change end
               const size = Buffer.byteLength(chunk, "utf-8")
               list.push({ text: chunk, size })
               used += size
@@ -624,37 +613,12 @@ export const ShellTool = Tool.define(
 
               last = preview(last + chunk)
 
-              if (file) {
-                sink?.write(chunk)
-              } else {
-                full += chunk
-                if (Buffer.byteLength(full, "utf-8") > limits.maxBytes) {
-                  return trunc.write(full).pipe(
-                    Effect.andThen((next) =>
-                      Effect.sync(() => {
-                        file = next
-                        cut = true
-                        sink = createWriteStream(next, { flags: "a" })
-                        full = ""
-                      }),
-                    ),
-                    Effect.andThen(
-                      ctx.metadata({
-                        metadata: {
-                          output: last,
-                        },
-                      }),
-                    ),
-                  )
-                }
-              }
-
-              return ctx.metadata({
+              yield* ctx.metadata({ // kilocode_change
                 metadata: {
                   output: last,
                 },
               })
-            }),
+            })), // kilocode_change
           )
 
           const abort = Effect.callback<void>((resume) => {
@@ -683,7 +647,7 @@ export const ShellTool = Tool.define(
 
           // kilocode_change start - drain buffered output after foreground exit, but do not
           // keep waiting if a descendant still holds a pipe open.
-          yield* Fiber.await(reader).pipe(Effect.timeout("3 seconds"), Effect.ignore)
+          yield* Fiber.join(reader).pipe(Effect.timeout("3 seconds"), Effect.catchTag("TimeoutError", () => Effect.sync(() => { drainTimedOut = true })))
           // kilocode_change end
 
           return exit.kind === "exit" ? exit.code : null
@@ -699,19 +663,20 @@ export const ShellTool = Tool.define(
         )
         // kilocode_change end
       }
+      if (code !== null && code !== 0) meta.push(`Command failed with exit code ${code}. Shell: ${input.shell}. Working directory: ${input.cwd}.`)
       if (aborted) meta.push("User aborted the command")
-      const raw = list.map((item) => item.text).join("")
+      // kilocode_change start
+      if (drainTimedOut) meta.push("Command output capture incomplete: a descendant kept the pipe open")
+      const raw = list.map((item) => item.text).join("") + decoder.decode()
+      // kilocode_change end
       const end = tail(raw, limits.maxLines, limits.maxBytes)
       if (end.cut) cut = true
-      if (!file && end.cut) {
-        file = yield* trunc.write(raw)
-      }
 
       let output = end.text
       if (!output) output = "(no output)"
 
       if (cut && file) {
-        output = `...output truncated...\n\nFull output saved to: ${file}\n\n` + output
+        output = `...output truncated...\n\nFull output saved to: ${file} (read by lines or use byteOffset and byteLimit for exact base64 pages)\n\n` + output // kilocode_change
       }
 
       if (meta.length > 0) {
@@ -722,9 +687,11 @@ export const ShellTool = Tool.define(
         metadata: {
           output: last || preview(output),
           exit: code,
+          ...(expired ? { timedOut: true } : {}),
           description: input.description, // kilocode_change
           truncated: cut,
-          ...(cut && file ? { outputPath: file } : {}),
+          outputPath: file, // kilocode_change - authoritative raw byte stream
+          byteLength, // kilocode_change
         },
         output,
       }
@@ -751,7 +718,8 @@ export const ShellTool = Tool.define(
               if (params.timeout !== undefined && params.timeout < 0) {
                 throw new Error(`Invalid timeout value: ${params.timeout}. Timeout must be a positive number.`)
               }
-              const timeout = CommandTimeout.clamp(params.timeout ?? defaultTimeoutMs).timeout // kilocode_change
+              const install = packageCommand(params.command, cwd)?.kind === "install"
+              const timeout = CommandTimeout.clamp(params.timeout ?? flags.bashDefaultTimeoutMs ?? (install ? 600_000 : defaultTimeoutMs)).timeout // kilocode_change
               const sandboxed = ctx.extra?.["sandboxed"] === true
               yield* permission.ask(ctx, {
                 command: params.command,

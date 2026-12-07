@@ -18,7 +18,7 @@ export type EditorContext = Types.DeepMutable<Schema.Schema.Type<typeof EditorCo
 export function staticEnvLines(ctx?: EditorContext): string[] {
   const lines: string[] = []
   if (ctx?.shell) {
-    lines.push(`  Default shell: ${ctx.shell}`)
+    lines.push(`  Editor terminal shell: ${ctx.shell}`)
   }
   return lines
 }

@@ -107,6 +107,24 @@ const withGitConfigGlobal = <A, E, R>(config: string, self: Effect.Effect<A, E, 
   )
 
 it.instance(
+  "tracks an explicitly enabled workspace without creating a .git directory",
+  () => Effect.gen(function* () {
+    const tmp = yield* TestInstance
+    const snapshot = yield* Snapshot.Service
+    yield* write(path.join(tmp.directory, "shadow.txt"), "before\n")
+    const before = yield* snapshot.track()
+    expect(before).toBeTruthy()
+    yield* write(path.join(tmp.directory, "shadow.txt"), "after\n")
+    const after = yield* snapshot.track()
+    expect(after).toBeTruthy()
+    expect(after).not.toBe(before)
+    expect((yield* snapshot.patch(before!)).files).toContain(fwd(tmp.directory, "shadow.txt"))
+    expect(yield* exists(path.join(tmp.directory, ".git"))).toBe(false)
+  }),
+  { config: { snapshot: true } },
+)
+
+it.instance(
   "tracks deleted files correctly",
   withTrackedSnapshot(({ tmp, snapshot, before }) =>
     Effect.gen(function* () {

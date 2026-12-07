@@ -18,6 +18,7 @@ export function adapterState() {
     currentTextID: undefined as string | undefined,
     currentReasoningID: undefined as string | undefined,
     toolNames: {} as Record<string, string>,
+    invalid: new Map<string, unknown>(), // kilocode_change - SDK stringifies parse errors in the subsequent tool-error
     copilotTotalNanoAiu: undefined as number | undefined,
     files: [] as KiloGeneratedFile.File[], // kilocode_change - model-generated images for the current step
   }
@@ -241,6 +242,7 @@ export function toLLMEvents(
     case "tool-call":
       return Effect.sync(() => {
         state.toolNames[event.toolCallId] = event.toolName
+        if (event.invalid) state.invalid.set(event.toolCallId, event.error) // kilocode_change
         return [
           LLMEvent.toolCall({
             id: event.toolCallId,
@@ -271,12 +273,16 @@ export function toLLMEvents(
       return Effect.sync(() => {
         const name = state.toolNames[event.toolCallId] ?? ("toolName" in event ? event.toolName : "unknown")
         delete state.toolNames[event.toolCallId]
+        // kilocode_change start - restore the SDK parse error associated with this call ID
+        const error = state.invalid.get(event.toolCallId) ?? event.error
+        state.invalid.delete(event.toolCallId)
+        // kilocode_change end
         return [
           LLMEvent.toolError({
             id: event.toolCallId,
             name,
             message: errorMessage(event.error),
-            error: event.error,
+            error, // kilocode_change
             providerMetadata: providerMetadata(event.providerMetadata),
           }),
         ]

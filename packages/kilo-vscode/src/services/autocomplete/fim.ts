@@ -18,6 +18,7 @@ async function generateLocalFim(
   url.pathname = url.pathname.replace(/\/v1\/?$/, "").replace(/\/$/, "") + "/api/generate"
   url.hash = ""
   url.search = ""
+  const fim = modelId === "codegemma:2b-code"
   const deadline = AbortSignal.timeout(45000)
   const response = await fetch(url, {
     method: "POST",
@@ -29,15 +30,30 @@ async function generateLocalFim(
     },
     body: JSON.stringify({
       model: modelId,
-      system: "Complete the code at the cursor. Return only the missing code without Markdown.",
-      prompt: JSON.stringify({ beforeCursor: prefix, afterCursor: suffix }),
-      think: false,
+      ...(fim ? {
+        raw: true,
+        prompt: `<|fim_prefix|>${prefix}<|fim_suffix|>${suffix}<|fim_middle|>`,
+      } : {
+        system: "Complete the code at the cursor. Return only the missing code without Markdown.",
+        prompt: JSON.stringify({ beforeCursor: prefix, afterCursor: suffix }),
+        think: false,
+      }),
       stream: false,
-      options: { temperature: 0, num_predict: 96 },
+      truncate: false,
+      shift: false,
+      options: {
+        temperature: 0, num_predict: 96,
+        ...(fim && { stop: ["<|fim_prefix|>", "<|fim_suffix|>", "<|fim_middle|>", "<|file_separator|>", "<eos>"] }),
+      },
     }),
   })
   if (!response.ok) throw new Error(`Ollama completion failed (HTTP ${response.status})`)
-  const completion = (await response.json()) as { response?: string; prompt_eval_count?: number; eval_count?: number }
+  const completion = (await response.json()) as {
+    response?: string; prompt_eval_count?: number; eval_count?: number; done_reason?: string
+  }
+  if (completion.done_reason === "length" && (completion.eval_count ?? 0) < 96) {
+    throw new Error("Ollama reached its context limit before completing the suggestion")
+  }
   if (typeof completion.response === "string" && !signal?.aborted) onChunk(completion.response)
   return {
     cost: 0,

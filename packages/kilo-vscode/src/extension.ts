@@ -524,6 +524,8 @@ export async function activate(context: vscode.ExtensionContext) {
     void provider.appendReviewComments(comments, autoSend)
   })
   provider.setDiffViewerProvider(diffViewerProvider)
+  context.subscriptions.push(vscode.commands.registerCommand("kilo-code.new.keepInlineReview",
+    (key: string, file?: string) => diffViewerProvider.keepInline(key, file)))
   context.subscriptions.push(diffViewerProvider)
 
   const documentViewerProvider = new DocumentViewerProvider(context.extensionUri, connectionService, {

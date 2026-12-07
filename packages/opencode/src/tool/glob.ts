@@ -102,6 +102,7 @@ export const GlobTool = Tool.define(
             metadata: {
               count: files.length,
               truncated,
+              partial: !!result.partial,
             },
             output: output.join("\n"),
           }

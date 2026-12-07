@@ -1,4 +1,19 @@
-import { verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
+import { affectedBuild, changedHunk, mutationFiles, readBoundaryHint } from "@/kilocode/sovereign/verification-progress"
+import { checkFault } from "@/kilocode/sovereign/check-context"
+import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
+import { PlanFile } from "@/kilocode/plan-file"
+import { parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
+import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
+import * as Focused from "@/kilocode/sovereign/focused" // kilocode_change
+import { browserFailure, type Check, experiment } from "@/kilocode/sovereign/evidence" // kilocode_change
+import { workerVerification } from "@/kilocode/sovereign/worker-verification"
+import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
+import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
+import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
+import { APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, requestsWorkspaceWork, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
+import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
+import { Snapshot } from "@/snapshot" // kilocode_change
 import { existsSync } from "node:fs" // kilocode_change
 import { join as joinPath } from "node:path" // kilocode_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -8,6 +23,11 @@ import path from "path"
 import fs from "node:fs" // kilocode_change
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import os from "os"
+import { pendingPackageChecks } from "@/kilocode/session/package-check"
+import { unchangedMutations, unchangedPath } from "@/kilocode/session/unchanged-mutations"
+import { trackedStop } from "@/kilocode/session/tracked-stop"
+import { pendingEdits, editGuidance, editStatus, observedWorkspacePath } from "@/kilocode/session/edit-recovery" // kilocode_change
+import { directoryName, directoryPath } from "@/kilocode/session/directory-lookup" // kilocode_change
 import { KiloSessionPrompt } from "@/kilocode/session/prompt" // kilocode_change
 import { KiloAttachment } from "@/kilocode/session/attachment" // kilocode_change
 import { unavailable } from "@/kilocode/provider/catalog-recovery" // kilocode_change
@@ -68,6 +88,8 @@ import { LLM } from "./llm"
 import { Shell } from "@opencode-ai/core/shell"
 import { ShellID } from "@/tool/shell/id"
 import { FSUtil } from "@opencode-ai/core/fs-util"
+import { requestedOutcomes, outcomeFindings, outcomeGuidance, outcomeSearch, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
+import { artifactReview, requestsCommandsOnly } from "@/kilocode/session/artifact-review"
 import { Truncate } from "@/tool/truncate"
 import { Image } from "@/image/image"
 import { decodeDataUrl } from "@/util/data-url"
@@ -170,6 +192,7 @@ export const layer = Layer.effect(
     const agents = yield* Agent.Service
     const provider = yield* Provider.Service
     const processor = yield* SessionProcessor.Service
+    const snapshots = yield* Snapshot.Service // kilocode_change
     const compaction = yield* SessionCompaction.Service
     const plugin = yield* Plugin.Service
     const commands = yield* Command.Service
@@ -1558,23 +1581,267 @@ export const layer = Layer.effect(
       let step = 0
       const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
-      // kilocode_change start - run declared project checks at either completion path
-      const verifyTurn = Effect.fnUntraced(function* (lastUser: MessageV2.User, assistantID: MessageID) {
-        if (!existsSync(joinPath(ctx.directory, "sovereign.verify.json"))) return false
+      // kilocode_change start - recover normal desktop coding turns with the native tools and permissions
+      const configured = existsSync(joinPath(ctx.directory, "sovereign.verify.json"))
+      const workerCheck = configured && session.parentID ? workerVerification() : undefined
+      let recovery: ReturnType<typeof Sovereign.recovery> | undefined
+      const failedTierTurns = new Set<string>()
+      const continuedThinking = new Map<string, MessageID>()
+      const exhaustedThinking = new Set<string>()
+      const spentReasoning = new Set<MessageID>()
+      let changedThinkingCheckpoint: string | undefined
+      let actionRetry: string | undefined
+      let debugLookup: string | undefined
+      let debugRead: string | undefined
+      const debugRetries = new Set<string>()
+      const modeFailures = new Map<string, number>()
+      let approvedDebugUser: string | undefined
+      let approvedDebugFiles: string[] = []
+      let pendingDebugQuestion: { id: string; userID: string; files: string[] } | undefined
+      const pendingInspections: string[] = []
+      let projectedTurn: string | undefined
+      let retriedNarratedPlan = false
+      let editRouting: ReturnType<typeof Sovereign.recovery> | undefined
+      let stoppedEdit = false
+      let invalidToolFallbackUsed = false
+      let invalidFinish: string | undefined
+      let unresolvedInvalidTool: string | undefined
+      let stoppedInvalidTool = false
+      const locationLookups = new Set<string>()
+      let stoppedNoChange = false
+      let inspectedNoChange: string | undefined
+      let packageRepairSteps = 0
+      const editAttempts = new Map<string, number>() // kilocode_change
+      let guidance: string | undefined
+      let checkpoint: string | undefined
+      let candidate: string | undefined
+      let failure: string | undefined
+      const cachedChecks = new Map<string, {snapshot: string; check: Check}>()
+      let checked: MessageID | undefined
+      let consumedParallelFailure: PartID | undefined
+      let parallelPlanConsumed = false
+      let dispatchedParallelPlan = false
+      let checkedInitialState = false
+      let inspectionsAfterEdit: number | undefined
+      let pendingProjectCheck: string | undefined
+      let workflowStalled = false
+      let brief = false
+      let strategy: Focused.Strategy | undefined
+      let reason: string | undefined
+      let unchanged: string | undefined
+      let trial: Focused.RejectedTrial | undefined
+      let latestChecks: Check[] = []
+      let buildable: string | undefined
+      let previousFailure: string | undefined
+      let terminal: string | undefined
+      const seen = new Set<string>()
+      const observations = new Set<string>()
+      let initialized = false
+      let original: MessageV2.WithParts | undefined
+      let reset: MessageV2.Assistant | undefined
+      let resetTree: string | undefined
+      let budgetStage = 0
+      const verification = configured ? yield* projectVerification : undefined
+      const spec = experiment() === "focused" ? Focused.scope(ctx.directory, verification?.repair) : undefined
+      const immutableInputs = (yield* config.get()).immutable_inputs
+      const checks = verification?.checks
+      const declared = new Set(checks?.map((check) => check.command))
+      const workerPlan = configured ? yield* parallelPlan : undefined
+      const hasParallelPlan = !!workerPlan
+      const evidence = Sovereign.retryEvidence()
+      const hydratedTasks = new Set<string>()
+      const observe = Effect.fnUntraced(function* (message: MessageV2.WithParts) {
+        evidence.observe(message, ctx.directory, immutableInputs)
+        // Older foreground task records have the child session ID but no structured
+        // handoff. Recover only the invocation inside this recorded call interval.
+        for (const part of message.parts) {
+          if (part.type !== "tool" || part.tool !== "task" || hydratedTasks.has(part.id) ||
+              (part.state.status !== "completed" && part.state.status !== "error")) continue
+          hydratedTasks.add(part.id)
+          const meta = part.state.metadata
+          if (!meta || Array.isArray(meta.workerEdits) || meta.background || meta.parentSessionId !== sessionID ||
+              typeof meta.sessionId !== "string" || !meta.sessionId.startsWith("ses_")) continue
+          const child = yield* sessions.get(SessionID.make(meta.sessionId)).pipe(Effect.catchTag("NotFoundError", () => Effect.succeed(undefined)))
+          if (child?.parentID !== sessionID) continue
+          const history = yield* sessions.messages({sessionID: child.id})
+          const interval = part.state.time
+          const window = history.filter(row => row.info.time.created >= interval.start && row.info.time.created <= interval.end)
+          const requests = window.filter(workerRequest)
+          if (requests.length !== 1) continue
+          const ledger = editReceipts()
+          for (const row of workerTurn(window, requests[0].info.id)) {
+            if (row.info.role === "assistant")
+              ledger.observe(row, row.info.path.cwd)
+          }
+          evidence.importWorkerEdits(ledger.results(16))
+        }
+      })
+      let recoveryPlan = ""
+      let planRevision = ""
+      let changedFiles: string[] = []
+      // A failed tactic is still recorded, even when it no longer owns the next edit.
+      const deniedTargets = new Set<string>()
+      const retiredReplacements = new Set<string>()
+      let redirectEdit: string | undefined
+      const replacementKey = (item: ReturnType<typeof pendingEdits>["pending"][number]) =>
+        JSON.stringify([item.path, item.change.before, item.change.after, item.all])
+      let criteria: ReturnType<typeof requestedOutcomes> = []
+      let reviewFiles = false
+      let searchRoot = ctx.directory
+      const probed = new Set<string>()
+      const challengedOutcomes = new Set<string>()
+      const findingsFor = (messages: MessageV2.WithParts[], user: string) => !reviewFiles || !criteria.length ? [] :
+        outcomeFindings(criteria, messages.filter(message => message.info.role === "assistant" && message.info.parentID === user)
+          .flatMap(message => message.parts.filter((part): part is MessageV2.ToolPart => part.type === "tool")), ctx.directory, immutableInputs)
+      const activeEdits = (messages: MessageV2.WithParts[], user: string) => {
+        const result = pendingEdits(messages, user, ctx.directory)
+        const findings = result.pending.length ? findingsFor(messages, user) : []
+        return { ...result, pending: result.pending.filter(item =>
+          !tacticForOutcome(item.path, item.replacement, findings, ctx.directory) &&
+          !(item.ambiguous && recovery && declared.size) && !deniedTargets.has(item.path) && !retiredReplacements.has(replacementKey(item))) }
+      }
+      let firstCheckpoint: string | undefined
+      let browserReviewOffered = false
+      let outcomeReviewOffered = false
+      let reviewedChecks: string[] = []
+      let artifact: { probe: NonNullable<ReturnType<typeof artifactReview>>; challenged: boolean } | undefined
+
+      const retry = Effect.fnUntraced(function* (diagnostic: string, tree: string | undefined) {
+        if (!recovery) return false
+        if (spec && latestChecks.length && recovery.model?.providerID === "ollama") {
+          const key = latestChecks.find(check => !check.passed)?.evidence?.identity ?? diagnostic
+          if (previousFailure === key || seen.has(JSON.stringify([tree, key]))) strategy = "edit"
+          previousFailure = key
+          seen.add(JSON.stringify([tree, key]))
+          guidance = "Inspect the verified failure and make a correction.\n" + diagnostic.slice(-3600)
+          return true
+        }
+        const failedCheck = latestChecks.find(check => !check.passed)
+        const identity = failedCheck && diagnostic === failure ? Sovereign.checkIdentity(failedCheck, ctx.directory) : diagnostic
+        const action = recovery.fail(JSON.stringify([tree ?? "", identity]))
+        observations.clear()
+        if (recovery.repeated) {
+          const failed = latestChecks.find(check => !check.passed)
+          evidence.notice("check", failed?.name ?? "project verification", failed?.evidence?.detail ?? diagnostic,
+            "Inspect the first failing check" + (failed ? " " + JSON.stringify(failed.name) : "") +
+            (failed?.evidence?.location ? " at " + failed.evidence.location : " using its latest diagnostic") +
+            ". Change the responsible implementation before rerunning it.")
+        }
+        const browser = latestChecks.find(check => !check.passed && browserFailure(check.output))
+        if (action === "stalled" && browser && !browserReviewOffered) {
+          // Give the last approved tier one direct correction opportunity with
+          // the exact locator and observed state before stopping repeated checks.
+          browserReviewOffered = true
+          guidance = "Repair the application directly. Compare the original check's locator with the observed accessible state and the current rendering code. Preserve verification inputs and re-run the check after editing.\n" + diagnostic
+          return true
+        }
+        if (action === "stalled") {
+          workflowStalled = true
+          yield* Effect.logInfo("sovereign recovery stalled", { "session.id": sessionID, model: recovery.model?.modelID })
+          return false
+        }
+        if (action === "handoff") compactionAttempts = 0
+        const direction = action === "requirements"
+          ? "Re-read the task and the failing contract. Change your approach and preserve compatible behavior."
+          : "Inspect the failing behavior and make a focused correction. Keep unrelated changes intact."
+        guidance = (recovery.repeated ? "Repeated attempt at the same checkpoint. Do not repeat that strategy. " : "") + direction + (browser ? " Compare the original browser contract with the current application rendering. Preserve the verification inputs. Use the parent tools directly if delegation exceeds context." : "") + "\n\nLatest verification failure:\n" + diagnostic.slice(-3600)
+        yield* Effect.logInfo("sovereign repair", { "session.id": sessionID, action, model: recovery.model?.modelID })
+        return true
+      })
+
+      const recoverContext = Effect.fnUntraced(function* (message: MessageV2.Assistant) {
+        if (
+          !recovery || !original || message.error?.name !== "ContextOverflowError" ||
+          KiloSessionPromptQueue.hasFollowup(sessionID)
+        ) return false
+        const tree = (yield* snapshots.track({ sessionID, messageID: message.id, snapshotInitialization: "wait" })) ?? candidate
+        if (spec && failure && latestChecks.length && tree && tree === candidate && recovery.model?.providerID === "ollama") {
+          strategy = "edit"
+          reset = message
+          closeReasons.delete(sessionID)
+          return true
+        }
+        const next = recovery.advance()
+        // A fresh context cannot remove fixed schema overhead. On a second
+        // overflow at this snapshot try a smaller projection before stopping.
+        if (!next && reset && tree === resetTree && budgetStage >= 2) return false
+        budgetStage = !next && reset && tree === resetTree ? 2 : 1
+        resetTree = tree
+        reset = message
+        compactionAttempts = 0
+        closeReasons.delete(sessionID)
+        guidance = "The previous context exceeded the model limit. Resume the original request from the current files and preserve existing edits." +
+          (failure ? "\n\nLatest verification failure:\n" + failure.slice(-2400) : "")
+        yield* Effect.logInfo("sovereign context recovery", {
+          "session.id": sessionID, action: next ? "handoff" : "fresh-context", model: recovery.model?.modelID, checkpoint: tree,
+        })
+        return true
+      })
+
+      const verifiedCheck = (messageID: MessageID) => (name: string, command: string) => Effect.gen(function* () {
+        const prior = cachedChecks.get(JSON.stringify([name, command]))
+        if (!prior?.check.passed) return
+        const current = yield* snapshots.track({ sessionID, messageID, snapshotInitialization: "wait" })
+        return current === prior.snapshot ? prior.check : undefined
+      })
+
+      const verifyTurn = Effect.fnUntraced(function* (lastUser: MessageV2.User, assistantID: MessageID,
+        trigger?: "stalled-write" | "after-edit-build" | "after-edit-test" | "after-edit-browser" | "delegated-edits") {
+        const partialName = trigger === "after-edit-build" ? "build" : trigger === "after-edit-test" ? "test" : trigger === "after-edit-browser" ? "browser" : undefined
+        const partial = partialName && checks?.find(check => check.name === partialName)
+        if (lastUser.agent === "plan" || !configured || (!partial && checked === assistantID) || KiloSessionPromptQueue.hasFollowup(sessionID)) return false
         const msgs = yield* MessageV2.filterCompactedEffect(sessionID).pipe(Effect.provideService(Database.Service, database))
         const parts = msgs.filter(({ info }) => info.role === "assistant" && info.parentID === lastUser.id)
           .flatMap((message) => message.parts)
           .filter((part) => part.type === "tool")
         const isVerification = (part: SessionV1.ToolPart) =>
-          part.tool === "background_process" && part.state.input.action === "verify_project"
+          part.tool === "background_process" && part.state.input.action === "verify_project" &&
+          (!part.state.input.phase || (part.state.status === "completed" && part.state.metadata?.checks?.some((check: Check) => !check.passed)))
         const latestVerification = parts.findLastIndex(isVerification)
         const changed = parts.slice(latestVerification + 1).some((part) =>
-          ["write", "edit", "apply_patch", "multiedit"].includes(part.tool) &&
+          (Sovereign.mutationTools.has(part.tool) ||
+            (part.tool === "background_process" && part.state.input.action === "verify_parallel" &&
+              part.state.status === "completed" && part.state.title === "Verified parallel changes applied")) &&
           part.state.status === "completed" &&
-          !/^(No change\.|Repeated write skipped\.)/.test(part.state.output),
+          !unchangedPath(part),
         )
+        for (const message of msgs) {
+          if (message.info.id === lastUser.id || (message.info.role === "assistant" && message.info.parentID === lastUser.id))
+            yield* observe(message)
+        }
         const automaticChecks = parts.filter((part) => isVerification(part) && part.state.input.automatic === true)
-        if (changed && automaticChecks.length < 2) {
+        const confirmedDebug = lastUser.agent === "debug" && approvedDebugUser === lastUser.id
+        const tree = (recovery || confirmedDebug) ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" }) : undefined
+        const changedTree = !!recovery && !!tree && tree !== candidate
+        if (changedTree && candidate) changedThinkingCheckpoint = tree
+        const fromWorker = trigger === "delegated-edits"
+        // A delegated receipt can trigger a parent check only when the parent
+        // observes a changed workspace. It cannot grant a verification pass.
+        if (fromWorker && !changedTree) return false
+        const followBuild = partialName !== "build" && !!tree && pendingProjectCheck === tree
+        if (!partial && !followBuild && !fromWorker && lastUser.agent === "code" && lastUser.model.providerID === "ollama" &&
+            activeEdits(msgs, lastUser.id).pending.some(item => !item.alternative)) return false
+        if (recovery && !changedTree && !changed && !failure) {
+          const rejected = parts.slice(latestVerification + 1).findLast((part) =>
+            part.tool === "background_process" && part.state.input.action === "verify_parallel" &&
+            part.state.status === "completed" && part.state.title === "Isolated parallel changes were not applied",
+          )
+          if (rejected && rejected.id !== consumedParallelFailure && rejected.state.status === "completed") {
+            consumedParallelFailure = rejected.id
+            failure = "The isolated worker plan failed. Continue with a focused edit in this workspace and run the project checks. Do not rerun the same plan at this checkpoint. After an edit changes the checkpoint, the isolated plan can check the edited branch and work on its independent siblings.\n" +
+              rejected.state.output.slice(0, 2600)
+          }
+        }
+        if (recovery && failure && !followBuild && !changedTree && !changed) {
+          checked = assistantID
+          return yield* retry(failure, tree)
+        }
+        const verifyInitialState = recovery && verification?.verifyUnchanged && !checkedInitialState && declared.size > 0
+        if ((changed || changedTree || followBuild || verifyInitialState || (trigger === "stalled-write" && declared.size > 0)) && (recovery || confirmedDebug || automaticChecks.length < 2)) {
+          checkedInitialState = true
+          if (!partial) checked = assistantID
+          if (partialName !== "build") pendingProjectCheck = undefined
+          candidate = tree ?? candidate
           const agent = yield* agents.get(lastUser.agent)
           if (agent) {
             const started = Date.now()
@@ -1582,11 +1849,15 @@ export const layer = Layer.effect(
               id: PartID.ascending(), sessionID, messageID: assistantID,
               type: "tool" as const, tool: "background_process", callID: ulid(),
             }
-            const args = { action: "verify_project", automatic: true }
+            const args = { action: "verify_project", automatic: true, ...(partial ? {phase: partial.name === "build" ? "after-edit" : "after-edit-" + partial.name} : {}) }
             yield* sessions.updatePart({ ...part, state: { status: "running", input: args, time: { start: started } } })
+            // Tool history is chronological; the stored session stream returns newest first.
+            const history = hasParallelPlan
+              ? (yield* MessageV2.stream(sessionID).pipe(Effect.provideService(Database.Service, database))).reverse()
+              : msgs
             const result = yield* verifyProject({
               sessionID, messageID: assistantID, agent: agent.name, callID: part.callID,
-              abort: AbortSignal.any([]), messages: msgs,
+              abort: AbortSignal.any([]), messages: history, extra: { shell: (yield* config.get()).shell, immutableInputs, verifiedCheck: verifiedCheck(assistantID) },
               metadata: (value) => sessions.updatePart({
                 ...part, state: { status: "running", input: args, ...value, time: { start: started } },
               }).pipe(Effect.asVoid),
@@ -1594,13 +1865,132 @@ export const layer = Layer.effect(
                 permission, agents, sessions, agent, session,
                 request: { ...request, sessionID, tool: { messageID: assistantID, callID: part.callID } },
               }).pipe(Effect.asVoid, Effect.orDie),
-            }).pipe(Effect.catchCause((cause) => Effect.succeed({
+            }, partial ? [partial] : checks ?? [], undefined, !!partial).pipe(Effect.onInterrupt(() => sessions.updatePart({ ...part, state: { status: "error",
+              input: args, error: "Verification cancelled", time: { start: started, end: Date.now() } } })),
+              Effect.catchCause((cause) => isInterrupted(cause) ? Effect.interrupt : Effect.succeed({
               title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
             })))
-            yield* sessions.updatePart({
+            const afterCheck = (recovery || confirmedDebug) ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" }) : undefined
+            // A command may change files while running. Keep both boundaries and
+            // do not attribute its outcome to an unverified final snapshot.
+            const testedSnapshot = tree === afterCheck ? tree : undefined
+            const checkedResults = "checks" in result.metadata ? result.metadata.checks : undefined
+            const partialResult = partial && checkedResults?.find(check => check.name === partial.name)
+            if (partial && partialResult && testedSnapshot) {
+              cachedChecks.set(JSON.stringify([partial.name, partial.command]), {snapshot: testedSnapshot, check: partialResult})
+            }
+            const failedCheck = checkedResults?.find(check => !check.passed)
+            const origin = failedCheck && checkFault(failedCheck.name, failedCheck.raw ?? failedCheck.output, ctx.directory)
+            const boundaryHint = readBoundaryHint(origin, parts, ctx.directory)
+            const edits = parts.slice(latestVerification + 1).flatMap(item => {
+              if (item.state.status !== "completed" || !Sovereign.mutationTools.has(item.tool) || unchangedPath(item)) return []
+              const input = item.state.input
+              const file = typeof input.filePath === "string" ? path.relative(ctx.directory, path.resolve(ctx.directory, input.filePath)) : ""
+              const change = typeof input.oldString === "string" && typeof input.newString === "string"
+                ? input.oldString.slice(0, 60) + " → " + input.newString.slice(0, 60) : ""
+              const hunk = changedHunk(item.state.metadata.filediff?.patch ?? item.state.metadata.diff,
+                origin?.file === file ? origin.line : undefined)
+              return [item.tool + " " + file.slice(0, 150) + " [" + item.id + "] " + (hunk || change)]
+            }).slice(-4)
+            const receipt = {
               ...part,
-              state: { ...result, input: args, status: "completed", time: { start: started, end: Date.now() } },
-            })
+              state: { ...result, ...(partial && partialResult?.passed ? { title: "Declared " + partial.name + " passed" } : {}),
+                metadata: { ...result.metadata, testedSnapshot, beforeCheck: tree, afterCheck, edits, ...(boundaryHint && { readBoundaryHint: boundaryHint }), planRevision, model: recovery?.model?.modelID },
+                input: args, status: "completed" as const, time: { start: started, end: Date.now() } },
+            }
+            const historyWithCheck = msgs.map(message => message.info.id === assistantID
+              ? { ...message, parts: [...message.parts, receipt] } : message)
+            const editRecord = pendingEdits(historyWithCheck, lastUser.id, ctx.directory)
+            const supersededEdits = editRecord.superseded.filter(item => item.verificationReceipt === part.id)
+            yield* sessions.updatePart({ ...receipt, state: { ...receipt.state, metadata: { ...receipt.state.metadata, supersededEdits } } })
+            if (recovery) {
+              if ("checks" in result.metadata) evidence.checks(testedSnapshot, recovery.model?.modelID, result.metadata.checks ?? [], edits, ctx.directory)
+              if (firstCheckpoint && tree !== firstCheckpoint) {
+                const patch = yield* snapshots.patch(firstCheckpoint)
+                changedFiles = patch.files.map(file => path.relative(ctx.directory, file))
+              } else changedFiles = []
+              const failed = "checks" in result.metadata && result.metadata.checks?.find((check) => !check.passed)
+              if (failed) {
+                if (testedSnapshot && testedSnapshot === changedThinkingCheckpoint) {
+                  // A different failing checkpoint can benefit from a fresh reasoning attempt.
+                  continuedThinking.clear()
+                  exhaustedThinking.clear()
+                  changedThinkingCheckpoint = undefined
+                }
+                latestChecks = "checks" in result.metadata ? result.metadata.checks ?? [] : []
+                if (spec && latestChecks.some(check => check.evidence?.buildable)) buildable = tree
+                if (spec && failed.evidence?.kind === "backend") {
+                  reason = Sovereign.diagnostic(failed)
+                  terminal = "check-blocked"
+                  return false
+                }
+                failure = [Sovereign.diagnostic(failed), boundaryHint].filter(Boolean).join("\n")
+                return yield* retry(failure, tree)
+              }
+              if (supersededEdits.length) evidence.supersedeEdits(supersededEdits.map(item => item.failureReceipt))
+              const shellChanges = !partial && parts.some(item => item.tool === "bash" && item.state.status === "completed") &&
+                !parts.some(item => Sovereign.mutationTools.has(item.tool) && item.state.status === "completed")
+              // A build-only project has no behavioral verifier. Review a direct change on the
+              // next ordinary model request, while the exact diff and passing receipt are current.
+              const buildOnlyProject = partialName === "build" && checks?.length === 1 && (!editRecord.pending.length || criteria.length > 0)
+              const review = !spec && !session.parentID && lastUser.model.providerID === "ollama" &&
+                !outcomeReviewOffered && testedSnapshot && firstCheckpoint && testedSnapshot !== firstCheckpoint &&
+                checkedResults?.length && checkedResults.every(check => check.passed) && (supersededEdits.length > 0 || shellChanges || buildOnlyProject)
+              if (review) {
+                outcomeReviewOffered = true
+                reviewFiles = criteria.length > 0
+                const lastWorkdir = parts.findLast(part => part.tool === "bash" && part.state.status === "completed" && typeof part.state.input.workdir === "string")?.state.input.workdir
+                if (typeof lastWorkdir === "string") {
+                  const directory = path.resolve(ctx.directory, lastWorkdir)
+                  const relative = path.relative(ctx.directory, directory)
+                  if (relative && !relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)) searchRoot = directory
+                }
+                reviewedChecks = checkedResults.map(check => check.name)
+                const originalRequest = original?.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n") ?? ""
+                const shellCommands = parts.flatMap(part => part.tool === "bash" && part.state.status === "completed" &&
+                  typeof part.state.input.command === "string" ? [part.state.input.command] : [])
+                if (shellChanges && !requestsCommandsOnly(originalRequest, shellCommands)) {
+                  const probe = artifactReview(changedFiles, ctx.directory)
+                  const shell = parts.findLastIndex(part => part.tool === "bash" && part.state.status === "completed")
+                  if (probe && !probe.observed(parts.slice(shell + 1))) artifact = { probe, challenged: false }
+                }
+                actionRetry = "Review the original request against the current project. The passing checks cover only " +
+                  reviewedChecks.join(", ") + ". " +
+                  "Compare each requested outcome, including exact names and displayed text, with the current files or observable behavior. " +
+                  "Use the existing receipts when they show the result. For anything unconfirmed, inspect the relevant artifact and correct discrepancies before finishing. " +
+                  "Distinguish sentence punctuation from literal content, and report any outcome you could not verify."
+                if (artifact) actionRetry += "\nNo resulting artifact has been inspected. Choose the file that controls the requested customization and use a native tool to inspect its contents now. Changed paths include " + artifact.probe.preview
+              }
+              if (partial) {
+                failure = undefined
+                if (testedSnapshot && checks?.some(check => check.name !== partial.name)) {
+                  // A passing scoped check does not settle the full project or a retained worker plan.
+                  pendingProjectCheck = testedSnapshot
+                  inspectionsAfterEdit = 0
+                  observations.clear()
+                }
+                return false
+              }
+              if (result.title === "Project verification passed") {
+                failure = undefined
+                const checkedTree = afterCheck
+                if (checkedTree) {
+                  checkpoint = checkedTree
+                  candidate = checkedTree
+                }
+                yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, model: recovery.model?.modelID, checkpoint })
+              }
+              if (spec) {
+                terminal = result.title === "Project verification passed" ? "verified" : "check-blocked"
+                reason = result.output
+              }
+              return !!review
+            }
+            if (confirmedDebug && failedCheck) {
+              actionRetry = "The registered check still fails after your confirmed repair. Use the native check receipt to correct the cause and verify the changed workspace again.\n" +
+                Sovereign.diagnostic(failedCheck)
+              return true
+            }
             return result.title !== "Project verification passed" && automaticChecks.length === 0
           }
         }
@@ -1619,6 +2009,16 @@ export const layer = Layer.effect(
         // kilocode_change end
         msgs = KiloSessionPromptQueue.scope(sessionID, msgs) // kilocode_change - hide later queued prompts
         msgs = KiloSessionPrompt.trimBeforeLastSummary(msgs) // kilocode_change - trim on any completed summary (e.g. manual /compact against a text user)
+        // kilocode_change start - restart model context without rewriting persisted history
+        if (reset && original) {
+          const pivot = reset
+          msgs = [
+            original,
+            ...msgs.filter(({ info }) => info.time.created > pivot.time.created ||
+              (info.time.created === pivot.time.created && info.id > pivot.id)),
+          ]
+        }
+        // kilocode_change end
 
         // kilocode_change start - select loop state by chronology after retained-tail projection
         const latest = KiloSessionMessageOrder.latest(msgs)
@@ -1628,9 +2028,63 @@ export const layer = Layer.effect(
         if (input.resume && step === 0 && KiloSessionContinuation.target(msgs) !== input.resume) break // kilocode_change
         if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
 
+        // kilocode_change start - resolve a standalone workspace question from the executing session
+        const localQuestion =
+          step === 0 && !input.resume && !session.parentID && !GoalState.active(sessionID) &&
+          lastUser.model.providerID === "ollama" && ["code", "ask", "plan"].includes(lastUser.agent) &&
+          !lastUser.system && lastUser.format?.type !== "json_schema" && lastAssistant?.parentID !== lastUser.id && latest.userMessage
+        const cwdQuestion = localQuestion && KiloSessionPrompt.asksWorkingDirectory(localQuestion.parts)
+        const folder = localQuestion && directoryName(localQuestion.parts)
+        const ownedStop = localQuestion && lastUser.agent === "code" && trackedStop(localQuestion.parts, msgs, sessionID)
+        const directoryCall = folder ? ulid() : undefined
+        // kilocode_change end
         const lastAssistantMsg = msgs.findLast(
           (msg) => msg.info.role === "assistant" && msg.info.id === lastAssistant?.id,
         )
+        // kilocode_change start - limit automated repairs to normal root coding prompts
+        if (!initialized) {
+          initialized = true
+          if (
+            !cwdQuestion && !folder && !session.parentID && !input.resume && !GoalState.active(sessionID) && configured &&
+            lastUser.agent === "code" && lastUser.format?.type !== "json_schema" &&
+            latest.userMessage?.parts.some((part) => part.type !== "text" || !part.synthetic)
+          ) {
+            const route = yield* Sovereign.installed(provider, lastUser.model)
+            recovery = Sovereign.recovery(route)
+            original = latest.userMessage
+            checkpoint = yield* snapshots.track({ sessionID, messageID: lastUser.id, snapshotInitialization: "wait" })
+            candidate = checkpoint
+            firstCheckpoint = checkpoint
+            criteria = requestedOutcomes(original.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n"))
+            reviewFiles = criteria.length > 0
+            const planFile = PlanFile.latest(msgs)
+            const task = original.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n")
+            // Use only plan content already visible to this session. Larger plans
+            // remain available through their original path and normal read tool.
+            const planPath = planFile && path.resolve(ctx.directory, planFile)
+            // Recover the exact last recorded plan write, only if no later edit
+            // invalidated its content. An authorized read remains available by path.
+            const planMutation = planPath && msgs.flatMap(message => message.parts).findLast(part =>
+              part.type === "tool" && part.state.status === "completed" && ["edit", "write"].includes(part.tool) &&
+              typeof part.state.input.filePath === "string" && path.resolve(ctx.directory, part.state.input.filePath) === planPath)
+            const planText = planMutation && planMutation.type === "tool" && planMutation.tool === "write"
+              ? planMutation.state.input.content : undefined
+            const plan = JSON.stringify({task, planFile, planText, checks, parallel: workerPlan, immutableInputs: Object.keys(immutableInputs ?? {})})
+            planRevision = Hash.fast(plan)
+            recoveryPlan = plan
+            if (workerPlan || plan.length > 5000) {
+              const fullPlanPath = yield* truncate.write(plan)
+              recoveryPlan = JSON.stringify({
+                taskPreview: task.slice(0, 1600), planFile, projectPlan: "sovereign.verify.json",
+                fullPlanPath, bytes: Buffer.byteLength(plan), instruction: "Read the original plan by byteOffset/byteLimit for exact content.",
+              })
+            }
+            yield* Effect.logInfo("sovereign workflow started", {
+              "session.id": sessionID, model: recovery.model?.modelID, checkpoint,
+            })
+          }
+        }
+        // kilocode_change end
         // kilocode_change start - compare chronology, not generated IDs
         const userBeforeAssistant =
           latest.userMessage &&
@@ -1670,6 +2124,7 @@ export const layer = Layer.effect(
         // kilocode_change end
 
         if (
+          !strategy && !guidance && !actionRetry && // kilocode_change - the verifier can continue a completed turn
           lastAssistant?.finish &&
           !["tool-calls"].includes(lastAssistant.finish) &&
           lastAssistant.id !== input.resume && // kilocode_change
@@ -1695,7 +2150,16 @@ export const layer = Layer.effect(
 
         step++
 
-        const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
+        const selection = recovery?.model ?? editRouting?.model ?? lastUser.model // kilocode_change
+        const tierTurn = [lastUser.id, selection.providerID, selection.modelID].join("/")
+        if (lastAssistant?.parentID === lastUser.id && lastAssistant.modelID === selection.modelID &&
+            msgs.find(message => message.info.id === lastAssistant.id)?.parts.some(part => part.type === "tool" &&
+              (part.state.status === "error" || unchangedPath(part) || (part.state.status === "completed" &&
+                (part.state.metadata.workerVerificationFailed === true || (Array.isArray(part.state.metadata.checks) && part.state.metadata.checks.some(check => check?.passed === false))))))) {
+          failedTierTurns.add(tierTurn)
+        }
+        const recoveryThinking = thinkModeEnabled() && !exhaustedThinking.has(tierTurn) && (!!recovery?.recovering || failedTierTurns.has(tierTurn))
+        const model = yield* getModel(selection.providerID, selection.modelID, sessionID)
         const task = tasks.pop()
 
         if (task?.type === "subtask") {
@@ -1723,6 +2187,10 @@ export const layer = Layer.effect(
           // setting a terminal error on the summary message: either a
           // ContextOverflowError or the empty-summary APIError; surface as turn error
           if (result === "stop") {
+            const failed = yield* sessions.findMessage(sessionID, (message) =>
+              message.info.role === "assistant" && message.info.error?.name === "ContextOverflowError")
+            if (Option.isSome(failed) && failed.value.info.role === "assistant" &&
+                (yield* recoverContext(failed.value.info))) continue
             closeReasons.set(sessionID, "error")
             break
           }
@@ -1732,10 +2200,15 @@ export const layer = Layer.effect(
 
         if (
           lastFinished &&
-          lastFinished.summary !== true &&
+          !strategy && lastFinished.summary !== true && // kilocode_change
           (yield* compaction.isOverflow({ tokens: lastFinished.tokens, model }))
         ) {
           // kilocode_change start
+          if (spec && failure && latestChecks.length && recovery?.model?.providerID === "ollama" && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+              candidate && candidate === (yield* snapshots.track({ sessionID, messageID: lastFinished.id, snapshotInitialization: "wait" }))) {
+            strategy = "edit"
+            continue
+          }
           const guard = KiloSessionPrompt.guardCompactionAttempt({
             sessionID,
             attempts: compactionAttempts,
@@ -1747,6 +2220,7 @@ export const layer = Layer.effect(
             // message whose size tipped us past the compaction cap.
             yield* sessions.updateMessage(lastFinished)
             yield* events.publish(Session.Event.Error, { sessionID, error: guard.error })
+            if (yield* recoverContext(lastFinished)) continue
             break
           }
           compactionAttempts++
@@ -1754,7 +2228,7 @@ export const layer = Layer.effect(
           yield* compaction.create({
             sessionID,
             agent: lastUser.agent,
-            model: lastUser.model,
+            model: selection,
             auto: true,
             overflow: false,
           }) // kilocode_change
@@ -1771,11 +2245,15 @@ export const layer = Layer.effect(
         }
         const maxSteps = agent.steps ?? Infinity
         const isLastStep = step >= maxSteps
-        msgs = yield* SessionReminders.apply({ messages: msgs, agent, session }).pipe(
-          Effect.provideService(RuntimeFlags.Service, flags),
-          Effect.provideService(FSUtil.Service, fsys),
-          Effect.provideService(Session.Service, sessions),
-        )
+        // kilocode_change start - factual replies do not enter the plan workflow
+        if (!cwdQuestion) {
+          msgs = yield* SessionReminders.apply({ messages: msgs, agent, session }).pipe(
+            Effect.provideService(RuntimeFlags.Service, flags),
+            Effect.provideService(FSUtil.Service, fsys),
+            Effect.provideService(Session.Service, sessions),
+          )
+        }
+        // kilocode_change end
 
         const msg: MessageV2.Assistant = {
           id: MessageID.ascending(),
@@ -1783,7 +2261,7 @@ export const layer = Layer.effect(
           role: "assistant",
           mode: agent.name,
           agent: agent.name,
-          variant: lastUser.model.variant,
+          variant: selection.variant, // kilocode_change
           path: { cwd: ctx.directory, root: ctx.worktree },
           cost: 0,
           tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -1802,6 +2280,21 @@ export const layer = Layer.effect(
           msg.time.completed = Date.now()
           yield* sessions.updateMessage(msg)
         })
+        // kilocode_change start - no model or tool is needed to report the known directory
+        if (cwdQuestion) {
+          yield* Effect.uninterruptible(Effect.gen(function* () {
+            const end = Date.now()
+            yield* sessions.updatePart({
+              type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+              text: msg.path.cwd, time: { start: msg.time.created, end },
+            })
+            msg.time.completed = end
+            msg.finish = "stop"
+            yield* sessions.updateMessage(msg)
+          }))
+          break
+        }
+        // kilocode_change end
         const handle = yield* processor
           .create({
             assistantMessage: msg,
@@ -1812,7 +2305,80 @@ export const layer = Layer.effect(
           })
           .pipe(Effect.onInterrupt(() => finalize))
 
-        const outcome: "break" | "continue" = yield* Effect.gen(function* () {
+        // kilocode_change start - fresh scoped model input, with the normal processor and verification permissions
+        if (strategy && spec && recovery && original && checks?.length) {
+          const diagnose = candidate !== undefined && candidate === unchanged
+          const started = Date.now()
+          const part = { id: PartID.ascending(), sessionID, messageID: msg.id, type: "tool" as const,
+            tool: "background_process", callID: ulid() }
+          const args = { action: "verify_project", automatic: true, strategy, candidate }
+          const snapshot = () => snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" })
+          const tool: Tool.Context = {
+            sessionID, messageID: msg.id, agent: agent.name, callID: part.callID, messages: [], abort: AbortSignal.any([]),
+            metadata: value => sessions.updatePart({ ...part, state: { status: "running", input: args, ...value, time: { start: started } } }).pipe(Effect.asVoid),
+            ask: request => KiloSessionPrompt.askPermission({ permission, agents, sessions, agent, session,
+              request: { ...request, sessionID, tool: { messageID: msg.id, callID: part.callID } } }).pipe(Effect.asVoid, Effect.orDie),
+          }
+          yield* tool.metadata({ title: "Preparing focused repair" })
+          const result = yield* Focused.attempt({
+            spec, worktree: ctx.worktree, strategy, ctx: tool, checks, previous: latestChecks, reason, trial, brief, diagnose, snapshot, fingerprint: candidate,
+            requirement: original.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n"),
+            superseded: () => KiloSessionPromptQueue.hasFollowup(sessionID),
+            diff: () => checkpoint && candidate ? snapshots.diffFile(checkpoint, candidate, path.relative(ctx.worktree, path.join(ctx.directory, spec.file)))
+              .pipe(Effect.map(file => file?.patch ?? "")) : Effect.succeed(""),
+            generate: Effect.fnUntraced(function* (content: string) {
+              const outcome = yield* handle.process({ recoveryThinking, user: { ...lastUser, model: selection }, agent, sessionID, model,
+                permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [], tools: {},
+                messages: [{ role: "user", content }], scopedEditSchema: Focused.responseSchema(spec.file, diagnose) })
+              if (handle.message.error) return yield* Effect.fail(new Error(handle.message.error.name))
+              if (outcome === "compact" && !handle.message.finish) return yield* Effect.fail(new Error("Focused input exceeds model context."))
+              if (handle.message.finish !== "stop") return ""
+              const parts = yield* MessageV2.parts(msg.id).pipe(Effect.provideService(Database.Service, database))
+              return parts.flatMap(part => part.type === "text" && !part.ignored ? [part.text] : []).join("")
+            }),
+          }).pipe(Effect.catchCause(cause => isInterrupted(cause) ? Effect.interrupt :
+            Effect.succeed({ status: "blocked" as const, reason: String(Cause.squash(cause)) })),
+            Effect.onInterrupt(() => sessions.updatePart({ ...part, state: { status: "error", input: args,
+              error: "Repair cancelled", time: { start: started, end: Date.now() } } }).pipe(Effect.andThen(finalize))))
+          handle.message.time.completed ??= Date.now()
+          handle.message.finish ??= "stop"
+          yield* sessions.updateMessage(handle.message)
+          yield* sessions.updatePart({ ...part, state: { status: "completed", input: args, title: "Focused repair " + result.status,
+            output: result.reason, metadata: result, time: { start: started, end: Date.now() } } })
+          yield* Effect.logInfo("sovereign focused repair", { "session.id": sessionID, model: model.id, strategy, candidate,
+            failure: previousFailure, result: result.status, buildable })
+          if (result.status === "context") {
+            brief = true
+            reason = result.reason
+            closeReasons.delete(sessionID)
+            continue
+          }
+          brief = false
+          trial = "trial" in result ? result.trial : undefined
+          if ("tree" in result && result.tree) candidate = result.tree
+          unchanged = "unchanged" in result && result.unchanged ? candidate : undefined
+          guidance = undefined
+          reason = result.reason.slice(-2400)
+          if (result.status === "verified" || result.status === "progress") buildable = candidate
+          if (result.status === "verified") {
+            yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, model: model.id, checkpoint: candidate })
+            terminal = "verified"
+          } else if (result.status === "blocked") terminal = "repair-blocked"
+          else if (result.status === "progress" && result.checks) {
+            latestChecks = result.checks
+            failure = reason
+            previousFailure = latestChecks.find(check => !check.passed)?.evidence?.identity
+            strategy = "edit"
+          } else if (strategy === "edit") strategy = "contract"
+          else if (recovery.advance()) {
+            strategy = "edit"
+            yield* Effect.logInfo("sovereign repair", { "session.id": sessionID, action: "handoff", model: recovery.model?.modelID })
+          } else terminal = "repeated-failure"
+          if (terminal) break
+          continue
+        }
+        // kilocode_change end
+        const outcome: "break" | "continue" | "retry" = yield* Effect.gen(function* () {
           const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
           const namedAgentTypes = lastUserMsg?.parts.flatMap((p) => (p.type === "agent" ? [p.name] : [])) ?? [] // kilocode_change
           const promptOps = yield* ops(sessionID) // kilocode_change
@@ -1828,7 +2394,30 @@ export const layer = Layer.effect(
               )
             : undefined
           // kilocode_change end
+          const workerCatalog = model.providerID === "ollama" && process.env.SOVEREIGN_PARALLEL_MODULE
+            ? (yield* provider.list())[model.providerID]?.models : undefined
+          const controlledMode = agent.native && (agent.name === "code" || agent.name === "debug" || agent.name === "plan") &&
+            selection.providerID === "ollama" && !session.parentID && !input.resume && !lastUser.system &&
+            lastUser.format?.type !== "json_schema" ? agent.name : undefined
+          // Schema recovery also applies to ordinary Code tasks without project checks.
+          const standaloneToolRecovery = controlledMode === "code" && !configured && !GoalState.active(sessionID)
+          if (controlledMode === "debug" && approvedDebugUser !== lastUser.id) {
+            const approval = debugApproval(msgs, lastUser.id, sessionID)
+            if (approval) {
+              approvedDebugUser = lastUser.id
+              approvedDebugFiles = approval.files
+            }
+          }
+          const guidedMode = controlledMode === "plan" || controlledMode === "debug"
+          const diagnosing = controlledMode === "debug" && approvedDebugUser !== lastUser.id
           const tools = yield* SessionTools.resolve({
+            diagnosticChecks: diagnosing || (controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length) ? declared : undefined,
+            approvedScope: controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length ? { directory: ctx.directory, files: approvedDebugFiles } : undefined,
+            retainedWorkerGuidance: evidence.workerGuidance(),
+            parallelModelContexts: Object.fromEntries(Object.values(workerCatalog ?? {}).map(entry => [entry.id, entry.limit.context])),
+            verifiedCheck: verifiedCheck(handle.message.id),
+            preserveCheckBoundary: !!recovery && !!failure && latestChecks.some(check => check.passed),
+            workerCheck: workerCheck && checks ? { guard: workerCheck, checks, directory: ctx.directory, checkpoint: snapshots.track({ sessionID, messageID: handle.message.id, snapshotInitialization: "wait" }) } : undefined,
             agent,
             session,
             model,
@@ -1884,7 +2473,13 @@ export const layer = Layer.effect(
             instruction.system().pipe(Effect.orDie),
             sys.mcp(agent, session.permission),
           ])
-          let modelMsgs = yield* MessageV2.toModelMessagesEffect(msgs, model).pipe(
+          const modelInput = () => {
+            if (!recovery) return msgs
+            const projected = spentReasoning.size ? msgs.map(message => spentReasoning.has(message.info.id)
+              ? { ...message, parts: message.parts.filter(part => part.type !== "reasoning") } : message) : msgs
+            return Sovereign.dedupeObservations(projected)
+          }
+          let modelMsgs = yield* MessageV2.toModelMessagesEffect(modelInput(), model).pipe(
             Effect.provideService(Database.Service, database),
           )
           const size = Buffer.byteLength(JSON.stringify(modelMsgs))
@@ -1892,7 +2487,7 @@ export const layer = Layer.effect(
             // prune marks cleared outputs on msgs, so re-convert only when it cleared something
             const cleared = yield* compaction.prune({ sessionID, reason: "payload-limit", messages: msgs })
             if (cleared > 0)
-              modelMsgs = yield* MessageV2.toModelMessagesEffect(msgs, model).pipe(
+              modelMsgs = yield* MessageV2.toModelMessagesEffect(modelInput(), model).pipe(
                 Effect.provideService(Database.Service, database),
               )
             const nextSize = cleared > 0 ? Buffer.byteLength(JSON.stringify(modelMsgs)) : size
@@ -1910,18 +2505,150 @@ export const layer = Layer.effect(
           ]
           const format = lastUser.format ?? { type: "text" as const }
           if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
+          // kilocode_change start - use native tasks and deliver verified failure context
+          const offerParallelPlan = workerPlan && !parallelPlanConsumed && !session.parentID &&
+            selection.providerID === "ollama" && agent.name === "code" && format.type === "text" && tools.background_process &&
+            !msgs.some(message => message.info.role === "assistant" && message.info.parentID === lastUser.id &&
+              message.parts.some(part => part.type === "tool" && part.state.status === "completed" &&
+                (Sovereign.mutationTools.has(part.tool) || part.tool === "task" ||
+                  (part.tool === "background_process" && part.state.input.action === "verify_parallel"))))
+          if (offerParallelPlan) {
+            system.push("This project declares an isolated worker plan. Compare its scopes with the user's request. When the scopes implement the requested work, call background_process with action verify_parallel before editing or delegating. It runs the scoped workers and checks their combined changes. For other requests, continue with the applicable tools.")
+          } else if (recovery && tools.task) system.push(Sovereign.parallel)
+          const tracked = lastUser.model.providerID === "ollama" && agent.name === "code" && format.type === "text"
+            ? activeEdits(msgs, lastUser.id) : undefined
+          const pending = tracked?.pending.at(-1)
+          const repairKey = pending && JSON.stringify([lastUser.id, selection.providerID, selection.modelID, replacementKey(pending)])
+          const lookupKey = pending && lastUser.id + ":" + pending.path
+          const search = pending?.missing && pending.search && !pending.searched && !pending.blocked &&
+            lookupKey && !locationLookups.has(lookupKey) && tools.glob ? pending.search : undefined
+          if (search && lookupKey) locationLookups.add(lookupKey)
+          const candidatePath = pending?.missing && pending.candidates.length === 1 ? pending.candidates[0] : undefined
+          const readKey = candidatePath && JSON.stringify([lastUser.id, pending?.path, candidatePath])
+          const candidateRead = candidatePath && readKey && !locationLookups.has(readKey) && !pending?.inspected.has(candidatePath) && !pending?.blocked && tools.read
+            ? { id: ulid(), input: { filePath: candidatePath, limit: 120 } } : undefined
+          if (candidateRead && readKey) locationLookups.add(readKey)
+          const attempts = repairKey ? (editAttempts.get(repairKey) ?? 0) + (search || candidateRead ? 0 : 1) : 0
+          if (repairKey) editAttempts.set(repairKey, attempts)
+          const failedBuild = failure && latestChecks.find(check => check.name === "build" && !check.passed)
+          const compilerFault = failedBuild ? checkFault(failedBuild.name, failedBuild.raw ?? failedBuild.output,
+            ctx.directory, candidate, failedBuild.command) : undefined
+          const compilerGuidance = compilerFault?.parser && "Current compiler failure in " + compilerFault.file + ":" +
+            compilerFault.line + ". " + compilerFault.detail + "\n" + compilerFault.parser.source + "\n" + compilerFault.parser.caret +
+            "\nInspect the accepted edit around this line, correct the syntax, and rerun the build. Prior edit rejections are history."
+          const reread = compilerGuidance ? undefined : candidateRead ?? (pending && !pending.missing && !pending.read && attempts === 1
+            ? { id: ulid(), input: { filePath: pending.path, offset: pending.change.offset, limit: 60 } } : undefined)
+          const packageFailures = tracked ? pendingPackageChecks(msgs, lastUser.id, ctx.directory) : []
+          if (packageFailures.length) packageRepairSteps++
+          const packageGuidance = packageFailures.length
+            ? "The package command failed. Inspect its diagnostics, correct the underlying issue, and retry the same command in its working directory through the normal tool. A dev server cannot confirm a production build.\n" + packageFailures.join("\n")
+            : undefined
+          const noChange = agent.name === "code" && format.type === "text" ? unchangedMutations(msgs, lastUser.id) : undefined
+          const inspectNoChange = noChange && noChange.first !== inspectedNoChange
+          if (inspectNoChange) inspectedNoChange = noChange.first
+          const noChangeGuidance = noChange && `Repeated writes changed nothing in ${JSON.stringify(noChange.file)}. Use the project check or directory listing to identify the next unfinished requirement. Choose a different action and verify its result.`
+          const governed = configured && selection.providerID === "ollama" && format.type === "text" && !spec
+          if (governed) for (const message of msgs) {
+            if (message.info.id === lastUser.id || (message.info.role === "assistant" && message.info.parentID === lastUser.id))
+              yield* observe(message)
+          }
+          if (tracked?.replays.length) evidence.supersedeEdits(tracked.replays.map(row => row.failureReceipt))
+          const replay = tracked?.replays.at(-1)
+          const replayAction = replay && !pending && !evidence.hasEditFailure && failure
+            ? "The repeated edit was already installed at " + replay.snapshot + " (accepted " + replay.replacementReceipt +
+              ", rejected replay " + replay.failureReceipt + "). Address the current failed check using a different change."
+            : undefined
+          const parserEdit = governed && tools.edit && candidate && evidence.parserEdit(candidate)
+          const currentParserEdit = parserEdit && candidate === (yield* snapshots.track({
+            sessionID, messageID: msg.id, snapshotInitialization: "wait",
+          })) ? parserEdit : undefined
+          const parserAction = currentParserEdit && "The current compiler points to this occurrence. The following exact native edit preserves its observed neighbors. Inspect the change and submit it if it addresses the failure: " + JSON.stringify(currentParserEdit)
+          const correction = parserAction ?? compilerGuidance ?? replayAction ?? redirectEdit ?? (pending && editGuidance(pending)) ?? guidance ?? noChangeGuidance ??
+            (evidence.hasEditFailure ? evidence.nextEditAction : undefined)
+          const current = governed && correction && evidence.hasEditFailure
+            ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : candidate
+          const taskText = latest.userMessage?.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n") ?? ""
+          const alternate = redirectEdit || (pending && editGuidance(pending)) || (evidence.hasEditFailure && evidence.nextEditAction)
+          const nextAction = [correction, !parserAction && !compilerGuidance && alternate && !correction?.includes(alternate) ? alternate : undefined].filter(Boolean).join("\n")
+          const continuity = governed && correction ? evidence.render(recoveryPlan || taskText.slice(0, 2400), planRevision || Hash.fast(taskText),
+            ctx.directory, firstCheckpoint, current, changedFiles, nextAction, Object.keys(tools), Math.min(11000, Math.floor(model.limit.context * (budgetStage > 1 ? 0.12 : budgetStage ? 0.2 : 0.4)))) : undefined
+          const findings = findingsFor(msgs, lastUser.id)
+          const unresolved = findings.filter(item => !item.passed)
+          const toProbe = tools.grep && !reread && !search && unresolved.find(item => !item.observed &&
+            !probed.has(outcomeSearch(item)) && Permission.evaluate("grep", outcomeSearch(item), agent.permission, session.permission ?? []).action === "allow")
+          const fieldSearch = toProbe ? { id: ulid(), input: { path: searchRoot, pattern: outcomeSearch(toProbe), limit: 24 } } : undefined
+          if (fieldSearch) probed.add(fieldSearch.input.pattern)
+          const outcomeStatus = unresolved.length ? "Requested outcomes at this checkpoint:\n" + outcomeGuidance(findings) +
+            "\nUse the source location or locate the responsible artifact, compare the whole requested value, and correct each pending outcome before finishing." : undefined
+          const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
+            noChangeGuidance !== correction && noChangeGuidance, packageGuidance,
+            pending && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, outcomeStatus].filter(Boolean).join("\n")
+          guidance = undefined
+          if (!fieldSearch) actionRetry = undefined
+          // kilocode_change end
+          let handledGuard = false
+          let rejectedThisStep = false
+          let exhaustedInvalidGuard = false
+          const previousInvalidTool = unresolvedInvalidTool
+          const localParallel = offerParallelPlan && !dispatchedParallelPlan && requestedParallelPlan(taskText, workerPlan) ? ulid() : undefined
+          if (localParallel) dispatchedParallelPlan = true
+          const lookup = debugLookup && { id: ulid(), input: { path: ctx.directory, pattern: debugLookup } }
+          debugLookup = undefined
+          const nativeDecision = pendingDebugQuestion?.userID === lastUser.id ? pendingDebugQuestion : undefined
+          pendingDebugQuestion = undefined
+          const promisedRead = pendingInspections.shift() ?? debugRead
+          debugRead = undefined
           const result = yield* handle.process({
+            recoveryThinking,
+            recoverInvalidTool: (recovery || standaloneToolRecovery) && !spec && agent.name === "code" && selection.providerID === "ollama" && format.type === "text"
+              ? ({tool, fields, error, guardReached}) => {
+                if (KiloSessionPromptQueue.hasFollowup(sessionID)) return false
+                rejectedThisStep = true
+                unresolvedInvalidTool = error.slice(0, 1600)
+                const occurrences = evidence.invalidTool(tool, fields, error, selection.modelID)
+                if (guardReached && !handledGuard) {
+                  if (!recovery?.advance()) {
+                    if (invalidToolFallbackUsed) {
+                      if (!standaloneToolRecovery && !declared.size) return false
+                      exhaustedInvalidGuard = true
+                    }
+                    invalidToolFallbackUsed = true
+                  }
+                  handledGuard = true
+                }
+                const alternate = tool === "task" && offerParallelPlan
+                  ? "If the declared isolated plan matches this task, use background_process with action verify_parallel."
+                  : "Continue the unresolved task directly using an applicable tool from the available definitions."
+                guidance = (occurrences > 1 ? "Repeated invalid tool attempt. Choose a different permitted strategy. " : "") +
+                  "The tool call failed input validation and did not execute. " + error.slice(0, 1600) +
+                  "\nCorrect the rejected fields using the tool definition, or take a different permitted action. " + alternate
+                return true
+              } : undefined,
             // kilocode_change start - keep Ask/Plan tool filtering hardened against session allows
-            user: lastUser,
+            user: { ...lastUser, model: selection },
             agent,
             permission: KiloSessionPrompt.guardPermissions({ agent, session }),
             // kilocode_change end
             sessionID,
             parentSessionID: session.parentID,
+            localQuestion: nativeDecision ? { id: nativeDecision.id, input: { questions: [{ header: "Diagnosis approval",
+              question: decisionQuestion(nativeDecision.files), custom: false, options: [
+                { label: APPLY_DIAGNOSIS, description: "Authorize the displayed repair and its permitted verification." },
+                { label: DECLINE_DIAGNOSIS, description: "End this investigation without applying the proposed repair." },
+              ] }] } } : undefined,
+            localParallel,
+            localGrep: fieldSearch,
+            localGlob: lookup || (search ? { id: ulid(), input: search } : undefined),
+            localStop: ownedStop ? { callID: ulid(), processID: ownedStop } : undefined,
+            localRead: promisedRead ? { id: ulid(), input: { filePath: promisedRead } } : directoryCall ? { id: directoryCall, input: { filePath: ctx.directory } } : reread ??
+              (inspectNoChange && !declared.size ? { id: ulid(), input: { filePath: path.dirname(noChange.file) } } : undefined), // kilocode_change
+            holdEditReport: !!previousInvalidTool || (!!noChange && !noChange.verified) || !!ownedStop || !!pending || packageFailures.length > 0, // kilocode_change
             system,
             messages: [
+              ...(offerParallelPlan ? [{ role: "user" as const, content: "Project context from sovereign.verify.json. These branches describe work available for a matching request:\n" + parallelScope(workerPlan) }] : []),
               ...modelMsgs,
               ...KiloSessionContinuation.context(!!input.resume && step === 1), // kilocode_change
+              ...(feedback ? [{ role: "user" as const, content: feedback }] : []), // kilocode_change
               ...(isLastStep ? [{ role: "user" as const, content: MAX_STEPS_PROMPT }] : []), // kilocode_change - avoid provider-incompatible assistant prefill
             ],
             tools,
@@ -1929,12 +2656,509 @@ export const layer = Layer.effect(
             toolChoice: format.type === "json_schema" ? "required" : undefined,
             // kilocode_change start - provider-reported context size feeds the output-token cap
             // (see KiloLLM.capOutputTokens); summaries and trailing unfinished assistants invalidate it.
+            recoveryBudgetStage: governed ? budgetStage : undefined,
             reportedContextTokens: KiloSessionOverflow.baseline({
               assistant: lastAssistant,
               finished: lastFinished,
             }),
             // kilocode_change end
           })
+
+          // Debug investigates with the original tool permissions and returns to the user for diagnosis approval.
+          if (controlledMode && (guidedMode || (!terminal && !outcomeReviewOffered && requestsWorkspaceWork(taskText))) &&
+              !isLastStep && result === "continue" && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            if (nativeDecision) {
+              const response = parts.find(part => part.type === "tool" && part.tool === "question" && part.callID === nativeDecision.id)
+              if (response?.type === "tool" && response.state.status === "completed" && !response.state.metadata.dismissed &&
+                  response.state.metadata.answers?.length === 1 && response.state.metadata.answers[0]?.length === 1 &&
+                  response.state.metadata.answers[0][0] === APPLY_DIAGNOSIS) {
+                approvedDebugUser = lastUser.id
+                approvedDebugFiles = nativeDecision.files
+                actionRetry = "The user approved the displayed repair. Apply it with the permitted editing tool, then run the registered verification."
+                return "continue" as const
+              }
+              const end = Date.now()
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: "The proposed repair was not approved.", time: { start: end, end } })
+              handle.message.finish = "stop"
+              handle.message.time.completed = end
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
+            const failed = parts.findLast(part => part.type === "tool" && part.state.status === "error")
+            if (guidedMode && failed?.type === "tool" && failed.state.status === "error") {
+              const state = turnEvidence(msgs, lastUser.id)
+              const key = JSON.stringify([controlledMode, state.key, failed.tool, failed.state.input, failed.state.error])
+              const attempts = (modeFailures.get(key) ?? 0) + 1
+              modeFailures.set(key, attempts)
+              if (attempts >= 3) {
+                const now = Date.now()
+                handle.message.finish = "stop"
+                handle.message.time.completed = now
+                yield* sessions.updateMessage(handle.message)
+                yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: "repeated-failure", mode: controlledMode })
+                yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                  text: "Stopped after the same tool action failed three times without new evidence. " + failed.state.error,
+                  time: { start: now, end: now } })
+                return "break" as const
+              }
+              if (attempts === 2)
+                actionRetry = "The same action failed twice. Choose a different permitted diagnostic using the recorded evidence, or report the precise blocker."
+            }
+            if (guidedMode && debugShellDenial(parts)) {
+              const allowed = [...declared].filter(command =>
+                Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action === "allow")
+              actionRetry = (actionRetry ? actionRetry + "\n" : "") + "Project rules denied that exact shell command. Use permitted native search and read tools for inspection. " +
+                "Put progress updates in assistant text." + (allowed.length ? "\nAllowed registered checks:\n" + allowed.join("\n") : "")
+            } else if (handle.message.finish === "stop") {
+              const answer = visibleText(parts)
+              const decision = diagnosing && !parts.some(part => part.type === "tool") &&
+                pendingDiagnosis(answer, taskText, sessionID, lastUser.id, handle.message.id, msgs, ctx.directory)
+              if (decision) {
+                const textPart = parts.findLast(part => part.type === "text" && !part.synthetic && part.text.trim())
+                if (textPart?.type === "text") {
+                  const native = decision.evidenceReady && tools.question &&
+                    Permission.evaluate("question", "*", agent.permission, session.permission ?? []).action === "allow"
+                  if (native) {
+                    const callID = ulid()
+                    yield* sessions.updatePart({...textPart, metadata: {...textPart.metadata, diagnosisDecision: {...decision, transport: "native", callID}}})
+                    pendingDebugQuestion = { id: callID, userID: lastUser.id, files: decision.files }
+                    actionRetry = "Request the user's decision before applying the proposed repair."
+                    return "continue" as const
+                  }
+                  const prompt = decision.evidenceReady ? "\n\n" + decisionQuestion(decision.files) : ""
+                  yield* sessions.updatePart({...textPart, text: textPart.text + prompt, metadata: {...textPart.metadata, diagnosisDecision: {
+                    ...decision, transport: "chat", questionHash: Hash.fast(answer + prompt) }}})
+                  return "break" as const
+                }
+              }
+              // A bracketed action trace is prose, not an executed tool. Project only
+              // concrete reads named in both the user's task and that trace.
+              const inspections = narratedInspections(parts, taskText)
+              const unread = tools.read ? inspections.filter(file => {
+                const full = path.resolve(ctx.directory, file)
+                return !debugRetries.has("projected-read:" + full) &&
+                  Permission.evaluate("read", path.relative(ctx.worktree, full), agent.permission, session.permission ?? []).action === "allow" &&
+                  !msgs.some(message => message.info.role === "assistant" && message.info.parentID === lastUser.id &&
+                    message.parts.some(part => part.type === "tool" && part.tool === "read" && part.state.status === "completed" &&
+                      typeof part.state.input.filePath === "string" && path.resolve(ctx.directory, part.state.input.filePath) === full))
+              }) : []
+              if (unread.length) {
+                projectedTurn = lastUser.id
+                for (const file of unread) {
+                  const full = path.resolve(ctx.directory, file)
+                  debugRetries.add("projected-read:" + full)
+                  pendingInspections.push(full)
+                }
+                actionRetry = "The described tool actions were text. Use the actual native read receipts before continuing."
+                return "continue" as const
+              }
+              const receipt = unansweredDebugReceipt(parts, msgs, lastUser.id)
+              if (receipt && !debugRetries.has(receipt.key)) {
+                debugRetries.add(receipt.key)
+                const allowed = !receipt.checked && tools.bash && checks?.filter(check =>
+                  Permission.evaluate("bash", check.command, agent.permission, session.permission ?? []).action === "allow")
+                const check = allowed && (allowed.find(check => check.name === "test") ?? allowed[0])
+                actionRetry = "Your last response contained no answer or tool call after the completed native receipt: " + receipt.label +
+                  ". Use its recorded result to answer the user's request. If evidence is still missing, perform a relevant diagnostic now." +
+                  (check ? "\nFor requested verification, a permitted registered check is: bash " + JSON.stringify({command: check.command}) : "") +
+                  (controlledMode === "plan" ? "\nContinue planning. Save the implementation-ready plan and submit it for native review, or ask one necessary planning question." :
+                   diagnosing ? "\nWhen the evidence supports a diagnosis, state it and explicitly ask the user to confirm before applying a fix." :
+                     "\nContinue the requested work and verify the change before reporting completion.")
+                return "continue" as const
+              }
+              const file = guidedMode && openingDebugLookup(parts, taskText)
+              if (file && !debugRetries.has("opening") && tools.glob &&
+                  Permission.evaluate("glob", file, agent.permission, session.permission ?? []).action === "allow" &&
+                  !msgs.some(message => message.info.role === "assistant" && message.info.parentID === lastUser.id &&
+                    message.parts.some(part => part.type === "tool"))) {
+                debugRetries.add("opening")
+                debugLookup = file
+                actionRetry = "Use the native workspace discovery receipt to carry out the requested investigation."
+                return "continue" as const
+              }
+              const next = guidedMode && nextDebugInspection(parts, msgs, lastUser.id, ctx.directory)
+              if (next && !debugRetries.has(next.key)) {
+                debugRetries.add(next.key)
+                if (next.file && tools.read &&
+                    Permission.evaluate("read", path.relative(ctx.worktree, next.file), agent.permission, session.permission ?? []).action === "allow") {
+                  debugRead = next.file
+                }
+                actionRetry = controlledMode === "plan" ? "Complete the announced inspection with permitted tools and continue planning." : next.direction
+                return "continue" as const
+              }
+              const reply = visibleText(parts)
+              const hasTool = parts.some(part => part.type === "tool")
+              const awaitingAnswer = awaitsModeDecision(reply)
+              const action = requestsWorkspaceWork(taskText)
+              const state = !hasTool && !awaitingAnswer && (action || (!diagnosing && controlledMode === "debug")) &&
+                turnEvidence(msgs, lastUser.id)
+              const needsPlan = controlledMode === "plan" && !!state && !PlanFile.latest(msgs.filter(m =>
+                m.info.role === "assistant" && m.info.parentID === lastUser.id))
+              const needsDebug = controlledMode === "debug" && !!state && (diagnosing || !state.modified || state.verified === false)
+              const needsCode = controlledMode === "code" && projectedTurn === lastUser.id && !!state && !state.modified &&
+                !state.verified && /^\s*(?:please\s+)?(?:repair|fix|implement|create|update|modify|add|build|write)\b/i.test(taskText) &&
+                !msgs.some(m => m.info.role === "assistant" && m.info.parentID === lastUser.id && m.parts.some(part =>
+                  part.type === "tool" && part.tool === "bash" && part.state.status === "completed"))
+              const stage = state && (needsPlan || needsDebug || needsCode || inspections.length) && !receipt && !next && !file
+                ? [controlledMode, state.key, approvedDebugUser === lastUser.id].join(":") : undefined
+              if (stage && !debugRetries.has(stage)) {
+                debugRetries.add(stage)
+                actionRetry = needsPlan
+                  ? "The current planning request still needs a reviewable plan or a user decision. Inspect the relevant evidence, then save the complete plan at " +
+                    "the user-specified permitted plan path, or " + Session.plan(session, ctx) + " when no path was specified, and call plan_exit if available. If a material decision is unresolved, ask the user directly."
+                  : diagnosing
+                    ? "The requested investigation is still open. Use a permitted diagnostic to establish the cause, then present the evidence and ask the user to confirm before making a fix."
+                    : "Carry out the requested repair with native tools, then run the permitted project checks and report the result."
+                return "continue" as const
+              }
+              if (stage && inspections.length && !debugRetries.has("tool-choice:" + stage) &&
+                  (tools.read || tools.edit || tools.write || tools.plan_exit)) {
+                debugRetries.add("tool-choice:" + stage)
+                actionRetry = "No new native action was recorded. Use a real available tool with all of its required arguments. " +
+                  (needsPlan ? "Write the full plan to the permitted plan path and submit it for review." :
+                    diagnosing ? "Inspect new diagnostic evidence, or present the diagnosis for confirmation." :
+                      "Make the requested change using an exact native edit and run the registered verification.")
+                return "continue" as const
+              }
+              if (receipt || next || stage || (file && debugRetries.has("opening"))) {
+                const end = Date.now()
+                yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: "repeated-failure", mode: controlledMode })
+                yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                  text: controlledMode === "code" ? "The model returned no visible follow-up. The requested work remains unverified." :
+                    controlledMode === "plan" ? "Planning stopped before the plan was submitted for review." :
+                    !diagnosing ? "The confirmed repair stopped before verified completion." :
+                    receipt ? "The model returned no visible follow-up after " + receipt.label + ". A diagnosis is still pending." :
+                    "The investigation stopped before a diagnosis was confirmed.", time: { start: end, end } })
+              }
+            }
+          }
+
+          // Permission rejection, cancellation, provider errors and compaction keep their native exits.
+          // Recoverable tool failures in a governed turn share the same checkpoint-aware stop policy.
+          const canRecoverTactic = governed && recovery && declared.size > 0 && result === "continue" &&
+            !handle.message.error && !["content-filter", "error"].includes(handle.message.finish ?? "") &&
+            !KiloSessionPromptQueue.hasFollowup(sessionID)
+          const canRecoverStandaloneTool = standaloneToolRecovery && result === "continue" && !handle.message.error &&
+            !["content-filter", "error"].includes(handle.message.finish ?? "") && !KiloSessionPromptQueue.hasFollowup(sessionID)
+          const recoverTactic = Effect.fnUntraced(function* (detail: string, direction: string, identity = detail) {
+            if (!recovery) return "break" as const
+            const tree = yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" })
+            const count = evidence.interruption(tree, selection.modelID, detail)
+            const action = recovery.fail(JSON.stringify([tree, identity]))
+            if (count > 1) evidence.notice("retry", "current action", detail, direction)
+            reason = detail
+            if (action === "stalled") {
+              terminal = "repeated-failure"
+              return "break" as const
+            }
+            if (action === "handoff") compactionAttempts = 0
+            guidance = (count > 1 ? "Repeated attempt at the same checkpoint. Do not repeat that strategy. " : "") +
+              detail + "\n" + direction
+            return "continue" as const
+          })
+          const continued = continuedThinking.get(tierTurn)
+          if (continued) spentReasoning.add(continued)
+          if (canRecoverTactic && recoveryThinking && agent.options.adaptiveThinking === true &&
+              handle.message.finish === "length" && !handledGuard) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            if (Sovereign.exhaustedReasoning(parts, rejectedThisStep)) {
+              // Give this tier one continuation with its reasoning and normal output
+              // allowance. A second cutoff reserves the next allowance for action.
+              if (continued) {
+                exhaustedThinking.add(tierTurn)
+                spentReasoning.add(handle.message.id)
+              } else continuedThinking.set(tierTurn, handle.message.id)
+              const plan = offerParallelPlan ? 'If the declared worker scopes match the task, call background_process with {"action":"verify_parallel"}. ' : ""
+              const edit = tools.edit ? "For edit, supply filePath, a short exact oldString, and a small complete newString." :
+                "Use the available tool definition and provide every required field."
+              const next = continued ? "Return one complete native tool call now." :
+                "Continue from the previous reasoning. Conclude it briefly and reserve the remaining output for one complete native tool call."
+              actionRetry = "The previous reasoning reached the output limit before a tool action completed. " + next + " " + plan + edit
+              if (rejectedThisStep && unresolvedInvalidTool) actionRetry += "\nRejected input: " + unresolvedInvalidTool.slice(0, 400)
+              else if (failure) guidance = "Continue from the latest public check.\n" + failure.slice(-1200)
+              return "continue" as const
+            }
+          }
+          if (exhaustedInvalidGuard && (canRecoverTactic || canRecoverStandaloneTool)) {
+            terminal = "repeated-failure"
+            reason = "Invalid tool calls continued after the repeated-attempt warning and the offered permitted alternative. " + unresolvedInvalidTool
+            return "break" as const
+          }
+          if (rejectedThisStep) {
+            invalidFinish = handle.message.finish
+            if (canRecoverTactic || canRecoverStandaloneTool) {
+              if (invalidFinish === "length") guidance = [guidance, "The provider reached its output limit. Use one small, complete tool call."].filter(Boolean).join(" ")
+              return "continue" as const
+            }
+          }
+          if (canRecoverTactic && failure && !previousInvalidTool && !rejectedThisStep) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const executed = parts.filter(part => part.type === "tool")
+            if (executed.length && executed.every(part => part.tool === "read" && part.state.status === "completed")) {
+              yield* observe({ info: handle.message, parts })
+              const snapshot = parts.findLast(part => part.type === "step-finish")?.snapshot
+              const paths = executed.map(part => typeof part.state.input.filePath === "string"
+                ? path.relative(ctx.directory, path.resolve(ctx.directory, part.state.input.filePath)).replaceAll("\\", "/") : "")
+              if (evidence.testedFailure(snapshot) && paths.every(file => file && evidence.fullyRepeatedRead(file, snapshot))) {
+                const target = [...new Set(paths)].sort().join(", ")
+                const detail = "The read of " + target + " added no new source lines at this checkpoint."
+                const direction = "Use the source already observed for one small permitted correction, or inspect a different implementation path implicated by the public caller."
+                evidence.notice("observation", target, detail, direction)
+                const next = yield* recoverTactic(detail, direction)
+                // This read added no evidence. Another automatic check would count a
+                // second retry for the same model action and hide its repeated signature.
+                return next === "break" ? next : "retry" as const
+              }
+            }
+          }
+          if (canRecoverTactic && !previousInvalidTool && !rejectedThisStep && handle.message.finish === "length" && failure) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            if (!parts.some(part => part.type === "tool" && part.state.status === "completed")) {
+              return yield* recoverTactic("The provider reached its output limit while a public check remained unresolved.",
+                "Use one small, complete permitted tool action grounded in the current public failure.")
+            }
+          }
+          if (previousInvalidTool && !rejectedThisStep && !handle.message.error && result !== "compact") {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            if (parts.some(part => part.type === "tool" && part.state.status === "completed" && !unchangedPath(part))) unresolvedInvalidTool = undefined
+            else if (canRecoverTactic) {
+              const latestError = parts.findLast(part => part.type === "tool" && part.state.status === "error")
+              const latest = latestError?.type === "tool" && latestError.state.status === "error" ? latestError.state.error : undefined
+              const detail = "The rejected tool call did not execute. " + previousInvalidTool +
+                (invalidFinish === "length" ? " The provider reached its output limit during that attempt." : "") +
+                " No subsequent tool action made progress." + (latest ? " Latest tool error: " + latest : "")
+              if (pending) retiredReplacements.add(replacementKey(pending))
+              return yield* recoverTactic(detail, redirectEdit ??
+                "Take a different permitted action. Search for the failing behavior, read a bounded section of its implementation" +
+                (pending ? " in " + pending.path : "") + ", then use one small complete edit with a unique exact anchor or a permitted patch. Verify the change.")
+            }
+            else if (canRecoverStandaloneTool && !invalidToolFallbackUsed) {
+              invalidToolFallbackUsed = true
+              guidance = "The rejected tool call did not execute. " + previousInvalidTool +
+                "\nComplete the requested action with a valid native tool call, or choose a different permitted action that makes observable progress."
+              return "continue" as const
+            }
+            else {
+              stoppedInvalidTool = true
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: "The rejected tool call did not execute, and no subsequent tool action completed. Task completion remains unverified.\n" + previousInvalidTool })
+              return "break" as const
+            }
+          }
+          if (canRecoverTactic && recovery) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const ambiguous = parts.findLast(part => part.type === "tool" && part.tool === "edit" &&
+              part.state.status === "error" && /Found multiple matches for oldString/i.test(part.state.error))
+            if (ambiguous?.type === "tool" && ambiguous.state.status === "error" &&
+                typeof ambiguous.state.input.filePath === "string" && typeof ambiguous.state.input.oldString === "string" &&
+                !parts.some(part => part.type === "tool" && part.state.status === "completed" &&
+                  Sovereign.mutationTools.has(part.tool) && !unchangedPath(part))) {
+              const target = path.relative(ctx.directory, path.resolve(ctx.directory, ambiguous.state.input.filePath))
+              const anchor = Hash.fast(ambiguous.state.input.oldString.replaceAll("\r\n", "\n"))
+              const detail = "The edit in " + target + " was rejected because oldString matches multiple locations."
+              const direction = "Use observed source lines for a different, unique anchor with surrounding context. " +
+                "If necessary read a bounded section near the compiler location, or use an available permitted patch."
+              yield* observe({info: handle.message, parts})
+              evidence.notice("ambiguous", target, detail, direction)
+              return yield* recoverTactic(detail, direction, JSON.stringify(["ambiguous-anchor", target, anchor]))
+            }
+            const denied = parts.filter(part => part.type === "tool" && Sovereign.mutationTools.has(part.tool) &&
+              part.state.status === "error" && (part.state.metadata?.permissionDecision === "rule-denied" ||
+                part.state.error.startsWith("The user has specified a rule which prevents you from using this specific tool call.")))
+            const targets: string[] = []
+            for (const part of denied) {
+              if (part.type !== "tool" || part.state.status !== "error") continue
+              if (typeof part.state.input.filePath === "string") {
+                const file = path.resolve(ctx.directory, part.state.input.filePath)
+                deniedTargets.add(file)
+                targets.push(path.relative(ctx.directory, file))
+              } else targets.push(part.state.error.slice(0, 420))
+            }
+            if (targets.length) {
+              const detail = "The edit rule denied " + targets.toSorted().join(", ") + "."
+              redirectEdit = "Leave the denied target unchanged. Consult the original requirements and latest failed check. Locate and read the responsible, permitted implementation file, make a distinct correction there, and rerun the declared checks."
+              return yield* recoverTactic(detail, redirectEdit)
+            }
+            // A mismatch happens before edit asks permission. A declared immutable
+            // target already has an authoritative decision, even at this stage.
+            const pinned = parts.find(part => part.type === "tool" && part.tool === "edit" &&
+              part.state.status === "error" && typeof part.state.input.filePath === "string" &&
+              Object.hasOwn(immutableInputs ?? {}, path.relative(ctx.directory, path.resolve(ctx.directory,
+                part.state.input.filePath)).replaceAll("\\", "/")))
+            if (pinned?.type === "tool" && typeof pinned.state.input.filePath === "string") {
+              const full = path.resolve(ctx.directory, pinned.state.input.filePath)
+              if (!deniedTargets.has(full)) {
+                deniedTargets.add(full)
+                redirectEdit = "The attempted edit targeted declared immutable input " + path.relative(ctx.directory, full) +
+                  ". Leave it unchanged. Read the contract and the responsible permitted implementation file, then correct the implementation and rerun the declared checks."
+                guidance = redirectEdit
+                return "continue" as const
+              }
+            }
+            if (retiredReplacements.size || deniedTargets.size) {
+              const failed = parts.filter(part => part.type === "tool" && part.tool === "edit" && part.state.status === "error")
+              const retried = pendingEdits([{info: handle.message, parts: failed}], lastUser.id, ctx.directory).pending
+                .filter(item => retiredReplacements.has(replacementKey(item)) || deniedTargets.has(item.path))
+              if (retried.length) {
+                return yield* recoverTactic("An unconfirmed replacement was repeated in " + retried.map(item => item.path).toSorted().join(", ") + ".",
+                  redirectEdit ?? "Read a different relevant implementation section and use an independently verified anchor.")
+              }
+            }
+            if (parts.some(part => part.type === "tool" && part.state.status === "completed" &&
+                Sovereign.mutationTools.has(part.tool) && !unchangedPath(part))) redirectEdit = undefined
+          }
+          if (noChange && !handle.message.error && result !== "compact") {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const repeated = unchangedMutations([...msgs, { info: handle.message, parts }], lastUser.id)
+            if (repeated && (repeated.count >= 4 || (!repeated.verified && !parts.some(part => part.type === "tool")))) {
+              if (canRecoverTactic) return yield* recoverTactic("Repeated writes left " + repeated.file + " unchanged.",
+                "Inspect the latest failing requirement and take a different permitted action before running the declared checks.")
+              stoppedNoChange = true
+              const end = Date.now()
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: `Repeated writes left ${repeated.file} unchanged. Further task progress was not verified.` +
+                  (failure ? "\nLatest project check:\n" + failure.slice(-2000) : ""), time: { start: end, end } })
+              handle.message.finish = "stop"
+              handle.message.time.completed = end
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
+          }
+          if (ownedStop && !handle.message.error && result !== "compact") {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const receipt = parts.find(part => part.type === "tool" && part.tool === "background_process"
+              && part.state.input.action === "stop" && part.state.input.id === ownedStop)
+            if (receipt?.type !== "tool" || receipt.state.status !== "completed" || receipt.state.metadata.portReleased !== true) {
+              const detail = receipt?.type !== "tool" ? "No tracked stop receipt was recorded."
+                : receipt.state.status === "error" ? receipt.state.error
+                : receipt.state.status === "completed" ? receipt.state.output : "Stop did not complete."
+              const end = Date.now()
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: "Service shutdown or port release could not be confirmed.\n" + detail, time: { start: end, end } })
+              handle.message.finish = "stop"
+              handle.message.time.completed = end
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
+          }
+          if (packageFailures.length && !handle.message.error && result !== "compact") {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const remaining = pendingPackageChecks([...msgs, { info: handle.message, parts }], lastUser.id, ctx.directory)
+            if (remaining.length && (result === "stop" || packageRepairSteps >= 8 || !parts.some(part => part.type === "tool"))) {
+              if (canRecoverTactic) return yield* recoverTactic("Package verification is incomplete. " + remaining.join("\n"),
+                "Read the diagnostic and use a different permitted implementation change before rerunning the failed package command.")
+              const end = Date.now()
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: "Package verification is incomplete.\n" + remaining.join("\n"), time: { start: end, end } })
+              handle.message.finish = "stop"
+              handle.message.time.completed = end
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
+          }
+
+          // kilocode_change start - a successful unrelated edit cannot substantiate a rejected change
+          if (pending && !handle.message.error && result !== "compact") {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const remaining = activeEdits([...msgs, { info: handle.message, parts }], lastUser.id)
+            const outstanding = remaining.pending.find(item => item.path === pending.path && item.all === pending.all &&
+              item.change.before === pending.change.before && item.change.after === pending.change.after)
+            const promoted = selection.modelID !== lastUser.model.modelID || selection.providerID !== lastUser.model.providerID
+            const budget = promoted ? 5 : pending.missing ? 2 : 4
+            const blocked = remaining.pending.some(item => item.blocked)
+            const build = checks?.find(check => check.name === "build")
+            const awaitingCheck = build && remaining.pending.some(item => item.alternative &&
+              parts.some(part => part.id === item.alternative!.replacementReceipt)) &&
+              affectedBuild(build.command, mutationFiles(parts.filter((part): part is SessionV1.ToolPart => part.type === "tool")), ctx.directory)
+            const lastTool = parts.findLast(part => part.type === "tool")
+            if (remaining.pending.length && !blocked && tools.read && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+                lastTool?.type === "tool" && lastTool.tool === "read" && lastTool.state.status === "error" &&
+                lastTool.state.error.startsWith("File not found:") && typeof lastTool.state.input.filePath === "string") {
+              const priorParts = msgs.filter(message => message.info.role === "assistant" &&
+                message.info.parentID === lastUser.id).flatMap(message => message.parts)
+              const observed = observedWorkspacePath([...priorParts, ...parts], lastTool.state.input.filePath, ctx.directory)
+              const lookup = JSON.stringify([lastUser.id, "recover-read", observed])
+              if (observed && !locationLookups.has(lookup)) {
+                locationLookups.add(lookup)
+                if (repairKey) editAttempts.delete(repairKey)
+                pendingInspections.push(path.resolve(ctx.directory, observed))
+                redirectEdit = "The last read used the wrong path. The tool history identified the workspace-relative path " +
+                  JSON.stringify(observed) + ". Inspect the read receipt before deciding which change belongs there. Preserve completed edits."
+                guidance = redirectEdit
+                return "continue" as const
+              }
+            }
+            if (remaining.pending.length && !awaitingCheck && (result === "stop" || blocked ||
+                (outstanding && (attempts >= budget || !parts.some(part => part.type === "tool"))))) {
+              const mayRetry = outstanding && result !== "stop" && !blocked &&
+                !session.parentID && !input.resume && !GoalState.active(sessionID) && !KiloSessionPromptQueue.hasFollowup(sessionID)
+              if (mayRetry && attempts < budget && !search && !candidateRead) {
+                guidance = editGuidance(remaining.pending.at(-1)!)
+                return "continue" as const
+              }
+              if (mayRetry && attempts >= budget) {
+                const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model)))
+                if (route.advance()) {
+                  guidance = editGuidance(remaining.pending.at(-1)!)
+                  yield* Effect.logInfo("edit recovery advanced model", { "session.id": sessionID, model: route.model?.modelID })
+                  return "continue" as const
+                }
+              }
+              if (mayRetry && governed && recovery && declared.size && outstanding) {
+                const key = replacementKey(outstanding)
+                retiredReplacements.add(key)
+                redirectEdit = "The replacement did not match " + outstanding.path +
+                  ". Preserve the rejected edit as unconfirmed. Read the relevant implementation and use a distinct exact change or permitted patch. Rerun the declared checks."
+                guidance = redirectEdit
+                return "continue" as const
+              }
+              if (canRecoverTactic && !blocked) return yield* recoverTactic(editStatus(remaining),
+                "Inspect the implementation and the current check. Choose a distinct permitted action.")
+              stoppedEdit = true
+              const end = Date.now()
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: editStatus(remaining), time: { start: end, end } })
+              handle.message.finish = "stop"
+              handle.message.time.completed = end
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
+          }
+          // kilocode_change end
+
+          // kilocode_change start - finish a verified root directory lookup or let normal search continue
+          if (folder && directoryCall && !handle.message.error) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const answer = directoryPath(folder, ctx.directory, parts.find(p => p.type === "tool" && p.callID === directoryCall))
+            if (answer) {
+              yield* Effect.uninterruptible(Effect.gen(function* () {
+                const end = Date.now()
+                yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                  text: answer, time: { start: end, end } })
+                handle.message.finish = "stop"
+                handle.message.time.completed = end
+                yield* sessions.updateMessage(handle.message)
+              }))
+              return "break" as const
+            }
+          }
+          // kilocode_change end
+
+          if (offerParallelPlan) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            if (governed && recovery && !retriedNarratedPlan && handle.message.finish === "stop" &&
+                !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID) && Sovereign.narratedParallelTool(parts)) {
+              retriedNarratedPlan = true
+              actionRetry = 'Your text described running the worker plan, but no tool executed. If those branches match the request, make the native background_process call with {"action":"verify_parallel"} now. Otherwise continue the user request directly.'
+              return "continue" as const
+            }
+            parallelPlanConsumed = parts.some((part) =>
+              part.type === "tool" && part.tool === "background_process" && part.state.status === "completed" &&
+              part.state.input.action === "verify_parallel",
+            )
+          }
 
           // kilocode_change start - persist a lightweight marker when this assistant step had memory context
           const marker = KiloSessionPrompt.memoryPart({ sessionID, message: handle.message, cache: memoryCache })
@@ -1978,6 +3202,50 @@ export const layer = Layer.effect(
           }
 
           // kilocode_change start
+          // A generated project's build receipt cannot support a claim about its contents.
+          // Keep a copy of an unsupported assessment and allow one concrete recovery action.
+          if ((artifact || findings.length) && !handle.message.error && result !== "compact" && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const tools = parts.filter((part): part is MessageV2.ToolPart => part.type === "tool")
+            if (artifact?.probe.observed(tools) || (findings.length && !unresolved.length)) artifact = undefined
+            if (canRecoverTactic && unresolved.length && handle.message.finish === "stop") {
+              yield* observe({ info: handle.message, parts })
+              const currentFindings = findingsFor([...msgs, { info: handle.message, parts }], lastUser.id)
+              const remaining = currentFindings.filter(item => !item.passed)
+              if (remaining.length) {
+                const identity = JSON.stringify(remaining.map(item => [item.kind, item.field, item.value,
+                  item.observed?.file, item.observed?.value, item.conflict?.file, item.conflict?.value]))
+                return yield* recoverTactic(
+                  "The requested artifact outcomes are still unverified.\n" + outcomeGuidance(currentFindings),
+                  "Inspect the responsible artifact or use the known source location for one permitted correction. Recheck the requested outcome before finishing.",
+                  identity,
+                )
+              }
+            } else if ((artifact || unresolved.length) && handle.message.finish === "stop" && !tools.length) {
+              const signature = JSON.stringify(unresolved.map(item => [item.kind, item.field, item.value, item.observed?.file, item.observed?.value, item.conflict?.file, item.conflict?.value]))
+              const challenged = unresolved.length ? challengedOutcomes.has(signature) : artifact?.challenged
+              const report = unresolved.length
+                ? "The declared checks passed. These requested artifact outcomes remain unverified.\n" + outcomeGuidance(findings)
+                : challenged ? "The generated project passed its declared checks. Its requested artifact properties remain unverified because no resulting file was inspected."
+                : "The model's assessment did not include a receipt for the generated content."
+              const drafts = parts.filter(part => part.type === "text" && !part.synthetic && part.text.trim())
+              for (const draft of drafts) {
+                if (draft.type !== "text") continue
+                const outputPath = yield* truncate.write(draft.text)
+                yield* sessions.updatePart({ ...draft, metadata: { ...draft.metadata, sovereign: { unverifiedOutcome: true, outputPath } },
+                  text: report + " Full unverified assessment: " + outputPath })
+              }
+              if (!drafts.length) yield* sessions.updatePart({ id: PartID.ascending(), type: "text", sessionID, messageID: msg.id, text: report })
+              if (challenged) return "break" as const
+              if (unresolved.length) challengedOutcomes.add(signature)
+              if (artifact) artifact.challenged = true
+              actionRetry = unresolved.length
+                ? "A completion claim cannot settle the pending requested outcomes. Use a native tool on the responsible implementation and correct the observed mismatch."
+                : "There is no recorded inspection of the generated files. Choose the file that implements the unconfirmed requirement from these changed paths: " +
+                  artifact!.probe.preview + ". Call read or grep on that artifact now. If the observed value differs, make the permitted correction before reporting."
+              return "continue" as const
+            }
+          }
           if (result === "stop") {
             if (handle.message.error) closeReasons.set(sessionID, "error")
             return "break" as const
@@ -1985,6 +3253,17 @@ export const layer = Layer.effect(
           // kilocode_change end
           if (result === "compact") {
             // kilocode_change start
+            const rejection = handle.compactError?.()
+            if (model.providerID === "ollama" && !handle.message.finish && rejection &&
+                KiloSessionMessageOrder.latestInstructionIndex(msgs) <= 0) {
+              handle.message.error = rejection
+              handle.message.finish = "error"
+              yield* sessions.updateMessage(handle.message)
+              if (yield* recoverContext(handle.message)) return "continue" as const
+              yield* events.publish(Session.Event.Error, { sessionID, error: rejection })
+              closeReasons.set(sessionID, "error")
+              return "break" as const
+            }
             const parts = yield* MessageV2.parts(handle.message.id).pipe(
               Effect.provideService(Database.Service, database),
             )
@@ -1992,6 +3271,11 @@ export const layer = Layer.effect(
               (part) => part.type === "tool" && !part.metadata?.providerExecuted && !isOrphanedInterruptedTool(part),
             )
             if (!handle.message.finish || ["tool-calls", "unknown"].includes(handle.message.finish) || tools) {
+              if (spec && failure && latestChecks.length && recovery?.model?.providerID === "ollama" && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+                  candidate && candidate === (yield* snapshots.track({ sessionID, messageID: handle.message.id, snapshotInitialization: "wait" }))) {
+                strategy = "edit"
+                return "continue" as const
+              }
               const guard = KiloSessionPrompt.guardCompactionAttempt({
                 sessionID,
                 attempts: compactionAttempts,
@@ -2007,7 +3291,7 @@ export const layer = Layer.effect(
               yield* compaction.create({
                 sessionID,
                 agent: lastUser.agent,
-                model: lastUser.model,
+                model: selection,
                 auto: true,
                 overflow: handle.message.finish ? undefined : handle.compactError?.() !== undefined,
               })
@@ -2051,14 +3335,132 @@ export const layer = Layer.effect(
           Effect.ensuring(instruction.clear(handle.message.id)),
           Effect.onInterrupt(() => finalize),
         )
+        if (outcome === "retry") continue
         if (outcome === "break") {
-          if (handle.message.error || closeReasons.get(sessionID) === "superseded") break
+          if (terminal || stoppedNoChange || stoppedEdit || stoppedInvalidTool) break
+          if (handle.message.error || closeReasons.get(sessionID) === "superseded") {
+            if (yield* recoverContext(handle.message)) continue // kilocode_change
+            break
+          }
           if (yield* verifyTurn(lastUser, handle.message.id)) continue // kilocode_change
           break
         }
+        // kilocode_change start - act on declared checks and isolated worker outcomes before the next model call
+        if (declared.size && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
+          const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+          const completed = parts.filter((part): part is SessionV1.ToolPart =>
+            part.type === "tool" && part.state.status === "completed",
+          )
+          const workerStop = workerCheck && completed.find(part => (part.tool === "background_process" || part.tool === "bash") &&
+            part.state.status === "completed" && part.state.metadata.workerVerificationStopped === true)
+          if (workerStop && workerStop.state.status === "completed") {
+            yield* sessions.updatePart({
+              id: PartID.ascending(), sessionID, messageID: handle.message.id, type: "text", text: workerStop.state.output,
+            })
+            break
+          }
+          if (completed.some(unchangedPath)) {
+            const repeated = unchangedMutations([...msgs, { info: handle.message, parts }], lastUser.id)
+            if (repeated && repeated.first !== inspectedNoChange) {
+              yield* verifyTurn(lastUser, handle.message.id, "stalled-write")
+              if (terminal) break
+            }
+          }
+          const delegated = recovery && completed.some(part => {
+            if (part.tool !== "task" || part.state.status !== "completed") return false
+            const meta = part.state.metadata
+            return !meta.background && meta.parentSessionId === sessionID && Array.isArray(meta.workerEdits) &&
+              meta.workerEdits.some(row => row?.outcome === "applied")
+          })
+          if (delegated) {
+            cachedChecks.clear()
+            yield* verifyTurn(lastUser, handle.message.id, "delegated-edits")
+            if (terminal || workflowStalled) break
+            continue
+          }
+          const build = checks?.find(check => check.name === "build")
+          const edited = mutationFiles(completed)
+          const buildAffected = !!build && affectedBuild(build.command, edited, ctx.directory)
+          if (recovery && edited.length) {
+            const targets = new Set(edited.map(file => path.resolve(ctx.directory, file)))
+            const scopes = workerPlan?.branches.filter(branch => branch.files.some(file => targets.has(path.resolve(ctx.directory, file)))) ?? []
+            const retained = evidence.workerGuidance()
+            const commands = new Set(scopes.flatMap(branch => [
+              workerPlan?.plans[branch.name]?.join(" "),
+              !retained && branch.name === workerPlan?.integrationBranch ? workerPlan?.checks.behavior.join(" ") : undefined,
+            ]))
+            // Only run a command already approved for parent project verification. Branch-only
+            // arguments stay with the worker. Syntax and full integration keep their own receipts.
+            const behavior = checks?.find(check => check.name !== "build" && commands.has(check.command)) ??
+              (!retained && (!build || buildAffected) ? checks?.find(check => check.name !== "build") : undefined)
+            if (build && buildAffected) {
+              yield* verifyTurn(lastUser, handle.message.id, "after-edit-build")
+              if (terminal || workflowStalled) break
+            }
+            if (behavior && (!buildAffected || (!failure && pendingProjectCheck)) && affectedBuild(behavior.command, edited, ctx.directory)) {
+              yield* verifyTurn(lastUser, handle.message.id, behavior.name === "browser" ? "after-edit-browser" : "after-edit-test")
+              if (terminal || workflowStalled) break
+            }
+            if (buildAffected || behavior) continue
+          }
+          if (completed.some(part => !Sovereign.observationTools.has(part.tool))) cachedChecks.clear()
+          const explicit = completed.some((part) =>
+            (part.tool === "bash" && typeof part.state.input.command === "string" && declared.has(part.state.input.command.trim())) ||
+            (part.tool === "background_process" &&
+              (part.state.input.action === "verify_project" || part.state.input.action === "verify_parallel")),
+          )
+          let repeatedObservation = false
+          if (recovery && completed.some((part) => Sovereign.mutationTools.has(part.tool) && !unchangedPath(part))) {
+            observations.clear()
+            inspectionsAfterEdit = 0
+          } else if (recovery && completed.length && completed.every((part) => Sovereign.observationTools.has(part.tool))) {
+            if (inspectionsAfterEdit !== undefined) inspectionsAfterEdit++
+            for (const part of completed) {
+              if (part.state.status !== "completed") continue
+              const signature = part.tool + ":" + Hash.fast(part.state.output)
+              if (observations.has(signature)) repeatedObservation = true
+              if (observations.size >= 24) {
+                const oldest = observations.values().next().value
+                if (oldest !== undefined) observations.delete(oldest)
+              }
+              observations.add(signature)
+            }
+          }
+          if (explicit || (inspectionsAfterEdit ?? 0) >= 2 ||
+            (repeatedObservation && (failure || verification?.verifyUnchanged))) {
+            inspectionsAfterEdit = undefined
+            yield* verifyTurn(lastUser, handle.message.id)
+            if (terminal) break
+            if (workflowStalled) {
+              yield* sessions.updatePart({
+                id: PartID.ascending(), sessionID, messageID: handle.message.id, type: "text",
+                text: "The project checks still fail. This turn stopped after repeated attempts left the same workspace candidate.",
+              })
+              break
+            }
+          }
+        }
+        // kilocode_change end
         continue
       }
 
+      // kilocode_change start
+      if (terminal) {
+        const last = yield* lastAssistant(sessionID)
+        yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: terminal, checkpoint: candidate, buildable })
+        yield* sessions.updatePart({ id: PartID.ascending(), sessionID, messageID: last.info.id, type: "text",
+          text: terminal === "verified" ? "All required project checks passed." :
+            "Repair stopped (" + terminal + "). The workspace checkpoint is available. " + (reason ?? failure ?? "") })
+      }
+      if (!terminal && outcomeReviewOffered && !failure && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
+        const last = yield* lastAssistant(sessionID)
+        if (last.info.role === "assistant" && !last.info.error && last.info.finish === "stop" &&
+            last.info.parentID === original?.info.id && !last.parts.some(part => part.type === "text" && !part.ignored && part.text.trim())) {
+          yield* sessions.updatePart({ id: PartID.ascending(), sessionID, messageID: last.info.id, type: "text",
+            text: "The recorded outcome review had passing checks (" + reviewedChecks.join(", ") + "). The model returned no final assessment of the requested outcomes." })
+        }
+      }
+      // kilocode_change end
       yield* compaction.prune({ sessionID, reason: "normal" }).pipe(Effect.ignore, Effect.forkIn(scope))
       // kilocode_change - Kilo defers session titles; see kilocode/session/title.ts
       yield* KiloSessionTitle.deferred({ sessionID, scope, sessions, database, generate: title }).pipe(Effect.ignore)
@@ -2718,6 +4120,7 @@ export const node = LayerNode.make({
     Agent.node,
     Provider.node,
     SessionProcessor.node,
+    Snapshot.node, // kilocode_change
     SessionCompaction.node,
     Plugin.node,
     Command.node,

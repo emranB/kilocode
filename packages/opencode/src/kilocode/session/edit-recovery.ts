@@ -1,0 +1,295 @@
+import path from "node:path"
+import { diffLines } from "diff"
+import { exactReplacementPresent } from "@/kilocode/session/exact-replacement"
+import type { MessageV2 } from "@/session/message-v2"
+
+type ReadWindow = { text: string; lineStart: number }
+
+function observedOffset(window: ReadWindow | undefined, original: string, changeStart: number) {
+  if (!window) return 1
+  const lineEnd = original.indexOf("\n", changeStart)
+  const nearby = original.slice(0, lineEnd < 0 ? original.length : lineEnd).split("\n").slice(-4).reverse()
+  const lines = window.text.split("\n")
+  for (const line of nearby) {
+    if (!/[\p{L}\p{N}]/u.test(line)) continue
+    const index = lines.indexOf(line)
+    if (index >= 0 && index === lines.lastIndexOf(line)) return window.lineStart + Math.max(0, index - 20)
+  }
+  return 1
+}
+
+type Input = { before: string; after: string; offset: number }
+
+// Shared surrounding context may be removed on retry, but a different change in the same file
+// must not clear the failure. Only compare the differing text of the two submitted replacements.
+function change(oldText: unknown, newText: unknown, window?: ReadWindow): Input | undefined {
+  if (typeof oldText !== "string" || typeof newText !== "string") return
+  const before = oldText.replaceAll("\r\n", "\n")
+  const after = newText.replaceAll("\r\n", "\n")
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  let left = before.length
+  let right = after.length
+  while (left > start && right > start && before[left - 1] === after[right - 1]) {
+    left--
+    right--
+  }
+  return {
+    before: before.slice(start, left),
+    after: after.slice(start, right),
+    offset: observedOffset(window, before, start),
+  }
+}
+
+type PendingEdit = {
+  path: string
+  change: Input
+  replacement: string
+  originalText: string
+  failureReceipt: string
+  alternative?: { snapshot: string; replacementReceipt: string }
+  read: boolean
+  all: boolean
+  missing: boolean
+  ambiguous?: boolean
+  search?: { path: string; pattern: string }
+  searched: boolean
+  candidates: string[]
+  inspected: Set<string>
+  confirmed: Set<string>
+  blocked?: string
+}
+
+// Recognize a different implementation of a failed block replacement only when
+// a single real diff hunk removed its source and introduced the requested text.
+// Line indentation is irrelevant here; literal characters and case still count.
+function coversReplacement(item: PendingEdit, patch: unknown) {
+  if (typeof patch !== "string" || item.all || item.missing || item.blocked) return false
+  const lines = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(line => /[\p{L}\p{N}]/u.test(line))
+  const before = new Set(lines(item.originalText))
+  const after = lines(item.replacement)
+  const removed = [...before].filter(line => !after.includes(line))
+  const added = after.filter(line => !before.has(line))
+  if (removed.length < 2 || !added.length) return false
+  for (const hunk of patch.split(/^@@[^\n]*@@[^\n]*\n/gm).slice(1)) {
+    const rows = hunk.split(/\r?\n/)
+    const deleted = new Set(rows.filter(line => line.startsWith("-")).map(line => line.slice(1).trim()))
+    const inserted = new Set(rows.filter(line => line.startsWith("+")).map(line => line.slice(1).trim()))
+    const present = rows.filter(line => /^[+ ]/.test(line)).map(line => line.slice(1).trim())
+    if (removed.filter(line => deleted.has(line)).length < Math.max(2, Math.ceil(removed.length * 0.9))) continue
+    if (removed.some(line => present.includes(line) && !after.includes(line))) continue
+    if (!added.some(line => inserted.has(line) && /[\p{L}\p{N}]+[^\p{L}\p{N}]+[\p{L}\p{N}]+/u.test(line))) continue
+    let matched = 0
+    for (const line of present) if (line === added[matched]) matched++
+    if (matched === added.length) return true
+  }
+  return false
+}
+
+function recordAlternative(item: PendingEdit, patch: unknown, receipt: string, following: MessageV2.Part[]) {
+  delete item.alternative
+  const boundary = following.find(next => next.type === "step-finish" || next.type === "step-start")
+  if (boundary?.type === "step-finish" && boundary.snapshot && coversReplacement(item, patch)) {
+    item.alternative = { snapshot: boundary.snapshot, replacementReceipt: receipt }
+  }
+}
+
+function locationSearch(cwd: string, target: string) {
+  const relative = path.relative(cwd, target)
+  const name = path.basename(target)
+  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative) || !/^[\w. -]+$/.test(name)) return
+  const parent = path.dirname(target)
+  return { path: parent === cwd ? cwd : path.dirname(parent), pattern: "**/" + name }
+}
+
+export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd: string) {
+  const pending: PendingEdit[] = []
+  const applied = new Set<string>()
+  const accepted = new Map<string, { input: Record<string, unknown>; receipt: string; snapshot: string }>()
+  const replays: { failureReceipt: string; replacementReceipt: string; snapshot: string }[] = []
+  const reads = new Map<string, ReadWindow>()
+  const superseded: { path: string; failureReceipt: string; replacementReceipt: string; verificationReceipt: string; snapshot: string }[] = []
+  for (const message of messages) {
+    if (message.info.role !== "assistant" || message.info.parentID !== user) continue
+    for (const [index, part] of message.parts.entries()) {
+      if (part.type !== "tool") continue
+      // A submitted replacement can come from another checkout. Only a workspace read locates its lines.
+      if (part.state.status === "completed" && !["read", "glob", "grep", "ls"].includes(part.tool)) reads.clear()
+      if (part.tool === "background_process" && part.state.status === "completed" &&
+          part.state.input.action === "verify_project" && part.state.input.automatic === true) {
+        const meta = part.state.metadata
+        if (meta?.testedSnapshot && meta.testedSnapshot === meta.beforeCheck && meta.testedSnapshot === meta.afterCheck &&
+            Array.isArray(meta.checks) && meta.checks.length && meta.checks.every((check: { passed?: boolean } | null) => check?.passed === true)) {
+          for (let i = pending.length - 1; i >= 0; i--) {
+            const item = pending[i]
+            if (!item.alternative || item.alternative.snapshot !== meta.testedSnapshot) continue
+            superseded.push({ path: item.path, failureReceipt: item.failureReceipt, verificationReceipt: part.id, ...item.alternative })
+            pending.splice(i, 1)
+          }
+        }
+        continue
+      }
+      if (part.state.status === "completed" && pending.length && (part.tool === "write" || part.tool === "apply_patch")) {
+        const { input, metadata } = part.state
+        const files = part.tool === "write"
+          ? [{ filePath: input.filePath, patch: metadata?.filediff?.patch, type: "update" }]
+          : Array.isArray(metadata?.files) ? metadata.files : []
+        for (const file of files) {
+          if (typeof file?.filePath !== "string") continue
+          const target = path.resolve(cwd, file.filePath)
+          for (const item of pending) if (item.path === target) {
+            recordAlternative(item, file.type === "update" ? file.patch : undefined, part.id, message.parts.slice(index + 1))
+          }
+        }
+        continue
+      }
+      if (!["glob", "read", "edit"].includes(part.tool)) continue
+      const state = part.state
+      if (state.status !== "error" && state.status !== "completed") continue
+      const denied = state.status === "error" && /permission|user (?:rejected|denied)/i.test(state.error)
+      if (part.tool === "glob") {
+        for (const item of pending) {
+          if (!item.search || item.search.path !== state.input.path || item.search.pattern !== state.input.pattern) continue
+          item.searched = true
+          if (denied && state.status === "error") item.blocked = state.error
+          if (state.status !== "completed") continue
+          if (state.metadata?.truncated || state.metadata?.partial || state.metadata?.count !== 1) continue
+          item.candidates = state.output.split(/\r?\n/).filter(file => {
+            const rel = path.relative(item.search!.path, file)
+            return path.isAbsolute(file) && path.basename(file) === path.basename(item.path) &&
+              rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)
+          })
+        }
+        continue
+      }
+      if (typeof state.input.filePath !== "string") continue
+      const target = path.resolve(cwd, state.input.filePath)
+      if (denied && state.status === "error") {
+        for (const item of pending) if (item.path === target || item.candidates.includes(target)) item.blocked = state.error
+      }
+      if (part.tool === "read") {
+        reads.delete(target)
+        const display = state.status === "completed" && state.metadata?.display
+        if (display?.type === "file" && display.path === target && typeof display.text === "string" &&
+            Number.isSafeInteger(display.lineStart) && display.lineStart >= 1) {
+          reads.set(target, { text: display.text, lineStart: display.lineStart })
+        }
+        for (const item of pending) {
+          if (target !== item.path && !item.candidates.includes(target)) continue
+          item.inspected.add(target)
+          if (state.status === "completed") {
+            item.confirmed.add(target)
+            if (item.path === target) item.read = true
+          }
+        }
+        continue
+      }
+      const missing = state.status === "error" && /(?:File .* not found|File not found:)/i.test(state.error)
+      if (state.status === "completed") {
+        applied.add(target)
+        const finish = message.parts.slice(index + 1).find(p => p.type === "step-finish" || p.type === "step-start")
+        if (finish?.type === "step-finish" && finish.snapshot && state.metadata?.filediff?.patch) {
+          accepted.set(target, { input: state.input, receipt: part.id, snapshot: finish.snapshot })
+        } else accepted.delete(target)
+        if (!pending.length) continue
+      } else if (!missing && !/Could not find oldString|Found multiple matches for oldString/i.test(state.error)) continue
+      // A missing anchor alone proves nothing. Match this failed edit to a successful receipt
+      // and the same snapshot, with the replacement confirmed by the tool's locked file read.
+      const prior = accepted.get(target)
+      if (state.status === "error" && prior && state.error.endsWith(exactReplacementPresent) &&
+          prior.input.oldString === state.input.oldString && prior.input.newString === state.input.newString &&
+          !prior.input.replaceAll && !state.input.replaceAll) {
+        const finish = message.parts.slice(index + 1).find(p => p.type === "step-finish" || p.type === "step-start")
+        if (finish?.type === "step-finish" && finish.snapshot === prior.snapshot) {
+          replays.push({ failureReceipt: part.id, replacementReceipt: prior.receipt, snapshot: prior.snapshot })
+          continue
+        }
+      }
+      const desired = change(state.input.oldString, state.input.newString, reads.get(target))
+      if (!desired || typeof state.input.newString !== "string") continue
+      const all = state.input.replaceAll === true
+      if (state.status === "completed") {
+        for (let n = pending.length - 1; n >= 0; n--) {
+          const item = pending[n]
+          const exact = item.path === target && item.change.before === desired.before && item.change.after === desired.after
+          const relocated = item.missing && item.candidates.length === 1 && item.candidates[0] === target && item.confirmed.has(target) &&
+            item.replacement.length > 0 && state.input.newString.includes(item.replacement) &&
+            !String(state.input.oldString).includes(item.replacement)
+          if (item.all === all && (exact || relocated)) pending.splice(n, 1)
+          else if (item.path === target) {
+            recordAlternative(item, state.metadata?.filediff?.patch, part.id, message.parts.slice(index + 1))
+          }
+        }
+      } else {
+        const previous = pending.findIndex(item => item.path === target && item.change.before === desired.before &&
+          item.change.after === desired.after && item.all === all)
+        if (previous >= 0) {
+          const [item] = pending.splice(previous, 1)
+          pending.push({ ...item, originalText: String(state.input.oldString), replacement: state.input.newString, failureReceipt: part.id })
+          continue
+        }
+        pending.push({ path: target, change: desired, replacement: state.input.newString, originalText: String(state.input.oldString), failureReceipt: part.id, all, read: false,
+          missing, ambiguous: state.status === "error" && /Found multiple matches for oldString/i.test(state.error), search: missing ? locationSearch(cwd, target) : undefined, searched: false, candidates: [],
+          inspected: new Set(), confirmed: new Set() })
+      }
+    }
+  }
+  return { pending, applied: [...applied], superseded, replays }
+}
+
+export function editGuidance(item: ReturnType<typeof pendingEdits>["pending"][number]) {
+  if (item.missing && item.candidates.length === 1 && item.confirmed.has(item.candidates[0])) {
+    return `The failed path was ${JSON.stringify(item.path)}. Glob found a unique candidate ${JSON.stringify(item.candidates[0])}; its current contents are in the successful read. Apply an edit to that verified path using the smallest unique oldString from the read and the requested replacement ${JSON.stringify(item.replacement.slice(0, 400))}. Preserve other changes.`
+  }
+  if (item.missing) return `The edit target ${JSON.stringify(item.path)} was missing. Locate the intended file, read its current text, and edit the verified target using the requested replacement ${JSON.stringify(item.replacement.slice(0, 400))}. Preserve completed edits.`
+  const preview = (text: string) => JSON.stringify(text.length <= 180 ? text : text.slice(0, 180) + "…")
+  const changes = diffLines(item.originalText, item.replacement, { timeout: 30, maxEditLength: 600 })
+  const excerpts = changes?.filter(row => row.added || row.removed).slice(0, 4)
+    .map(row => (row.added ? "added " : "removed ") + preview(row.value))
+  const summary = excerpts?.length ? " Changed excerpts: " + excerpts.join(", ") + "." : ""
+  return `The edit for ${JSON.stringify(item.path)} failed to match. Use the smallest unique exact oldString from the current file, or a permitted patch with fresh context.${summary} Full submitted edit: ${item.failureReceipt}. Preserve unrelated edits.`
+}
+
+export function editStatus(result: ReturnType<typeof pendingEdits>) {
+  const files = [...new Set(result.pending.map((item) => item.path))]
+  return [
+    result.applied.length ? "Successful edits: " + result.applied.join(", ") + "." : "",
+    "Unconfirmed replacement" +
+      (files.length === 1 ? "" : "s") +
+      ": " +
+      files.join(", ") +
+      (result.pending.some(item => item.missing) ? ". The intended edit target was not confirmed." : ". The edit tool could not match the requested text."),
+    ...result.pending.flatMap((item) =>
+      item.blocked ? ["Recovery stopped for " + item.path + ": " + item.blocked] : [],
+    ),
+  ]
+    .filter(Boolean)
+    .join("\n")
+}
+
+/** Find a single workspace path supported by successful tool receipts. */
+export function observedWorkspacePath(parts: MessageV2.Part[], failedPath: string, cwd: string) {
+  const failed = path.resolve(cwd, failedPath)
+  const failedRelative = path.relative(cwd, failed)
+  const inside = (relative: string) =>
+    relative !== "" && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)
+  const matches = new Set<string>()
+  const failedSegments = path.relative(path.parse(failed).root, failed).split(path.sep)
+  for (const part of parts) {
+    if (part.type !== "tool" || part.state.status !== "completed") continue
+    const metadata = part.state.metadata
+    const fromGlob = part.tool === "glob" && metadata?.count === 1 && !metadata.truncated && !metadata.partial
+    const file = fromGlob ? part.state.output.trim()
+      : part.tool === "read" && metadata?.display?.type === "file" ? metadata.display.path : undefined
+    if (typeof file !== "string" || !path.isAbsolute(file) || file.includes("\n") || !path.relative(file, failed)) continue
+    const relative = path.relative(cwd, file)
+    if (!inside(relative)) continue
+    const segments = relative.split(path.sep)
+    const tail = failedSegments.slice(-segments.length).join(path.sep)
+    const matchesSuffix = segments.length > 1 && !path.relative(tail, relative)
+    const matchesGlob = fromGlob && inside(failedRelative) &&
+      !path.relative(path.basename(failed), path.basename(file))
+    if (matchesSuffix || matchesGlob) matches.add(relative)
+  }
+  if (matches.size === 1) return matches.values().next().value
+}

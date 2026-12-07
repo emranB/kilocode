@@ -38,6 +38,10 @@ const SUPPORTED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "
 // unchanged; purely CLI-facing uses must now send numbers rather than strings.
 export const Parameters = Schema.Struct({
   filePath: Schema.String.annotate({ description: "The absolute path to the file or directory to read" }),
+  // kilocode_change start - bounded exact bytes on the authorized file descriptor
+  byteOffset: Schema.optional(NonNegativeInt).annotate({ description: "Zero-based byte offset for an exact base64 page" }),
+  byteLimit: Schema.optional(NonNegativeInt).annotate({ description: "Page size in bytes, 1 to 8192 (default 3072)" }),
+  // kilocode_change end
   offset: Schema.optional(NonNegativeInt).annotate({
     description: "The line number to start reading from (1-indexed)",
   }),
@@ -312,6 +316,20 @@ export const ReadTool = Tool.define<
       })
       return yield* KiloReadObject.use(file, (bound) =>
         Effect.gen(function* () {
+          if (params.byteOffset !== undefined || params.byteLimit !== undefined) {
+            const byteOffset = params.byteOffset ?? 0
+            const limit = params.byteLimit ?? 3072
+            const byteLength = Number(bound.stat.size)
+            if (!Number.isSafeInteger(byteOffset) || byteOffset > byteLength || limit < 1 || limit > 8192)
+              return yield* Effect.fail(new Error("Invalid byte page offset or limit"))
+            const data = yield* Effect.tryPromise({
+              try: (signal) => bound.page(byteOffset, limit, AbortSignal.any([ctx.abort, signal])),
+              catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+            })
+            const next = byteOffset + data.length
+            const output = JSON.stringify({ byteOffset, byteLength, nextByteOffset: next < byteLength && data.length ? next : null, base64: data.toString("base64") })
+            return { title, output, metadata: { preview: output, truncated: false, loaded: [] } }
+          }
           const loaded =
             ctx.extra?.["includeInstructions"] === false
               ? []
@@ -353,6 +371,7 @@ export const ReadTool = Tool.define<
 
           let output = [`<path>${bound.target}</path>`, `<type>file</type>`, "<content>\n"].join("\n")
           output += file.raw.map((line, i) => `${i + file.offset}: ${line}`).join("\n")
+          output += "\n</content>" // kilocode_change - keep navigation metadata outside the source available to edit
           const last = file.offset + file.raw.length - 1
           const next = last + 1
           const truncated = file.more || file.cut
@@ -363,7 +382,6 @@ export const ReadTool = Tool.define<
           } else {
             output += `\n\n(End of file - total ${file.count} lines)`
           }
-          output += "\n</content>"
           yield* warm(bound.target)
           if (loaded.length > 0) {
             output += `\n\n<system-reminder>\n${loaded.map((item) => item.content).join("\n\n")}\n</system-reminder>`

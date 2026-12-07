@@ -1,3 +1,5 @@
+import { failedTestWatchdog } from "@/kilocode/sovereign/failed-test-watchdog"
+import { changedInput, type ImmutableInputs } from "@/kilocode/sovereign/immutable-inputs"
 import { BackgroundProcess } from "@/kilocode/background-process"
 import { Tool } from "@/tool/tool"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -8,11 +10,13 @@ import { SessionID } from "@/session/schema"
 import { PositiveInt } from "@opencode-ai/core/schema"
 import { Effect, Schema } from "effect"
 import { enabled as sandboxed } from "@kilocode/sandbox"
+import { hasRetainedParallel, verifyParallel } from "@/kilocode/sovereign/parallel"
+import { type Check, evidence, experiment } from "@/kilocode/sovereign/evidence"
 import DESCRIPTION from "./background-process.txt"
 import path from "path"
 import { readFile, realpath } from "node:fs/promises"
 
-const Action = Schema.Literals(["start", "monitor", "verify", "verify_project", "list", "status", "logs", "stop", "stop_all", "restart"])
+const Action = Schema.Literals(["start", "monitor", "verify", "verify_project", "verify_parallel", "list", "status", "logs", "stop", "stop_all", "restart"])
 type Action = Schema.Schema.Type<typeof Action>
 
 const MONITOR_LINES = 200
@@ -47,6 +51,9 @@ export const Params = Schema.Struct({
   inherit: Schema.optional(Schema.Boolean).annotate({
     description: "For subagents only: transfer the process to the parent session when this session ends",
   }),
+  resumeParallel: Schema.optional(Schema.Boolean).annotate({
+    description: "For verify_parallel, reuse verified worker changes with the current workspace candidate.",
+  }),
   persistent: Schema.optional(Schema.Boolean).annotate({
     description: "Keep the process running and manageable after the session or Kilo exits",
   }),
@@ -58,7 +65,11 @@ export const Params = Schema.Struct({
       id?: BackgroundProcess.ID
       inherit?: boolean
       persistent?: boolean
+      resumeParallel?: boolean
     }) => {
+      if (params.resumeParallel && params.action !== "verify_parallel") {
+        return "resumeParallel is only valid for verify_parallel"
+      }
       if (params.action === "start") {
         if (params.inherit && params.persistent) return "inherit and persistent cannot be combined"
         if (params.command?.trim()) return undefined
@@ -69,7 +80,7 @@ export const Params = Schema.Struct({
         if (params.command?.trim()) return undefined
         return "command is required for monitor or verify"
       }
-      if (params.action === "list" || params.action === "stop_all" || params.action === "verify_project") return undefined
+      if (params.action === "list" || params.action === "stop_all" || params.action === "verify_project" || params.action === "verify_parallel") return undefined
       if (params.id) return undefined
       return "id is required when action is status, logs, stop, or restart"
     },
@@ -80,13 +91,16 @@ export type Params = Schema.Schema.Type<typeof Params>
 type Reason = "exit" | "lines" | "time"
 
 type Meta = {
+  parallel?: object
   processID?: BackgroundProcess.ID
   status?: BackgroundProcess.Status
   count?: number
   output?: string
   reason?: Reason
   lines?: number
-  checks?: { name: string; passed: boolean; output: string }[]
+  portReleased?: boolean
+  outputPath?: string
+  checks?: Check[]
 }
 
 function title(info: BackgroundProcess.Info) {
@@ -105,6 +119,7 @@ function format(info: BackgroundProcess.Info) {
     info.pid ? `pid: ${info.pid}` : undefined,
     `cwd: ${info.cwd}`,
     `command: ${info.command}`,
+    info.shell ? `shell: ${info.shell}` : undefined,
     `lifetime: ${info.lifetime}`,
     last(info.output) ? `last_output: ${last(info.output)}` : undefined,
   ]
@@ -223,19 +238,32 @@ function monitor(params: Params, ctx: Tool.Context<Meta>, info: BackgroundProces
   })
 }
 
-function verify(params: Params, info: BackgroundProcess.Info) {
-  const timeout = clamp(params.timeout, MONITOR_TIMEOUT_MIN_MS, MONITOR_TIMEOUT_MAX_MS, MONITOR_TIMEOUT_MS)
-  const deadline = Date.now() + timeout
+function verify(params: Params, info: BackgroundProcess.Info, configured = false) {
+  const timeout = configured && params.timeout === undefined ? undefined :
+    clamp(params.timeout, MONITOR_TIMEOUT_MIN_MS, MONITOR_TIMEOUT_MAX_MS, MONITOR_TIMEOUT_MS)
+  const deadline = timeout === undefined ? undefined : Date.now() + timeout
+  const watchdog = configured ? failedTestWatchdog(info.command, undefined, info.cwd) : undefined
   return Effect.gen(function* () {
     while (true) {
       const current = yield* Effect.promise(() => BackgroundProcess.get(info.id))
-      if (!current || STOPPED.includes(current.status) || Date.now() >= deadline) {
-        const passed = current?.status === "exited" && current.exitCode === 0
+      const stalled = current && !STOPPED.includes(current.status) && current.outputBytes !== undefined
+        ? watchdog?.inspect(current.outputBytes, () => current.output, performance.now()) : undefined
+      if (!current || STOPPED.includes(current.status) || stalled || (deadline !== undefined && Date.now() >= deadline)) {
+        const timedOut = !!current && !STOPPED.includes(current.status) && !stalled
+        if (timedOut || stalled) yield* Effect.promise(() => BackgroundProcess.stop(info.id))
+        const final = timedOut || stalled ? yield* Effect.promise(() => BackgroundProcess.get(info.id)) : current
+        const passed = !stalled && !timedOut && final?.status === "exited" && final.exitCode === 0
+        const failure = stalled ?? (current?.exitCode != null ? "exit code " + current.exitCode
+          : current && !STOPPED.includes(current.status) ? "timed out after " + timeout + " ms"
+          : current?.status ?? "process missing")
         return {
           title: passed ? "Verification passed" : "Verification failed",
-          output: (passed ? "PASS (exit code 0)" : "FAIL (no successful exit)") + "\n" +
-            (current ? format(current) + "\n" + current.output : ""),
-          metadata: { processID: info.id, status: current?.status },
+          output: (passed ? "PASS (exit code 0)" : "FAIL (" + failure + ")") + "\n" +
+            (final ? format(final) + "\n" + final.output : "") +
+            (final?.outputPath ? "\nFull output saved to: " + final.outputPath + " (read by lines or byteOffset/byteLimit)" : ""),
+          metadata: { processID: info.id, status: final?.status, exitCode: final?.exitCode ?? null, timedOut, ...(stalled && { stalled: true }),
+            outputPath: final?.outputPath, outputBytes: final?.outputBytes },
+          raw: final?.output ?? current?.output ?? "",
         }
       }
       yield* Effect.sleep("200 millis")
@@ -246,46 +274,103 @@ function verify(params: Params, info: BackgroundProcess.Info) {
   })))
 }
 
-const ProjectChecks = Schema.Struct({
+const Checks = Schema.Struct({
   build: Schema.optional(Schema.String),
   test: Schema.optional(Schema.String),
   browser: Schema.optional(Schema.String),
 })
+const ProjectChecks = Schema.Union([
+  Schema.Struct({ success: Checks, verifyUnchanged: Schema.optional(Schema.Boolean), repair: Schema.optional(Schema.Unknown) }),
+  Checks,
+])
 
-export function verifyProject(ctx: Tool.Context<Meta>) {
+export const projectVerification = Effect.gen(function* () {
+  const inst = yield* InstanceState.context
+  const file = path.join(inst.directory, "sovereign.verify.json")
+  const config = yield* Effect.tryPromise(async () => {
+    const resolved = await realpath(file)
+    if (!containsPath(resolved, inst)) throw new Error("Project verification file resolves outside the workspace")
+    return JSON.parse(await readFile(resolved, "utf8")) as unknown
+  }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ProjectChecks)), Effect.result)
+  if (config._tag === "Failure") return
+  const nested = "success" in config.success ? config.success : undefined
+  const commands: Schema.Schema.Type<typeof Checks> = "success" in config.success ? config.success.success : config.success
+  const checks = (["build", "test", "browser"] as const).flatMap((name) => {
+    const command = commands[name]?.trim()
+    return command ? [{ name, command }] : []
+  })
+  return { checks, verifyUnchanged: nested?.verifyUnchanged === true, repair: nested?.repair }
+})
+
+export const projectChecks = projectVerification.pipe(Effect.map(config => config?.checks))
+
+export function verifyProject(
+  ctx: Tool.Context<Meta>,
+  approved?: NonNullable<Effect.Success<typeof projectChecks>>,
+  isolated?: string,
+  partial = false,
+): Effect.Effect<{title: string; output: string; metadata: Meta}> {
   return Effect.gen(function* () {
     if (yield* sandboxed) return invalid("verify_project", "Project verification is unavailable while the sandbox is enabled")
     const inst = yield* InstanceState.context
-    const file = path.join(inst.directory, "sovereign.verify.json")
-    const config = yield* Effect.tryPromise(async () => {
-      const resolved = await realpath(file)
-      if (!containsPath(resolved, inst)) throw new Error("Project verification file resolves outside the workspace")
-      return JSON.parse(await readFile(resolved, "utf8")) as unknown
-    }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ProjectChecks)), Effect.result)
-    if (config._tag === "Failure") {
+    const configured = approved ?? (yield* projectChecks)
+    if (!configured) {
       return { title: "Project verification unavailable", output: "Provide a valid sovereign.verify.json in the workspace root.", metadata: {} }
     }
-
-    const names = ["build", "test", "browser"] as const
+    const inputs = ctx.extra?.immutableInputs as ImmutableInputs | undefined
+    const checkInputs = () => inputs && Object.keys(inputs).length
+      ? Effect.promise(() => changedInput(isolated ?? (inst.worktree === "/" ? inst.directory : inst.worktree), inputs))
+      : Effect.succeed(undefined)
     const checks: NonNullable<Meta["checks"]> = []
-    for (const name of names) {
-      const command = config.success[name]?.trim()
-      if (!command) continue
+    const inputFailure = (file: string) => {
+      const output = "Verification input differs from the approved SHA-256 or is unavailable: " + file
+      return { title: "Project verification incomplete", output, metadata: { checks: [...checks, {name: "immutable inputs", passed: false, output}] } }
+    }
+    const before = yield* checkInputs()
+    if (before !== undefined) return inputFailure(before)
+    const resumed = !partial && !isolated && ctx.agent === "code" && hasRetainedParallel(ctx) ? yield* verifyParallel(ctx, true) : undefined
+    if (resumed && "parallel" in resumed.metadata && resumed.title !== "Verified parallel changes applied") {
+      const diagnostic = "branchDiagnostic" in resumed && resumed.branchDiagnostic
+      checks.push({ name: "parallel integration", passed: false, output: resumed.output,
+        ...(typeof diagnostic === "string" && diagnostic && { raw: diagnostic }) })
+      return {
+        title: "Project verification incomplete",
+        output: resumed.output,
+        metadata: { checks, ...resumed.metadata },
+      }
+    }
+    for (const { name, command } of configured) {
+      const lookup = ctx.extra?.verifiedCheck as ((name: string, command: string) => Effect.Effect<Check | undefined>) | undefined
+      if (lookup && !partial && !isolated && !resumed) {
+        const verified = yield* lookup(name, command)
+        if (verified?.passed) {
+          checks.push({ ...verified, reused: true })
+          continue
+        }
+      }
       yield* ctx.ask({
         permission: "bash",
         patterns: [command],
         always: [command],
         metadata: { command, description: "Verify project " + name },
       })
+      const started = Date.now()
       const process = yield* Effect.promise(() => BackgroundProcess.start({
         sessionID: ctx.sessionID,
         command,
-        cwd: inst.directory,
+        cwd: isolated ?? inst.directory,
+        shell: typeof ctx.extra?.shell === "string" ? ctx.extra.shell : undefined,
         description: "Verify project " + name,
-      }))
-      const result = yield* verify({ action: "verify", timeout: MONITOR_TIMEOUT_MS }, process)
+      }, true))
+      const result = yield* verify({ action: "verify" }, process, true)
+      const changed = yield* checkInputs()
+      if (changed !== undefined) return inputFailure(changed)
       const passed = result.output.startsWith("PASS (exit code 0)")
-      checks.push({ name, passed, output: result.output.slice(-6000) })
+      const output = result.output.length <= 6000 ? result.output : result.output.slice(0, 2850) + "\n[Output preview. Read the full receipt below.]\n" + result.output.slice(-3000)
+      checks.push({ name, passed, command, elapsedMs: Date.now() - started, processID: process.id, output, outputPath: result.metadata.outputPath,
+        outputBytes: result.metadata.outputBytes, ...(result.metadata.stalled && {stalled: true}), ...(experiment() ? {
+        raw: result.raw, evidence: evidence(name, result.metadata.exitCode, result.raw, isolated ?? inst.directory, result.metadata.stalled === true),
+      } : {}) })
       yield* ctx.metadata({ metadata: { checks: [...checks] } })
       if (!passed) break
     }
@@ -293,7 +378,7 @@ export function verifyProject(ctx: Tool.Context<Meta>) {
     return {
       title: passed ? "Project verification passed" : "Project verification incomplete",
       output: checks.map((check) => check.name + "\n" + check.output).join("\n\n") || "No project checks are configured.",
-      metadata: { checks },
+      metadata: { checks, ...resumed?.metadata },
     }
   })
 }
@@ -308,8 +393,11 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
         if (params.action === "verify_project") {
           return yield* verifyProject(ctx)
         }
+        if (params.action === "verify_parallel") return yield* verifyParallel(ctx, params.resumeParallel)
         if (params.action === "stop_all") {
+          yield* ctx.ask({ permission: "background_process", patterns: ["stop_all"], always: ["stop_all"], metadata: { action: "stop_all" } })
           const results = yield* Effect.promise(() => BackgroundProcess.stopOwned(ctx.sessionID))
+          if (!results.length) return { title: "No tracked services", output: "No session-owned managed process was available to stop. No port was verified.", metadata: { count: 0 } }
           const passed = results.every((result) => result.ok)
           return {
             title: passed ? "Session cleanup passed" : "Session cleanup failed",
@@ -353,6 +441,10 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
               metadata: { processID: found.id, status: found.status },
             }
           }
+          if (params.action === "stop") {
+            yield* ctx.ask({ permission: "background_process", patterns: ["stop " + id], always: ["stop " + id],
+              metadata: { action: "stop", processID: id } })
+          }
           const info =
             params.action === "stop"
               ? yield* Effect.promise(() => BackgroundProcess.stop(id))
@@ -366,7 +458,7 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
           return {
             title: `${params.action}: ${title(info)}`,
             output: format(info) + (released === undefined ? "" : "\nListener released: " + (released ? "yes" : "no")),
-            metadata: { processID: info.id, status: info.status },
+            metadata: { processID: info.id, status: info.status, ...(released === undefined ? {} : { portReleased: released }) },
           }
         }
 
@@ -404,9 +496,11 @@ export const BackgroundProcessTool = Tool.define<typeof Params, Meta, never, "ba
             cwd,
             description: params.description,
             ready: params.ready,
+            shell: typeof ctx.extra?.shell === "string" ? ctx.extra.shell : undefined,
+            keepStdin: params.action === "start",
             lifetime: params.persistent ? "persistent" : params.inherit ? "parent" : "session",
             parentID,
-          }),
+          }, params.action === "verify"),
         )
         if (params.action === "verify") return yield* verify(params, info)
         if (params.action === "monitor") return yield* monitor(params, ctx, info)

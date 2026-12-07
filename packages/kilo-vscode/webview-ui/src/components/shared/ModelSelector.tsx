@@ -38,6 +38,7 @@ import { Tooltip } from "@kilocode/kilo-ui/tooltip"
 import { useProvider } from "../../context/provider"
 import type { EnrichedModel } from "../../context/provider"
 import { useSession, SessionContext } from "../../context/session"
+import { sessionModel } from "../../context/model-usage"
 import { useLanguage } from "../../context/language"
 import { useVSCode } from "../../context/vscode"
 import type { ModelSelection, OllamaPullUpdatedMessage } from "../../types/messages"
@@ -127,6 +128,9 @@ interface ScrollAnchor {
 export interface ModelSelectorBaseProps {
   /** Current selection (null = nothing selected) */
   value: ModelSelection | null
+  /** Display the running tier without changing the configured selection. */
+  runningLabel?: string
+  lockedSelection?: boolean
   /** Called when the user picks a model */
   onSelect: (providerID: string, modelID: string) => void
   /** Called after a pick closes the popover */
@@ -238,6 +242,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
 
   let searchRef: HTMLInputElement | undefined
   let searchWrapperRef: HTMLDivElement | undefined
+  let controlsRef: HTMLDivElement | undefined
   let splitterRef: HTMLDivElement | undefined
   let listRef: HTMLDivElement | undefined
   let bodyRef: HTMLDivElement | undefined
@@ -262,7 +267,10 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
       // Subtract fixed chrome (search wrapper + splitter) so the list always
       // retains at least 80px, rather than the preview consuming that space.
       const chrome =
-        (searchWrapperRef?.offsetHeight ?? 0) + (splitterRef?.offsetHeight ?? 0) + (footerRef?.offsetHeight ?? 0)
+        (controlsRef?.offsetHeight ?? 0) +
+        (searchWrapperRef?.offsetHeight ?? 0) +
+        (splitterRef?.offsetHeight ?? 0) +
+        (footerRef?.offsetHeight ?? 0)
       const max = body.offsetHeight - chrome - 80
       setPreviewHeight(Math.max(80, Math.min(max, startH + delta)))
     }
@@ -673,6 +681,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   })
 
   function pick(model: EnrichedModel) {
+    if (props.lockedSelection) return
     props.onSelect(model.providerID, model.id)
     setOpen(false)
     props.onPick?.()
@@ -870,6 +879,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   const triggerLabel = () => {
     // A failed provider read means no selection can be shown as current for this project.
     if (loadFailed()) return language.t("dialog.model.loadFailed")
+    if (props.runningLabel) return props.runningLabel
     return buildTriggerLabel(
       activeModel()?.name,
       activeModel()?.providerID,
@@ -981,6 +991,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
               const h = bodyH()
               if (h === undefined) return
               const chrome =
+                (controlsRef?.offsetHeight ?? 0) +
                 (searchWrapperRef?.offsetHeight ?? 0) +
                 (splitterRef?.offsetHeight ?? 0) +
                 (footerRef?.offsetHeight ?? 0)
@@ -993,7 +1004,9 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                 style={{ height: `${bodyH()}px` }}
                 ref={bodyRef}
               >
-                {props.controls}
+                <Show when={props.controls}>
+                  <div class="model-selector-controls" ref={controlsRef}>{props.controls}</div>
+                </Show>
                 <div class="model-selector-search-wrapper" ref={searchWrapperRef}>
                   <input
                     ref={searchRef}
@@ -1161,7 +1174,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                 role="treeitem"
                                 aria-level={2}
                                 aria-selected={chosen(row)}
-                                aria-disabled={!!availabilityMessage(model)}
+                                aria-disabled={props.lockedSelection || !!availabilityMessage(model)}
                                 onClick={() => {
                                   if (!expanded()) {
                                     selectRow(row)
@@ -1376,8 +1389,8 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
   const [state, setState] = createSignal(modelSuite())
   const [ready, setReady] = createSignal(false)
   const [saving, setSaving] = createSignal(false)
-  const [draft, setDraft] = createSignal(modelSuite())
-  const [filter, setFilter] = createSignal("")
+  const [reset, setReset] = createSignal(false)
+  const [slots, setSlots] = createSignal<string[]>([""])
   const choice = (model: EnrichedModel) => ({ providerID: model.providerID, modelID: model.id })
   const catalog = createMemo(() =>
     provider
@@ -1392,6 +1405,14 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
       ? current
       : null
   })
+  const runningLabel = createMemo(() => {
+    if (session.status() !== "busy") return undefined
+    const running = sessionModel(session.messages())
+    const base = selected()
+    if (!running || (base && qualifiedModel(running) === qualifiedModel(base))) return undefined
+    const model = available().find((entry) => qualifiedModel(choice(entry)) === qualifiedModel(running))
+    return (model ? sanitizeName(model.name) : running.modelID) + " (active)"
+  })
   const strongest = createMemo(() => {
     const order = handoffOrder(state(), available().map(choice))
     return allowed().find((model) => qualifiedModel(choice(model)) === (order[0] && qualifiedModel(order[0])))
@@ -1403,23 +1424,31 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
   onCleanup(
     vscode.onMessage((message) => {
       if (message.type !== "modelSuite") return
+      if (ready() && (state().suite !== message.value.suite || state().models[0] !== message.value.models[0])) setReset(true)
       setState(message.value)
-      setDraft(message.value)
+      setSlots(message.value.models.length ? message.value.models : [""])
       setReady(true)
       setSaving(false)
     }),
   )
   onMount(() => vscode.postMessage({ type: "requestModelSuite" }))
   createEffect(() => {
-    if (!ready() || selected() || props.blocked) return
-    const preferred = available().find((model) => model.id === "gemma4:26b-a4b-it-qat") ?? available()[0]
-    if (preferred) session.selectModel(preferred.providerID, preferred.id, id())
+    if (!ready() || (!reset() && selected()) || props.blocked) return
+    const suite = state()
+    const ordered = handoffOrder(suite, available().map(choice))
+    const preferred = ordered.at(-1)
+    if (preferred) {
+      setReset(false)
+      session.selectModel(preferred.providerID, preferred.modelID, id())
+    }
   })
 
   return (
     <ModelSelectorBase
       placement={props.placement}
       value={selected()}
+      runningLabel={runningLabel()}
+      lockedSelection={state().suite !== "custom"}
       models={allowed()}
       blocked={props.blocked}
       controls={
@@ -1439,6 +1468,16 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
                 )}
               </For>
             </div>
+            <Show when={state().suite !== "custom"}>
+              <div class="sovereign-model-suite-note">
+                Fixed model order. Choose Custom to set your own tiers.
+              </div>
+              <div class="sovereign-model-suite-note">
+                {state().suite === "gemma"
+                  ? "EmbeddingGemma (CPU) · CodeGemma 2B autocomplete"
+                  : "Qwen3 Embedding · Qwen 3.5 4B autocomplete"}
+              </div>
+            </Show>
             <label class="sovereign-model-suite-toggle">
               <input
                 type="checkbox"
@@ -1447,76 +1486,67 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
               />
               <span>Auto escalation</span>
             </label>
+            <label class="sovereign-model-suite-toggle">
+              <input
+                type="checkbox"
+                checked={state().thinkMode}
+                onChange={(event) => save({ thinkMode: event.currentTarget.checked })}
+              />
+              <span>Think Mode</span>
+            </label>
             <Show when={state().autoEscalation && strongest()}>
               {(model) => <div class="sovereign-model-suite-note">Handoff · {sanitizeName(model().name)}</div>}
             </Show>
             <Show when={state().suite === "custom"}>
-              <details>
-                <summary>Choose models · {draft().models.length} selected</summary>
-                <input
-                  type="search"
-                  aria-label="Filter custom models"
-                  placeholder="Filter custom models"
-                  value={filter()}
-                  onInput={(event) => setFilter(event.currentTarget.value)}
-                />
-                <div class="sovereign-model-suite-list">
-                  <For
-                    each={catalog().filter((model) =>
-                      (model.name + " " + qualifiedModel(choice(model)))
-                        .toLowerCase()
-                        .includes(filter().trim().toLowerCase()),
-                    )}
-                  >
-                    {(model) => {
-                      const key = qualifiedModel(choice(model))
-                      return (
-                        <label title={availabilityMessage(model) || key}>
-                          <input
-                            type="checkbox"
-                            checked={draft().models.includes(key)}
-                            onChange={(event) =>
-                              setDraft(
-                                modelSuite({
-                                  ...draft(),
-                                  models: event.currentTarget.checked
-                                    ? [...draft().models, key]
-                                    : draft().models.filter((id) => id !== key),
-                                }),
+              <div class="sovereign-model-suite-list">
+                <For each={slots().map((_, index) => index)}>
+                  {(index) => (
+                    <div>
+                      <label>
+                        {index === 0 ? "Base model" : `Escalation ${index}`}
+                        <select
+                          value={slots()[index]}
+                          onChange={(event) => {
+                            const value = event.currentTarget.value
+                            setSlots((items) => items.map((id, pos) => pos === index ? value : id))
+                          }}
+                        >
+                          <option value="" disabled>Select model</option>
+                          <Show when={slots()[index] && !catalog().some((model) => qualifiedModel(choice(model)) === slots()[index])}>
+                            <option value={slots()[index]} disabled>{slots()[index]} (unavailable)</option>
+                          </Show>
+                          <For each={catalog()}>
+                            {(model) => {
+                              const key = qualifiedModel(choice(model))
+                              return (
+                                <option value={key} selected={slots()[index] === key}
+                                  disabled={Boolean(availabilityMessage(model)) || slots().some((id, pos) => id === key && pos !== index)}>
+                                  {sanitizeName(model.name)} ({model.providerName})
+                                </option>
                               )
-                            }
-                          />
-                          <span>
-                            {sanitizeName(model.name)} · {model.providerName}
-                          </span>
-                        </label>
-                      )
-                    }}
-                  </For>
-                </div>
-                <Show when={draft().models.length > 1 && state().autoEscalation}>
-                  <label class="sovereign-model-suite-strongest">
-                    Strongest model
-                    <select
-                      value={draft().strongest}
-                      onChange={(event) => setDraft({ ...draft(), strongest: event.currentTarget.value })}
-                    >
-                      <For each={draft().models}>{(key) => <option value={key}>{key}</option>}</For>
-                    </select>
-                  </label>
+                            }}
+                          </For>
+                        </select>
+                      </label>
+                      <Show when={index > 0}>
+                        <button type="button" aria-label={`Remove escalation ${index}`}
+                          onClick={() => setSlots((items) => items.filter((_, pos) => pos !== index))}>Remove</button>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+                <Show when={slots().length < 3}>
+                  <button type="button" disabled={slots().includes("")} onClick={() => setSlots([...slots(), ""])}>
+                    Add escalation
+                  </button>
                 </Show>
-                <button
-                  type="button"
-                  class="sovereign-model-suite-apply"
-                  disabled={JSON.stringify(draft()) === JSON.stringify(state())}
-                  onClick={() => save({ models: draft().models, strongest: draft().strongest })}
-                >
-                  Apply models
-                </button>
-                <Show when={allowed().some((model) => model.providerID !== "ollama")}>
+                <button type="button" class="sovereign-model-suite-apply"
+                  disabled={slots().includes("") || JSON.stringify(slots()) === JSON.stringify(state().models)}
+                  onClick={() => save({ models: slots(), strongest: slots().at(-1) })}>Apply models</button>
+                <Show when={slots().some((key) => key && !key.startsWith("ollama/"))}>
                   <div class="sovereign-model-suite-note">Selected remote models can receive task context.</div>
                 </Show>
-              </details>
+              </div>
             </Show>
           </fieldset>
         </section>

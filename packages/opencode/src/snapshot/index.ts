@@ -102,10 +102,13 @@ export const layer: Layer.Layer<Service, never, Requirements> =
 
       const state = yield* InstanceState.make<State>(
         Effect.fn("Snapshot.state")(function* (ctx) {
+          // Non-Git project discovery can fall back to a global worktree.
+          // An explicitly enabled shadow repository must stay scoped to the opened directory.
+          const worktree = ctx.project.vcs === "git" ? ctx.worktree : ctx.directory
           const state = {
             directory: ctx.directory,
-            worktree: ctx.worktree,
-            gitdir: path.join(Global.Path.data, "snapshot", ctx.project.id, Hash.fast(ctx.worktree)),
+            worktree,
+            gitdir: path.join(Global.Path.data, "snapshot", ctx.project.id, Hash.fast(worktree)),
             vcs: ctx.project.vcs,
           }
 
@@ -143,7 +146,7 @@ export const layer: Layer.Layer<Service, never, Requirements> =
               [
                 ...quote,
                 "--git-dir",
-                path.join(state.worktree, ".git"),
+                state.vcs === "git" ? path.join(state.worktree, ".git") : state.gitdir,
                 "--work-tree",
                 state.worktree,
                 "check-ignore",
@@ -222,9 +225,10 @@ export const layer: Layer.Layer<Service, never, Requirements> =
           // kilocode_change end
 
           const enabled = Effect.fnUntraced(function* () {
-            if (state.vcs !== "git") return false
             if (Flag.KILO_CLIENT === "acp") return false // kilocode_change - ACP clients do not support snapshots
-            return (yield* config.get()).snapshot !== false
+            const setting = (yield* config.get()).snapshot
+            if (state.vcs === "git") return setting !== false
+            return setting === true && path.isAbsolute(state.worktree) && path.parse(state.worktree).root !== state.worktree
           })
 
           const excludes = Effect.fnUntraced(function* () {
@@ -975,7 +979,7 @@ export const layer: Layer.Layer<Service, never, Requirements> =
           // Check before starting progress or waiting on an earlier snapshot's lock.
           if ((yield* config.get()).snapshot === false) return undefined
           const ctx = yield* InstanceState.context
-          const guard = trackState(ctx.worktree)
+          const guard = trackState(ctx.project.vcs === "git" ? ctx.worktree : ctx.directory)
           return yield* KiloSnapshotTrack.protect({
             inner: KiloSnapshotTrack.wrap({
               inner: InstanceState.useEffect(state, (s) => s.track(opts)),
@@ -992,7 +996,7 @@ export const layer: Layer.Layer<Service, never, Requirements> =
         patch: Effect.fn("Snapshot.patch")(function* (hash: string) {
           if ((yield* config.get()).snapshot === false) return { hash, files: [] }
           const ctx = yield* InstanceState.context
-          const guard = trackState(ctx.worktree)
+          const guard = trackState(ctx.project.vcs === "git" ? ctx.worktree : ctx.directory)
           return yield* KiloSnapshotTrack.protect({
             inner: InstanceState.useEffect(state, (s) => s.patch(hash)),
             state: guard,

@@ -10,3 +10,8 @@ export function readModelRouting(path = process.env.SOVEREIGN_AUTO_SWITCH_FILE) 
     return false
   }
 }
+
+export function thinkModeEnabled() {
+  const routing = readModelRouting()
+  return typeof routing === "object" && routing.thinkMode
+}

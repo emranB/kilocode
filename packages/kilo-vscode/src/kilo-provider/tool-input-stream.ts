@@ -117,7 +117,10 @@ function show<T extends Tool>(part: T, shown: Shown, merge: boolean): T {
 export class ToolInputStream {
   private readonly calls = new Map<string, Call>()
 
-  constructor(private readonly push: (update: PartUpdate) => void) {}
+  constructor(
+    private readonly push: (update: PartUpdate) => void,
+    private readonly pending?: (part: Tool, input: Record<string, unknown>, raw: string) => void,
+  ) {}
 
   /** Watch a tool part update. Returns the part to forward to the webview. */
   track<T>(part: T): T {
@@ -186,6 +189,7 @@ export class ToolInputStream {
     if (!part || part.state.status !== "pending") return
     const input = partial(call.raw, LIVE)
     if (!input) return
+    this.pending?.(part, input, call.raw)
     const shown = shape(part.tool, input)
     const key = JSON.stringify(shown)
     if (key === call.key) return

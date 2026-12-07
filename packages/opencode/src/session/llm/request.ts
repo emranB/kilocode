@@ -26,6 +26,7 @@ import {
 } from "@kilocode/kilo-gateway"
 import { Identity } from "@kilocode/kilo-telemetry"
 import { KiloSession } from "@/kilocode/session"
+import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { stripInternalOptions } from "@/kilocode/agent/options"
 import { KilocodeSystemPrompt } from "@/kilocode/system-prompt"
 import { KiloLLM } from "@/kilocode/session/llm"
@@ -40,6 +41,7 @@ type PrepareInput = {
   readonly permission?: PermissionV1.Ruleset
   readonly system: string[]
   readonly messages: ModelMessage[]
+  readonly recoveryThinking?: boolean
   readonly small?: boolean
   readonly tools: Record<string, Tool>
   readonly provider: Provider.Info
@@ -110,6 +112,14 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
   // so it never leaks into providerOptions and gets rejected by strict providers
   const agentOptions = stripInternalOptions(input.agent.options)
   const options = mergeOptions(mergeOptions(mergeOptions(base, input.model.options), agentOptions), variant)
+  if (input.agent.options.adaptiveThinking === true && !input.small &&
+      input.model.providerID === "ollama" && input.model.capabilities.reasoning &&
+      /^(gemma4|qwen3(?:\.5)?):/i.test(input.model.id)) {
+    const override = options.think ?? input.provider.options.think
+    const effort = options.reasoningEffort ?? options.reasoning_effort ?? options.reasoning?.effort ?? input.provider.options.reasoningEffort
+    if (effort !== undefined) options.reasoningEffort = effort
+    else options.think = override ?? input.recoveryThinking ?? false
+  }
   // kilocode_change end
   if (
     input.model.api.npm === "@ai-sdk/azure" &&
@@ -164,6 +174,15 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
       options,
     },
   )
+
+  // The local preference is the final gate, including agent, variant and plugin overrides.
+  if (input.model.providerID === "ollama" && input.model.capabilities.reasoning &&
+      /^(gemma4|qwen3(?:\.5)?):/i.test(input.model.id) && (!input.recoveryThinking || !thinkModeEnabled())) {
+    params.options.think = false
+    params.options.reasoningEffort = "none"
+    delete params.options.reasoning_effort
+    if (params.options.reasoning) params.options.reasoning = { ...params.options.reasoning, effort: "none" }
+  }
 
   const { headers } = yield* input.plugin.trigger(
     "chat.headers",

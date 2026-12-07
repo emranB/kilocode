@@ -64,6 +64,7 @@ import {
   resolveVertexLocation,
 } from "@opencode-ai/core/kilocode/provider-endpoint" // kilocode_change
 // kilocode_change end
+import { ollamaChat } from "@/kilocode/provider/ollama-chat" // kilocode_change
 import { ProviderError } from "./error"
 
 const OPENAI_HEADER_TIMEOUT_DEFAULT = 300_000
@@ -1860,6 +1861,13 @@ const layer = Layer.effect(
           options["includeUsage"] = true
         }
 
+        // Ollama's OpenAI-compatible endpoint accepts structured chat output.
+        // Individual consumers still opt in by supplying a request schema.
+        if (model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" &&
+          process.env.SOVEREIGN_REPAIR_STRUCTURED === "1" && options.supportsStructuredOutputs === undefined) {
+          options.supportsStructuredOutputs = true
+        }
+
         const baseURL = iife(() => {
           let url =
             typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : model.api.url
@@ -1894,6 +1902,7 @@ const layer = Layer.effect(
             providerID: model.providerID,
             npm: model.api.npm,
             options,
+            ollamaLimits: model.providerID === "ollama" ? model.limit : undefined, // kilocode_change
           }),
         )
         const existing = s.sdk.get(key)
@@ -1930,11 +1939,17 @@ const layer = Layer.effect(
 
           // kilocode_change start - clear connection-phase timeout once headers arrive
           try {
-            const res = await fetchFn(input, {
+            // kilocode_change start - send strict controls to the native Ollama runner
+            const url = new URL(input instanceof Request ? input.url : input)
+            const native = model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" &&
+              /\/chat\/completions\/?$/.test(url.pathname)
+            const send = native ? (_: unknown, init: RequestInit) => ollamaChat(fetchFn, url, init, model.limit.context, model.limit.output) : fetchFn
+            const res = await send(input, {
               ...opts,
               // @ts-ignore see here: https://github.com/oven-sh/bun/issues/16682
               timeout: false,
             }).finally(() => headerTimeoutCtl?.clear())
+            // kilocode_change end
             timeout.clear()
             // kilocode_change start - hand the remaining deadline to the first-byte guard
             const remaining = deadline !== undefined ? deadline - Date.now() : undefined

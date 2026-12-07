@@ -102,12 +102,13 @@ describe("reply routing", () => {
             sessionID: SessionID.make("session_accept"),
             permission: "bash",
             patterns: ["ls"],
-            metadata: {},
+            metadata: { command: "ls", description: undefined, details: { label: undefined, background: true } },
             always: [],
             ruleset: [],
           }).pipe(Effect.forkScoped)
 
-          yield* waitForPending(1)
+          const [pending] = yield* waitForPending(1)
+          expect(pending.metadata).toStrictEqual({ command: "ls", details: { background: true } })
           yield* reply({
             requestID: PermissionV1.ID.make("permission_accepted"),
             reply: "once",

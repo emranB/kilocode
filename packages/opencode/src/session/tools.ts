@@ -1,3 +1,5 @@
+import type { Check } from "@/kilocode/sovereign/evidence"
+import { workerCheckScope, type workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { Agent } from "@/agent/agent"
 import { KiloSessionPrompt } from "@/kilocode/session/prompt" // kilocode_change
 import { GoalPolicy } from "@/kilocode/session/goal/policy" // kilocode_change
@@ -9,6 +11,7 @@ import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { MCP } from "@/mcp"
 import { McpCatalog } from "@/mcp/catalog"
+import { availableDuringDiagnosis, diagnosticCommandAllowed, scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { Permission } from "@/permission"
 import { Tool } from "@/tool/tool"
 import { ToolJsonSchema } from "@/tool/json-schema"
@@ -52,6 +55,13 @@ const SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES = new Set([
 ])
 
 export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
+  verifiedCheck?: (name: string, command: string) => Effect.Effect<Check | undefined>
+  parallelModelContexts?: Record<string, number>
+  diagnosticChecks?: Set<string>
+  approvedScope?: { directory: string; files: string[] }
+  retainedWorkerGuidance?: string
+  preserveCheckBoundary?: boolean
+  workerCheck?: { guard: ReturnType<typeof workerVerification>; checkpoint: Effect.Effect<string | undefined>; checks: {name: string; command: string}[]; directory: string }
   agent: Agent.Info
   model: Provider.Model
   session: Session.Info
@@ -101,6 +111,16 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => {
     const extra = {
       model: input.model,
+      retainedWorkerGuidance: input.retainedWorkerGuidance,
+      preserveCheckBoundary: input.preserveCheckBoundary,
+      verifiedCheck: input.verifiedCheck,
+      shell: cfg.shell,
+      immutableInputs: cfg.immutable_inputs,
+      sovereignOllama: cfg.provider?.ollama?.options,
+      parallelModels: cfg.provider?.ollama?.models,
+      parallelModelContexts: input.parallelModelContexts,
+      parallelAgentOptions: input.agent.options,
+      parallelVariant: input.messages.map(message => message.info).findLast(info => info.role === "user")?.model.variant, // kilocode_change
       namedAgentTypes: input.namedAgentTypes, // kilocode_change
       promptOps: input.promptOps,
       goalOps: input.goalOps, // kilocode_change
@@ -181,6 +201,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     permission: input.session.permission,
     networkRestricted: restricted, // kilocode_change - let the registry suppress code-mode in restricted sessions
   })) {
+    const scopedEdit = input.approvedScope && (item.id === "edit" || item.id === "write")
+    if (input.diagnosticChecks && !availableDuringDiagnosis(item.id) && !scopedEdit) continue
     const base = ToolJsonSchema.fromTool(item)
     const schema = ProviderTransform.schema(input.model, base)
     tools[item.id] = tool({
@@ -190,6 +212,12 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         return run.promise(
           Effect.gen(function* () {
             const ctx = context(args, options)
+            if (scopedEdit && input.approvedScope && !scopedEditAllowed(toRecord(args).filePath, input.approvedScope))
+              throw new Error("The requested edit is outside the files approved in this diagnosis decision.")
+            if (input.diagnosticChecks && item.id === "bash" && typeof toRecord(args).command === "string" &&
+                Permission.evaluate("bash", String(toRecord(args).command), input.agent.permission, input.session.permission ?? []).action !== "deny" &&
+                !diagnosticCommandAllowed(toRecord(args).command, input.diagnosticChecks))
+              throw new Error("Debug permits read-only diagnostics and registered project checks until the user confirms the diagnosis.")
             // kilocode_change start - stable schemas preserve the cache; goal restrictions apply at execution
             if (!GoalPolicy.available(ctx.sessionID, item.id))
               throw new Error(`Tool '${item.id}' is unavailable in the current Goal state.`)
@@ -200,7 +228,11 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
               { args },
             )
             // kilocode_change start
-            const result = yield* SandboxPolicy.executeTool(ctx.sessionID, item, item.execute(args, ctx))
+            const execute = item.execute(args, ctx)
+            const worker = input.workerCheck
+            const scope = worker && workerCheckScope(item.id, args, worker.checks, worker.directory)
+            const guarded = worker && scope ? worker.guard(worker.checkpoint, execute, scope, worker.directory) : execute
+            const result = yield* SandboxPolicy.executeTool(ctx.sessionID, item, guarded)
             // kilocode_change end
             const output = {
               ...result,
@@ -224,6 +256,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       },
     })
   }
+
+  if (input.diagnosticChecks) return tools
 
   const hasMcpResourceServer = Object.values(yield* mcp.clients()).some(
     (client) => !!client.getServerCapabilities()?.resources,

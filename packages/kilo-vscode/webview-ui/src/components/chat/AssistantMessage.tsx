@@ -163,6 +163,7 @@ interface AssistantMessageProps {
   highlight?: () => TimelineHighlight | undefined
   readonly?: boolean
   interactivePrompts?: boolean
+  followAgent?: boolean
 }
 
 type ToolStateProps = {
@@ -474,7 +475,11 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
                                         message={props.message as SDKMessage}
                                         showAssistantCopyPartID={props.showAssistantCopyPartID}
                                         defaultOpen={toolDefaultOpen(part, open(), edit(), mcp())}
-                                        reasoningDisplay={display.reasoningDisplay()}
+                                        reasoningDisplay={
+                                          props.followAgent && part.type === "reasoning" && !settled()
+                                            ? "preview"
+                                            : display.reasoningDisplay()
+                                        }
                                         settled={settled()}
                                         feedback={props.feedback}
                                         throughput={throughputEl()}
