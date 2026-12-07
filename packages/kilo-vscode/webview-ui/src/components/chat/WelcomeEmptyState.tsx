@@ -28,7 +28,6 @@ export const WelcomeEmptyState: Component<WelcomeEmptyStateProps> = (props) => {
     <div class="message-list-empty">
       <KiloLogo />
       <h2 class="sovereign-agent-heading">Sovereign Agent</h2>
-      <p class="kilo-about-text">{language.t("session.messages.welcome")}</p>
       <WorkspaceScopeHint />
       <Show when={recent().length > 0 && props.onSelectSession}>
         <div class="recent-sessions">

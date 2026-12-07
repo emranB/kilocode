@@ -28,7 +28,6 @@ export function WorkspaceScopeHint() {
         <div class="workspace-scope-hint" role="note">
           <div class="workspace-scope-hint-text">
             <p title={current().path}>{language.t("session.workspaceScope.description", { folder: current().name })}</p>
-            <p>{language.t("session.workspaceScope.alternatives")}</p>
           </div>
           <IconButton
             icon="close"

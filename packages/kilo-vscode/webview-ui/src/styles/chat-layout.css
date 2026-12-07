@@ -706,3 +706,27 @@
 ::highlight(kilo-transcript-search-match-active) {
   background-color: var(--vscode-editor-findMatchBackground, rgba(255, 165, 0, 0.65));
 }
+
+/* The transcript keeps three visual lanes: requests, responses and runtime events. */
+.chat-view .vscode-session-turn-user {
+  box-sizing: border-box;
+  border-inline-start: 3px solid var(--vscode-textLink-foreground);
+  background: color-mix(in srgb, var(--vscode-textLink-foreground) 7%, var(--vscode-sideBar-background));
+  padding: 5px 10px;
+}
+
+.vscode-session-turn-assistant:not(:empty) {
+  box-sizing: border-box;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--vscode-panel-border);
+}
+
+.vscode-session-turn-assistant > [role="status"],
+.sovereign-verification {
+  color: var(--vscode-descriptionForeground);
+  border-inline-start: 2px solid var(--vscode-editorInfo-foreground);
+}
+
+.message-list-container {
+  border-bottom: 1px solid var(--vscode-panel-border);
+}

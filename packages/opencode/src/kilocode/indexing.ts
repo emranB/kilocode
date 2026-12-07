@@ -304,7 +304,7 @@ export namespace KiloIndexing {
     const preset = hit.family === "gemma"
       ? { provider: "ollama" as const, model: "embeddinggemma-2:270m", dimension: 512 }
       : hit.family === "qwen"
-        ? { provider: "ollama" as const, model: "qwen3-embedding:sovereign-8k", dimension: 1024 }
+        ? { provider: "ollama" as const, model: "qwen3-embedding:0.6b", dimension: 1024 }
         : {}
     const merged = indexingWithKiloDefault({ ...global, ...cfg.indexing, ...preset }, auth) ?? {}
     let cfgInput: Awaited<ReturnType<typeof model>>

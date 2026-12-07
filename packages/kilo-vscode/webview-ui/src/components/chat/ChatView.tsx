@@ -485,19 +485,23 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                 type="button"
                 class="sovereign-workspace-button"
                 aria-pressed={followAgent()}
+                aria-label={language.t(followAgent() ? "sovereign.workspace.pin" : "sovereign.workspace.follow")}
+                title={language.t(followAgent() ? "sovereign.workspace.pin" : "sovereign.workspace.follow")}
                 onClick={() => setFollow(!followAgent())}
               >
                 <Icon name="play" size="small" />
-                <span>{language.t(followAgent() ? "sovereign.workspace.pin" : "sovereign.workspace.follow")}</span>
+
               </button>
               <Show when={id() && session.visibleMessages().length > 0}>
                 <button
                   type="button"
                   class="sovereign-workspace-button sovereign-workspace-review"
+                  aria-label={language.t("sovereign.workspace.review")}
+                  title={language.t("sovereign.workspace.review")}
                   onClick={() => vscode.postMessage({ type: "expandSovereignReview" })}
                 >
                   <Icon name="expand" size="small" />
-                  <span>{language.t("sovereign.workspace.review")}</span>
+
                 </button>
               </Show>
               <Show when={ownsPrompts() && backend()}>

@@ -1,5 +1,6 @@
 import * as vscode from "vscode"
 import { ServerManager } from "./server-manager"
+import { dockerWorkspace, launchedBackend } from "./launched-backend"
 import { createKiloClient, type EventSessionTurnClose, type KiloClient } from "@kilocode/sdk/v2/client"
 import { SdkSSEAdapter, type SSEPayload } from "./sdk-sse-adapter"
 import type { ServerConfig } from "./types"
@@ -960,7 +961,11 @@ export class KiloConnectionService {
     // Never expose a stale SDK client while its replacement server is starting.
     this.resetConnection()
 
-    const server = await this.serverManager.getServer()
+    const server = launchedBackend() ?? await this.serverManager.getServer()
+    const mount = process.env.SOVEREIGN_AGENT_MODE === "docker" && process.env.SOVEREIGN_HOST_WORKSPACE
+      ? dockerWorkspace(process.env.SOVEREIGN_HOST_WORKSPACE)
+      : undefined
+    if (mount && workspaceDir) mount.toContainer(workspaceDir)
     this.info = { port: server.port }
 
     const config: ServerConfig = {
@@ -974,6 +979,7 @@ export class KiloConnectionService {
     const authHeader = `Basic ${Buffer.from(`kilo:${server.password}`).toString("base64")}`
     const client = createKiloClient({
       baseUrl: config.baseUrl,
+      ...(mount && { fetch: mount.request }),
       headers: {
         Authorization: authHeader,
       },
@@ -999,7 +1005,7 @@ export class KiloConnectionService {
       if (this.sseClient !== sse) return
       // EventV2Bridge also emits these durable compatibility envelopes after their normal live events.
       if (duplicateEvent(event)) return
-      this.broadcast(event, directory)
+      this.broadcast(mount ? mount.incoming(event) : event, directory && mount ? mount.toHost(directory) : directory)
     })
 
     sse.onError((error) => {
