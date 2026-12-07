@@ -1,4 +1,6 @@
 import * as vscode from "vscode"
+import { join } from "node:path"
+import { watchModelSuite } from "../../shared/sovereign-model-suite"
 import { ServerManager } from "./server-manager"
 import { dockerWorkspace, launchedBackend } from "./launched-backend"
 import { createKiloClient, type EventSessionTurnClose, type KiloClient } from "@kilocode/sdk/v2/client"
@@ -162,6 +164,9 @@ export class KiloConnectionService {
       } satisfies Pick<vscode.Memento, "get" | "update">)
     this.sandboxPreference = new SandboxPreference(state)
     this.serverManager = new ServerManager(context, (code, signal) => this.handleServerExit(code, signal), env)
+    if (process.env.SOVEREIGN_AGENT_MODE && process.env.SOVEREIGN_ROUTING_DIR) {
+      context.subscriptions.push(watchModelSuite(join(process.env.SOVEREIGN_ROUTING_DIR, "auto-switch")))
+    }
     this.active = vscode.window.state.focused
     this.windowStateDisposable = vscode.window.onDidChangeWindowState((ws) => {
       this.active = ws.focused

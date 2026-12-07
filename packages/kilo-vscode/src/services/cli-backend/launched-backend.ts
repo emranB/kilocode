@@ -15,6 +15,14 @@ export function launchedBackend() {
 
 const fields = new Set(["directory", "cwd", "worktree", "root", "filePath", "filepath", "path", "workdir", "url"])
 
+export function dockerEndpoint(value: string, incoming: boolean) {
+  const backend = process.env.SOVEREIGN_CONTAINER_OLLAMA_URL?.replace(/\/+$/, "")
+  const desktop = (process.env.SOVEREIGN_OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, "")
+  if (!backend) return value
+  const [source, target] = incoming ? [backend, desktop] : [desktop, backend]
+  return value === source || value === source + "/v1" ? target + value.slice(source.length) : value
+}
+
 export function dockerWorkspace(root: string) {
   const mount = "/workspace"
   function toHost(value: string) {
@@ -47,7 +55,8 @@ export function dockerWorkspace(root: string) {
     if (Array.isArray(data)) return data.map(item => map(item, incoming)) as T
     if (!data || typeof data !== "object") return data
     return Object.fromEntries(Object.entries(data).map(([key, value]) => [
-      key, typeof value === "string" && fields.has(key) ? translate(value, incoming) : map(value, incoming),
+      key, typeof value === "string" && (key === "baseURL" || key === "baseUrl") ? dockerEndpoint(value, incoming) :
+        typeof value === "string" && fields.has(key) ? translate(value, incoming) : map(value, incoming),
     ])) as T
   }
   const request: typeof globalThis.fetch = async (input, init) => {

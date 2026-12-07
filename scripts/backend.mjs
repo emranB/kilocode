@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { run, ensureOllama } from "./ollama.mjs";
 
 const scripts = fileURLToPath(new URL(".", import.meta.url));
@@ -12,7 +13,7 @@ const root = resolve(backend, "../..");
 const [action, ...flags] = process.argv.slice(2);
 const docker = action?.endsWith(".docker");
 const build = action?.startsWith("build");
-if (!["build", "run", "build.docker", "run.docker", "health"].includes(action) ||
+if (!["build", "run", "build.docker", "run.docker"].includes(action) ||
     flags.length > 1 || flags.some(flag => !/^--ollama=(true|false)$/.test(flag))) {
   throw new Error("Usage: build or run with optional --ollama=true|false (default false)");
 }
@@ -35,12 +36,30 @@ function password() {
   return match[1].trim();
 }
 
-if (action === "health") {
-  const auth = Buffer.from("kilo:" + password()).toString("base64");
-  const response = await fetch("http://127.0.0.1:4096/global/health", {
-    headers: { Authorization: "Basic " + auth }, signal: AbortSignal.timeout(2000),
-  });
-  process.exit(response.ok && (await response.json()).healthy ? 0 : 1);
+async function startNative(args, env) {
+  const auth = Buffer.from("kilo:" + env.KILO_SERVER_PASSWORD).toString("base64");
+  async function ready() {
+    try {
+      const response = await fetch("http://127.0.0.1:4096/global/health", {
+        headers: { Authorization: "Basic " + auth }, signal: AbortSignal.timeout(1000),
+      });
+      return response.ok && (await response.json()).healthy;
+    } catch { return false; }
+  }
+  if (await ready()) throw new Error("A backend is already using port 4096. Stop it before launching a new build.");
+  const log = join(state, "backend.log");
+  const fd = openSync(log, "a", 0o600);
+  let child;
+  try {
+    child = spawn(cli, args, { env, detached: true, windowsHide: true, stdio: ["ignore", fd, fd] });
+    await new Promise((ok, fail) => { child.once("spawn", ok); child.once("error", fail); });
+  } finally { closeSync(fd); }
+  for (let i = 0; i < 120 && child.exitCode === null; i++) {
+    if (await ready()) { child.unref(); return; }
+    await delay(500);
+  }
+  if (child.exitCode === null) child.kill();
+  throw new Error("Backend startup failed. See " + log);
 }
 
 if (docker) {
@@ -75,11 +94,15 @@ if (docker) {
   } else {
     if (!existsSync(cli)) throw new Error("Build the native backend before starting it.");
     const config = execFileSync(process.execPath, [join(root, "src/local-config.mjs")], { encoding: "utf8" });
+    mkdirSync(join(state, "state"), { recursive: true });
     const args = ["serve", "--hostname", "127.0.0.1", "--port", "4096"];
     const env = {
-      ...process.env, KILO_SERVER_PASSWORD: password(), KILO_CONFIG_CONTENT: config, SOVEREIGN_VERIFY: "1", SOVEREIGN_PARALLEL_MODULE: join(root, "src/plugins/parallel.mjs"),
+      ...process.env, KILO_SERVER_PASSWORD: password(),
+      SOVEREIGN_AUTO_SWITCH_FILE: join(state, "state/auto-switch"),
+      SOVEREIGN_BACKEND_ENDPOINT_FILE: join(state, "state/sovereign-backend-endpoint"), KILO_CONFIG_CONTENT: config, SOVEREIGN_VERIFY: "1", SOVEREIGN_PARALLEL_MODULE: join(root, "src/plugins/parallel.mjs"),
     };
-    if (process.platform === "linux") process.execve(cli, [cli, ...args], env);
+    if (process.env.SOVEREIGN_BACKGROUND === "1") await startNative(args, env);
+    else if (process.platform === "linux") process.execve(cli, [cli, ...args], env);
     else run(cli, args, { env });
   }
 }

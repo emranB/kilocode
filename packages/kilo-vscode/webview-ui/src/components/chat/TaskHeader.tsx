@@ -54,7 +54,11 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
   const context = createMemo(() => {
     const usage = session.contextUsage()
     if (!usage) return undefined
-    // Subagents run with their own model and reasoning effort, so show them in the header.
+    const tokens = usage.tokens.toLocaleString(language.locale())
+    const pct = usage.percentage !== null ? `${usage.percentage}%` : undefined
+    return { tokens, pct }
+  })
+
   // Subagent viewers are read-only and may not have the child session info loaded.
   const provider = useProvider()
   const model = createMemo(() => {

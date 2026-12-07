@@ -1,4 +1,4 @@
-import { readModelSuite } from "../../shared/sovereign-model-suite"
+import { watchModelSuite } from "../../shared/sovereign-model-suite"
 import { type ChildProcess } from "child_process"
 import { spawn } from "../../util/process"
 import * as crypto from "crypto"
@@ -130,23 +130,7 @@ export class ServerManager {
       const storage = this.context.globalStorageUri.fsPath
       fs.mkdirSync(storage, { recursive: true })
       const routing = path.join(storage, "sovereign-model-routing-" + crypto.randomUUID())
-      const writeRouting = () => {
-        fs.writeFileSync(routing + ".tmp", JSON.stringify(readModelSuite()), { mode: 0o600 })
-        fs.renameSync(routing + ".tmp", routing)
-      }
-      writeRouting()
-      const routingListener = vscode.workspace.onDidChangeConfiguration((event) => {
-        if (
-          !event.affectsConfiguration("kilo-code.new.sovereignAutoSwitch") &&
-          !event.affectsConfiguration("kilo-code.new.sovereignModelSuite")
-        )
-          return
-        try {
-          writeRouting()
-        } catch (error) {
-          console.error("[Kilo New] Unable to update Sovereign model routing", error)
-        }
-      })
+      const routingListener = watchModelSuite(routing)
       const localConfig = path.join(this.context.extensionPath, "sovereign.local.jsonc")
       const parallelModule = path.join(this.context.extensionPath, "dist", "sovereign-parallel.mjs")
       const packagedRipgrep = process.platform === "win32" ? path.join(vscode.env.appRoot, "node_modules.asar.unpacked",

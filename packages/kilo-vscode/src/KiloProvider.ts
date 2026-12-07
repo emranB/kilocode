@@ -4,6 +4,7 @@ import type { SovereignBackend } from "./shared/sovereign-backend"
 import { inModelSuite, modelSuite } from "@opencode-ai/core/util/sovereign-routing"
 import { readModelSuite } from "./shared/sovereign-model-suite"
 import * as path from "path"
+import { dockerEndpoint } from "./services/cli-backend/launched-backend"
 import { homedir } from "node:os"
 import { existsSync, readFileSync } from "fs"
 import * as vscode from "vscode"
@@ -3135,7 +3136,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       if (client !== this.client) throw new Error("The agent connection changed. Try connecting again.")
       const context = this.extensionContext
       if (address && context) {
-        const storage = context.globalStorageUri.fsPath
+        const storage = process.env.SOVEREIGN_ROUTING_DIR || context.globalStorageUri.fsPath
         await mkdir(storage, { recursive: true })
         const file = path.join(storage, "sovereign-backend-endpoint")
         const temporary = file + "." + this.instanceId
@@ -3147,7 +3148,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           await writeFile(temporary, value, { mode: 0o600 })
           await rename(temporary, file)
         }
-        await replaceEndpoint(endpoint)
+        await replaceEndpoint(dockerEndpoint(endpoint, false))
         restoreEndpoint = async () => {
           if (prior === undefined) await rm(file, { force: true })
           else await replaceEndpoint(prior)

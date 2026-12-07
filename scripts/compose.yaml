@@ -43,6 +43,7 @@ services:
       KILO_DISABLE_MODELS_FETCH: "1"
       KILO_TELEMETRY_LEVEL: "off"
       KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS: "true"
+      SOVEREIGN_BACKEND_ENDPOINT_FILE: /agent-state/sovereign-backend-endpoint
       SOVEREIGN_AUTO_SWITCH_FILE: /agent-state/auto-switch
       XDG_DATA_HOME: /agent-data
       XDG_STATE_HOME: /agent-state
