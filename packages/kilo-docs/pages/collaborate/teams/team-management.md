@@ -69,4 +69,4 @@ The Organization tab shows:
 - [Explore usage analytics](/docs/collaborate/teams/analytics)
 - [Learn about team roles and permissions](/docs/collaborate/teams/team-management)
 
-Effective team management ensures your organization maximizes the benefits of AI-assisted development while maintaining cost control and security.
+Use team roles and budgets to manage access and spending.

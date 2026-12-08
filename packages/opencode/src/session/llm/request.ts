@@ -1,3 +1,4 @@
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import type { Auth } from "@/auth"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
@@ -294,7 +295,11 @@ function resolveTools(input: Pick<PrepareInput, "tools" | "agent" | "permission"
     Object.keys(input.tools),
     Permission.merge(input.agent.permission, input.permission ?? []),
   )
-  return Record.filter(input.tools, (_, k) => input.user.tools?.[k] !== false && !disabled.has(k))
+  // kilocode_change start - structured mutations require both edit and bash authority
+  const restricted = sovereign && (input.user.tools?.bash === false || input.user.tools?.edit === false)
+  return Record.filter(input.tools, (_, k) => input.user.tools?.[k] !== false && !disabled.has(k) &&
+    !(restricted && ["mkdir", "rmdir", "unlink"].includes(k)))
+  // kilocode_change end
 }
 
 export function hasToolCalls(messages: ModelMessage[]): boolean {

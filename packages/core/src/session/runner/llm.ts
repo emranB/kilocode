@@ -1,3 +1,4 @@
+import { sovereign } from "../../kilocode/sovereign" // kilocode_change
 import {
   LLM,
   LLMClient,
@@ -201,7 +202,7 @@ const layer = Layer.effect(
       const entries = yield* SessionHistory.entriesForRunner(db, session.id, system.baselineSeq)
       const context = entries.map((entry) => entry.message)
       const isLastStep = agent.info?.steps !== undefined && currentStep >= agent.info.steps
-      const toolMaterialization = isLastStep ? undefined : yield* tools.materialize(agent.info?.permissions)
+      const toolMaterialization = isLastStep || sovereign ? undefined : yield* tools.materialize(agent.info?.permissions) // kilocode_change
       const promptCacheKey = /^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id
       const request = LLM.request({
         model,
@@ -250,7 +251,7 @@ const layer = Layer.effect(
             yield* publish(event)
             if (event.type !== "tool-call" || event.providerExecuted) return
             if (!toolMaterialization) {
-              yield* withPublication(publisher.failUnsettledTools("Tools are disabled after the maximum agent steps"))
+              yield* withPublication(publisher.failUnsettledTools(sovereign ? "Sovereign filesystem authority is unavailable in this runner" : "Tools are disabled after the maximum agent steps")) // kilocode_change
               return
             }
             needsContinuation = true

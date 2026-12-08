@@ -1,0 +1,11 @@
+services:
+  agent:
+    environment:
+      SOVEREIGN_WORKSPACE_SOCKET: /run/sovereign-workspace/worker.sock
+    volumes:
+      - type: bind
+        source: ${HOME}/.local/share/sovereign-workspace/ipc
+        target: /run/sovereign-workspace
+        read_only: true
+        bind:
+          create_host_path: false

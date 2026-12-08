@@ -119,7 +119,6 @@ import {
   scrollDrafts,
 } from "../../utils/draft-store"
 import { ReviewComments } from "./ReviewComments"
-import { useRunningAgents } from "./AgentStack"
 import { BrowserReferences } from "./BrowserReferences"
 import { CodeContextChips } from "./CodeContextChips"
 import {
@@ -162,6 +161,7 @@ function readTerminalContext(read: (() => string | undefined) | undefined): stri
 
 interface PromptInputProps {
   modelInHeader?: boolean
+  blockedLabel?: () => string
   blocked?: () => boolean
   edit?: { sessionID: string; messageID: string }
   onEditReady?: (ready: boolean) => void
@@ -856,7 +856,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       (!speech.active() && (goal.active() ? goal.ready(text()) : hasInput() || canContinue())))
   const canSendContinue = () => sendReady() && !speech.active() && canContinue()
   const sendLabel = () => {
-    if (props.blocked?.()) return language.t("prompt.action.send.blocked")
+    if (props.blocked?.()) return props.blockedLabel?.() ?? language.t("prompt.action.send.blocked")
     if (speech.state() === "recording") return language.t("prompt.action.send.recording")
     if (goal.active()) return language.t("prompt.goal.start")
     if (canSendContinue()) return language.t("prompt.action.continue")
@@ -865,9 +865,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const showStop = () =>
     session.status() !== "idle" || session.submitting() || session.currentSession()?.goal?.active === true
   const showSend = () => !showStop() || hasInput() || goal.active() || speech.state() === "recording"
-  // Stop only ends the main agent's turn. Say so while background agents run.
-  const agents = useRunningAgents()
-  const stopLabel = () => language.t(agents().length > 0 ? "prompt.action.stop.background" : "prompt.action.stop")
   const isAtEnd = () =>
     textareaRef ? atEnd(textareaRef.selectionStart, textareaRef.selectionEnd, textareaRef.value.length) : false
   const highlightMentions = () => {
@@ -2456,7 +2453,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               <SpeechToTextButton speech={speech} disabled={isDisabled()} start={startSpeech} label={language.t} />
             </Show>
             <Show when={showStop()}>
-              <Tooltip value={stopLabel()} placement="top" openDelay={0}>
+              <Tooltip value={language.t("prompt.action.stop")} placement="top" openDelay={0}>
                 <IconButton
                   class="sovereign-stop"
                   icon="stop"

@@ -630,6 +630,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
               <Show when={ownsPrompts() && !props.readonly}>
                 <PromptInput
                   blocked={() => blocked() || !hasBackend()}
+                  blockedLabel={() => hasBackend() ? "Resolve the pending permission request" : "Connect to a backend to send"}
                   modelInHeader={isSidebar()}
                   edit={editing()}
                   onEditComplete={() => setEditing(undefined)}

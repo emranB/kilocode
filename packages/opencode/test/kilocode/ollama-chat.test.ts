@@ -1,7 +1,87 @@
 import { expect, test } from "bun:test"
 import { ollamaChat } from "@/kilocode/provider/ollama-chat"
+import { editSchema, lineEditInputError, nativeEdits, lineEditSchemaID } from "@/kilocode/sovereign/edit-contract"
+import { nativeRequestSession } from "@/kilocode/provider/native-request-evidence"
+import { Global } from "@opencode-ai/core/global"
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink } from "node:fs/promises"
+import path from "node:path"
 
 const endpoint = new URL("http://localhost/prefix/v1/chat/completions")
+test("line edit validation reports missing and incompatible selectors without echoing replacement content", () => {
+  const input = {filePath:"server.mjs", endLine:1, newString:"nonpublic replacement", oldString:"original", replaceAll:false}
+  const error = lineEditInputError(input)
+  expect(error).toContain("Missing required startLine")
+  expect(error).toContain('"oldString", "replaceAll"')
+  expect(error).not.toContain(input.newString)
+  expect(lineEditInputError({filePath:"p", startLine:2, endLine:1, newString:""})).toContain("at least startLine")
+  expect(lineEditInputError({filePath:"p", startLine:"2", endLine:3, newString:""})).toContain("positive integer")
+  expect(lineEditInputError({filePath:"p", startLine:1, endLine:1, newString:"", expectedSourceHash:123})).toContain("expectedSourceHash must be a string")
+  expect(lineEditInputError({filePath:"p", startLine:1, endLine:1, newString:""})).toBeUndefined()
+})
+test("native edit functions require explicit targets and only valid range calls reach the shared executor", async () => {
+  const str = {type:"string" as const}
+  const parameters = editSchema({type:"object", properties:{filePath:str, oldString:str, newString:str, startLine:{type:"integer"},
+    endLine:{type:"integer"}, expectedSourceHash:str, replaceAll:{type:"boolean"}}, required:["filePath","newString"]})
+  const edit = { type:"function", function:{name:"edit", parameters} }
+  const receiver = { type:"function", function:{name:"edit_lines", parameters:{$id:lineEditSchemaID}} }
+  const tools = [edit, receiver]
+  expect(nativeEdits([edit])).toEqual(nativeEdits(tools))
+  expect(nativeEdits([receiver])).toBeUndefined()
+  expect(nativeEdits([edit, {type:"function", function:{name:"edit_lines", parameters:{type:"object"}}}])).toBeUndefined()
+  const input = {filePath:"note.txt", startLine:2, endLine:2, newString:"selected"}
+  const response = await ollamaChat(async (_, init) => {
+    const wire = JSON.parse(String(init.body))
+    expect(wire.tools.map((tool: {function:{name:string}}) => tool.function.name)).toEqual(["edit","edit_lines"])
+    const [exact, range] = wire.tools.map((tool: {function:{parameters:unknown}}) => tool.function.parameters)
+    expect(exact.required).toEqual(["filePath","oldString","newString"])
+    expect(range.required).toEqual(["filePath","startLine","endLine","newString"])
+    expect(exact.properties.startLine).toBeUndefined()
+    expect(range.properties.oldString).toBeUndefined()
+    expect(wire.messages[0].tool_calls[0].function.name).toBe("edit_lines")
+    expect(wire.messages[1].tool_name).toBe("edit_lines")
+    return Response.json({done:true,done_reason:"stop",message:{tool_calls:[
+      {function:{name:"edit_lines",arguments:input}},
+      {function:{name:"edit_lines",arguments:{filePath:"note.txt",oldString:"a",newString:"b"}}},
+    ]}})
+  }, endpoint, {body:JSON.stringify({model:"local",tools,messages:[
+    {role:"assistant",tool_calls:[{id:"prior",function:{name:"edit",arguments:JSON.stringify(input)}}]},
+    {role:"tool",name:"edit",tool_call_id:"prior",content:"Saved file"},
+  ]})},4096,256)
+  const calls = (await response.json()).choices[0].message.tool_calls
+  expect(calls[0].function).toEqual({ name:"edit", arguments:JSON.stringify(input) })
+  expect(calls[1].function.name).toBe("edit_lines")
+})
+test.if(process.platform === "linux")("native wire recording requires a private operator-owned session directory", async () => {
+  const parent = path.join(Global.Path.state, "native-request-evidence")
+  await mkdir(parent, { recursive: true, mode: 0o700 })
+  const selected = await mkdtemp(path.join(parent, "ses_audit"))
+  const other = selected + "Other"
+  const link = selected + "Link"
+  const wire: string[] = []
+  const execute = (session: string) => nativeRequestSession.run(session, () => ollamaChat(async (_url, init) => {
+    wire.push(String(init.body))
+    return Response.json({ done: true, done_reason: "stop", message: { content: "ok" } })
+  }, endpoint, { headers: {authorization:"private sentinel"}, body:JSON.stringify({model:"test",messages:[]}) }, 4096, 64))
+  try {
+    await symlink(selected, link)
+    await execute(path.basename(other))
+    await execute(path.basename(link))
+    await chmod(selected, 0o755)
+    await execute(path.basename(selected))
+    expect(await readdir(selected)).toEqual([])
+    await chmod(selected, 0o700)
+    await execute(path.basename(selected))
+    const entries = await readdir(selected)
+    expect(entries).toHaveLength(1)
+    const file = path.join(selected, entries[0])
+    expect(await readFile(file, "utf8")).toBe(wire.at(-1)!)
+    expect(await readFile(file, "utf8")).not.toContain("private sentinel")
+    expect((await stat(file)).mode & 0o777).toBe(0o600)
+  } finally {
+    await rm(link, {force:true})
+    await rm(selected, {recursive:true, force:true})
+  }
+})
 const tools = ["read", "glob", "custom"].map((name) => ({
   type: "function",
   function: { name, description: name, parameters: { type: "object" } },

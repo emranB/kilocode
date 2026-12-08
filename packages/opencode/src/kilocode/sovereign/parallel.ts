@@ -47,6 +47,20 @@ export function requestedParallelPlan(request: string, plan: Pick<Plan, "branche
     plan.branches.every(branch => branch.context.includes(file)))
 }
 
+// Dispatch can implement part of a compound request. Finish the turn directly
+// only for a whole-plan instruction followed by execution constraints or a report.
+export function completesParallelRequest(request: string, plan: Pick<Plan, "branches">) {
+  if (!requestedParallelPlan(request, plan)) return false
+  const clauses=request.trim().split(/(?:[.!?;](?=\s|$)|,|\b(?:and|then)\b|\n)/i).map(s=>s.trim()).filter(Boolean)
+  const [task,...rest]=clauses
+  if (!task) return false
+  const explicit=/^(?:please\s+)?(?:run|execute|apply|use)\s+(?:the\s+)?(?:configured|declared|approved)\s+(?:isolated |parallel |worker )+plan$/i.test(task)
+  const implementation=/^(?:please\s+)?(?:implement|complete|build|deliver|finish)\s+(?:the\s+)?(?:all|entire|complete|full|whole)\s+(?:project|task|specification|requirements|implementation|work)\s+(?:in|from|described in|defined in)\s+(.+)$/i.exec(task)
+  const doc=implementation?.[1].replace(/^[`'"]|[`'"]$/g,"").replace(/^\.\//,"")
+  if (!explicit && !(doc && plan.branches.every(b=>b.context.includes(doc)))) return false
+  return rest.every(s=>/^(?:work only (?:in|within) (?:this|the current) workspace|preserve (?:the )?(?:starter|existing|supplied) tests|run (?:the )?(?:supplied |declared |registered |configured |public )*(?:checks?|tests?)|(?:report|summarize) (?:the )?(?:outcome|results?)|(?:do not|don't) install (?:any )?dependencies)$/i.test(s))
+}
+
 // Project-authored descriptions belong in the model's project context.
 export function parallelScope(plan: Pick<Plan, "branches">) {
   return JSON.stringify(plan.branches.slice(0, 3).map(branch => ({

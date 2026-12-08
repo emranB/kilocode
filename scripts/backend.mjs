@@ -79,6 +79,10 @@ if (docker) {
     }
     if (ollama) run("docker", [...compose, "--profile", "ollama", "pull", "ollama"], { env });
   } else {
+    if (host === "linux") {
+      run("bash", [join(scripts, "Linux/ubuntu22.04/install-workspace-worker.sh")], { env });
+      compose.push("-f", join(scripts, "compose.workspace-linux.yaml"));
+    }
     for (const name of ["state", "data"]) mkdirSync(join(state, name), { recursive: true });
     env.KILO_SERVER_PASSWORD = password();
     env.SOVEREIGN_STATE_DIR = state;

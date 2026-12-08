@@ -13,7 +13,9 @@ const ReplyPayload = Schema.Struct({
   reply: PermissionV1.Reply,
   message: Schema.optional(Schema.String),
   interactive: Schema.optional(Schema.Boolean), // kilocode_change - human-answered flag; gates skill-shell approvals
-})
+  decisionSource: Schema.optional(Schema.Literal("policy")), // kilocode_change
+}).check(Schema.makeFilter(input => input.decisionSource === "policy" && (input.reply !== "reject" || input.interactive === true) // kilocode_change
+  ? "An operator policy reply must be a non-interactive rejection" : undefined)) // kilocode_change
 
 // kilocode_change start
 export const SaveAlwaysRulesBody = Schema.Struct({

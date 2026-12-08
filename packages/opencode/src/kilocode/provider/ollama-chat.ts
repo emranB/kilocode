@@ -1,5 +1,7 @@
 import { Log } from "@opencode-ai/core/util/log"
 import { createHash } from "node:crypto"
+import { nativeRequestSession, recordNativeRequest } from "./native-request-evidence"
+import { lineEditInputError, nativeEdits } from "../sovereign/edit-contract"
 
 // Ollama's /v1 converter omits the native truncate and shift controls. Keep the
 // existing AI SDK client while driving the native runner for local chat calls.
@@ -52,16 +54,19 @@ function historicalArguments(input: unknown) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : { invalid_input: input }
 }
 
-function messages(input: Message[]) {
+function messages(input: Message[], splitEdits: boolean) {
   const names = new Map<string, string>()
   return input.flatMap((message) => {
     const calls = message.tool_calls?.map((call) => {
-      if (call.id) names.set(call.id, call.function.name)
-      return { ...call, function: { ...call.function, arguments: historicalArguments(call.function.arguments) } }
+      const args = historicalArguments(call.function.arguments)
+      const name = splitEdits && call.function.name === "edit" && !lineEditInputError(args) ? "edit_lines" : call.function.name
+      if (call.id) names.set(call.id, name)
+      return { ...call, function: { ...call.function, name, arguments: args } }
     })
+    const calledName = message.tool_call_id && names.get(message.tool_call_id)
     const common = {
       role: message.role,
-      tool_name: message.name ?? (message.tool_call_id && names.get(message.tool_call_id)),
+      tool_name: splitEdits && calledName === "edit_lines" ? calledName : message.name ?? calledName,
       tool_call_id: message.tool_call_id,
     }
     const parts = Array.isArray(message.content) ? message.content : []
@@ -92,10 +97,11 @@ export async function ollamaChat(
 ) {
   const request = JSON.parse(String(init.body))
   const effort = request.reasoning?.effort ?? request.reasoning_effort
+  const editTools = nativeEdits(request.tools)
   const body = {
     model: request.model,
-    messages: messages(request.messages),
-    tools: request.tools,
+    messages: messages(request.messages, !!editTools),
+    tools: editTools ?? request.tools,
     stream: !!request.stream,
     truncate: false,
     shift: false,
@@ -115,7 +121,13 @@ export async function ollamaChat(
   }
   const target = new URL(url)
   target.pathname = target.pathname.replace(/(?:\/(?:v1|api))?\/chat\/completions\/?$/, "/api/chat")
-  const response = await fetcher(target, { ...init, body: JSON.stringify(body) })
+  const session = nativeRequestSession.getStore()
+  const send = async (request: unknown) => {
+    const wire = JSON.stringify(request)
+    await recordNativeRequest(session, wire)
+    return fetcher(target, { ...init, body: wire })
+  }
+  const response = await send(body)
   if (!response.ok) {
     const raw = await response.text()
     let message = raw
@@ -144,7 +156,10 @@ export async function ollamaChat(
       index: toolCount++,
       id: call.id || crypto.randomUUID(),
       type: "function",
-      function: { name: call.function.name, arguments: JSON.stringify(call.function.arguments) },
+      // Only checked-range inputs route to the shared edit. Invalid inputs
+      // retain the advertised name and original arguments for validation.
+      function: { name: editTools && call.function.name === "edit_lines" && !lineEditInputError(call.function.arguments)
+        ? "edit" : call.function.name, arguments: JSON.stringify(call.function.arguments) },
     }))
     const content = {
       role: "assistant",
@@ -217,7 +232,7 @@ export async function ollamaChat(
         }],
       }
       try {
-        const next = await fetcher(target, { ...init, body: JSON.stringify(nextBody) })
+        const next = await send(nextBody)
         if (!next.ok) {
           await next.body?.cancel()
           incomplete(`continuation request returned HTTP ${next.status}`)

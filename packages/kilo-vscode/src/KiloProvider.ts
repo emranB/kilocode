@@ -488,6 +488,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private providersGeneration = 0
   /** Re-fetch providers while an organization's Kilo catalog is unavailable. */
   private readonly managedBackend = vscode.env.appName === "Sovereign IDE" || !!process.env.SOVEREIGN_BACKEND_LABEL
+  private backendRestored = false
   private backend: SovereignBackend = {
     status: "disconnected",
   }
@@ -1645,12 +1646,19 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           return saveImage(this.getWorkspaceDirectory(this.currentSession?.id), message)
         case "requestSovereignBackend":
           this.sendSovereignBackend()
+          if (!this.backendRestored && this.extensionContext) {
+            this.backendRestored = true
+            const endpoint = this.extensionContext.globalState.get<string[]>("sovereignBackendEndpoints")?.[0]
+            if (endpoint && !this.extensionContext.globalState.get<boolean>("sovereignBackendDisconnected"))
+              void this.connectSovereignBackend(endpoint)
+          }
           break
         case "connectSovereignBackend":
           void this.connectSovereignBackend(message.endpoint)
           break
         case "disconnectSovereignBackend":
           if (this.backend.status !== "connecting") {
+            await this.extensionContext?.globalState.update("sovereignBackendDisconnected", true)
             this.backend = { ...this.backend, status: "disconnected", error: undefined }
             this.resetProviders()
             this.sendSovereignBackend()
@@ -3160,6 +3168,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           throw new Error("The agent configuration declined the selected endpoint.")
       }
       if (context) {
+        await context.globalState.update("sovereignBackendDisconnected", false)
         const saved = context.globalState.get<string[]>("sovereignBackendEndpoints") ?? []
         await context.globalState.update("sovereignBackendEndpoints", [endpoint, ...saved.filter(value => value !== endpoint)].slice(0, 12))
       }

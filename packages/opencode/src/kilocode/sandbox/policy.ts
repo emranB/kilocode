@@ -627,8 +627,8 @@ function execute<A, E, R>(sessionID: SessionID, effect: Effect.Effect<A, E, R>) 
   })
 }
 
-export function executeTool<A, E, R>(sessionID: SessionID, tool: { id: string }, effect: Effect.Effect<A, E, R>) {
-  return execute(sessionID, Network.tool(tool, effect))
+export function executeTool<A, E, R>(sessionID: SessionID, tool: { id: string }, effect: Effect.Effect<A, E, R>, action?: unknown) {
+  return execute(sessionID, Network.tool(tool, effect, action))
 }
 
 export function executeEscalated<A, E, R>(approved: boolean, effect: Effect.Effect<A, E, R>) {

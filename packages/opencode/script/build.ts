@@ -272,7 +272,7 @@ const targets = requested.length
 // kilocode_change end
 
 // kilocode_change start
-await $`rm -rf dist`
+if (!requested.length) await $`rm -rf dist`
 const [kiloConsoleDist, kiloSandboxWorker, kiloSandboxNetwork] = await Promise.all([
   buildKiloConsole(),
   KiloSandboxWorker.bundle(),
@@ -298,6 +298,7 @@ for (const item of targets) {
     .filter(Boolean)
     .join("-")
 
+  if (requested.length) await fs.promises.rm(path.join(dir, "dist", name), { recursive: true, force: true }) // kilocode_change
   console.log(`building ${name}`)
   await $`mkdir -p dist/${name}/bin`
   // kilocode_change start

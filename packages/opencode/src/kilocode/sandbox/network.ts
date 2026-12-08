@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { assertNetwork, assertSandbox, networkHttpLayer, unrestricted } from "@kilocode/sandbox"
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
 import { host, opaque } from "./network-tools"
 
 const Builtin = Symbol("kilo.sandbox.builtinTool")
@@ -89,10 +90,14 @@ export function remote<A extends object>(value: A): A {
   return value
 }
 
-export function tool<A, E, R>(value: { id: string }, effect: Effect.Effect<A, E, R>) {
+export function tool<A, E, R>(value: { id: string }, effect: Effect.Effect<A, E, R>, action?: unknown) {
   if (!(Builtin in value)) {
     return assertNetwork(`custom tool:${value.id}`, "executeTool").pipe(Effect.andThen(effect))
   }
+  // Read or stop an existing session-owned handle, or run the separately
+  // authorized private verifier. Starting a listener retains the host guard.
+  if (sovereign && value.id === "background_process" &&
+    (action === "status" || action === "logs" || action === "stop" || action === "verify_parallel")) return effect
   if (external.has(value.id)) return assertSandbox(`tool:${value.id}`, "executeTool").pipe(Effect.andThen(effect))
   if (!indirect.has(value.id)) return effect
   return assertNetwork(`tool:${value.id}`, "executeTool").pipe(Effect.andThen(effect))

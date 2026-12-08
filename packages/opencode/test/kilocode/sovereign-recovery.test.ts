@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { dedupeObservations, exhaustedReasoning, narratedParallelTool, retryEvidence } from "@/kilocode/sovereign/recovery"
 import { affectedBuild, changedHunk } from "@/kilocode/sovereign/verification-progress"
-import { parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel"
+import { completesParallelRequest, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel"
 import type { MessageV2 } from "@/session/message-v2"
 
 const initial = "{ before edit }".repeat(20)
@@ -108,5 +108,14 @@ test("drives explicitly scoped isolated work and keeps narrow or informational t
   expect(requestedParallelPlan("Build the whole feature described in design/spec.md.", {branches})).toBe(true)
   expect(requestedParallelPlan("Explain the full design/spec.md.", {branches})).toBe(false)
   expect(requestedParallelPlan("Fix one section of design/spec.md.", {branches})).toBe(false)
+  expect(completesParallelRequest("Implement the complete task in design/spec.md. Work only in this workspace, preserve the starter tests, run the supplied public check, and report the outcome. Do not install dependencies.",{branches})).toBe(true)
+  expect(completesParallelRequest("Run the configured parallel worker plan.",{branches})).toBe(true)
+  for(const request of [
+    "Run the configured parallel worker plan, then create release notes.",
+    "Run the configured parallel worker plan. Start its development server.",
+    "Implement the complete task in design/spec.md and write a deployment tutorial.",
+    "Implement the complete task in design/spec.md. Do not report the outcome until I review it.",
+    "Implement the complete task in another.md.",
+  ]) expect(completesParallelRequest(request,{branches})).toBe(false)
   expect(requestedParallelPlan("Build the whole feature from design/spec.md. Do not use workers.", {branches})).toBe(false)
 })

@@ -1,3 +1,4 @@
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import type {
   Hooks,
@@ -188,7 +189,7 @@ const layer = Layer.effect(
           if (init._tag === "Some") hooks.push(init.value)
         }
 
-        const plugins = flags.pure ? [] : (cfg.plugin_origins ?? [])
+        const plugins = flags.pure || sovereign ? [] : (cfg.plugin_origins ?? []) // kilocode_change
         if (flags.pure && cfg.plugin_origins?.length) {
         }
         if (plugins.length) yield* config.waitForDependencies()

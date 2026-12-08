@@ -4,6 +4,7 @@ import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
 import { debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
+import { pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
 
 function message(role: string, id: string, text: string, sessionID = "s", parentID = "u") {
   return { info: {role, id, agent: "debug", sessionID, parentID}, parts: [{type:"text", text}] } as MessageV2.WithParts
@@ -77,6 +78,84 @@ test("only real user-named workspace files become reads from a simulated action 
   expect(narratedInspections(parts("[runs echo report; read config.env]"),task)).toEqual([])
   expect(narratedInspections(parts("The plan is complete."),task)).toEqual([])
   expect(namedWorkspaceFiles("../config.env /credentials.json https://example.org/chart.js modules/item.ts")).toEqual(["modules/item.ts"])
+})
+
+test("recognizes a terminal simulated call without accepting its arguments or matching ordinary prose", () => {
+  const detect = (s: string) => simulatedTool(message("assistant","a",s).parts,new Set(["glob","read"]))
+  expect(detect('[runs glob]\nglob{pattern: "**/*.md"}')).toBe("glob")
+  expect(detect('read({"filePath":"relative.txt"})')).toBe("read")
+  expect(detect('call:glob{pattern:<|"|>README.md<|"|>}<tool_call|>')).toBe("glob")
+  expect(detect('<|tool_call>call:read{filePath:<|"|>index.ts<|"|>}<tool_call|>')).toBe("read")
+  expect(detect('<tool_call>read({})</tool_call>')).toBe("read")
+  for (const text of ['Example: glob{pattern:"*.md"}', '[runs read]\nglob{}','absent{}','`glob{}`','The task is complete.',
+    'Example: call:glob{}<tool_call|>', 'call:absent{}<tool_call|>', 'call:read{}<tool_call|> then continue', 'call:read'])
+    expect(detect(text)).toBeUndefined()
+})
+
+test("a failed worker verdict requires all exact project checks after the last edit", () => {
+  const root = "/project"
+  const receipt = (tool: string, input: object, metadata: object) => ({
+    ...message("assistant","a",""),
+    parts: [{type:"tool",tool,state:{status:"completed",input,metadata,output:""}}],
+  }) as MessageV2.WithParts
+  const failed = receipt("background_process",{action:"verify_parallel"},{parallel:{
+    status:"branch-failed", directory:root, commands:["node check.mjs","node browser.mjs"], editableFiles:["app.js"],
+  }})
+  const api = receipt("bash",{command:"node check.mjs"},{exit:0})
+  const browser = receipt("bash",{command:"node browser.mjs"},{exit:0})
+  const pending = (...messages: MessageV2.WithParts[]) => pendingWorkerChecks([failed,...messages],"u",root)
+  const read = receipt("read",{filePath:"app.js"},{})
+  const error = (tool: string, input: object, error: string) => ({...message("assistant","a",""),
+    parts:[{type:"tool",tool,state:{status:"error",input,error,metadata:{}}}]} as MessageV2.WithParts)
+  const noParent = error("write",{filePath:"new/file.js"},"ENOENT during write")
+  const unsupported = error("bash",{command:"npm install lib"},"Unsupported confined npm command.")
+  expect(pending(noParent,read,unsupported)).toMatchObject({failedRepair:"bash",editableFiles:["app.js"],blocked:false})
+  expect(pending(noParent,receipt("write",{filePath:"app.js"},{filepath:"app.js",unchanged:true}))).toMatchObject({failedRepair:"write"})
+  expect(pending(noParent,receipt("edit",{filePath:"app.js"},{diff:"changed"}),unsupported)?.failedRepair).toBeUndefined()
+  expect(pending(noParent,error("bash",{command:"pkg"},"The user rejected permission"),unsupported)).toMatchObject({blocked:true})
+  expect(pending(noParent,error("bash",{command:"pkg"},"The user rejected permission"),unsupported)?.failedRepair).toBeUndefined()
+  expect(pending(read, read, read)?.repeated).toBe("read")
+  expect(pending(read, read, receipt("edit",{filePath:"app.js"},{diff:"changed"}), read)?.repeated).toBeUndefined()
+  expect(pending(message("assistant","b","Finished."))).toBeDefined()
+  expect(pending(api,receipt("bash",{command:"node browser.mjs",workdir:"sibling"},{exit:0}))).toBeDefined()
+  expect(pending(api,receipt("bash",{command:"node browser.mjs"},{exit:1}))).toBeDefined()
+  expect(pending(api,browser)).toBeUndefined()
+  expect(pending(api,browser,receipt("edit",{filePath:"app.js"},{diff:"changed"}))).toBeDefined()
+  expect(pending(api,browser,receipt("edit",{filePath:"app.js"},{diff:"changed"}),api,browser)).toBeUndefined()
+})
+
+test("published worker verification stays bound to its turn, root and last workspace change", () => {
+  const root = "/project"
+  const commands = ["node api.cjs", "node ui.cjs"]
+  const receipt = (tool: string,input: object,metadata: object) => ({
+    ...message("assistant","a",""), parts:[{type:"tool",tool,state:{status:"completed",input,metadata,output:""}}],
+  }) as MessageV2.WithParts
+  const publication = (data: object = {}) => receipt("background_process",{action:"verify_parallel"},{parallel:{
+    status:"passed",directory:root,publishedCheckpoint:"a".repeat(64),commands,editableFiles:["app.js"],...data}})
+  const edit = receipt("edit",{filePath:"app.js"},{diff:"changed"})
+  const denied: MessageV2.WithParts = {...edit,parts:[{type:"tool",tool:"edit",id:PartID.ascending(),sessionID:edit.info.sessionID,
+    messageID:edit.info.id,callID:"denied-edit",state:{status:"error",input:{filePath:"app.js"},error:"user rejected",time:{start:1,end:2}}}]}
+  const checks = commands.map(command => receipt("bash",{command},{exit:0}))
+  const history = (...steps: MessageV2.WithParts[]) => [message("user","u","Apply the plan and update the other document."),publication(),...steps]
+  const pending = (...steps: MessageV2.WithParts[]) => pendingWorkerChecks(history(...steps),"u",root)
+  expect(pending(receipt("read",{filePath:"app.js"},{}),receipt("todowrite",{todos:[]},{}),denied)).toBeUndefined()
+  expect(pending(receipt("write",{filePath:"app.js"},{unchanged:true,filepath:"app.js"}))).toBeUndefined()
+  expect(pending(edit,checks[0])?.commands).toEqual(commands)
+  expect(pending(edit,...checks)).toBeUndefined()
+  expect(pending(edit,checks[0],edit,checks[1])?.commands).toEqual(commands)
+  expect(pending(edit,publication({directory:"/different"}))?.commands).toEqual(commands)
+  expect(pending(edit,publication({publishedCheckpoint:undefined}))?.commands).toEqual(commands)
+  expect(pending(edit,publication({status:"merged-unverified"}))?.commands).toEqual(commands)
+  expect(pending(edit,publication({commands:["node extra.cjs"]}))?.commands).toEqual([...commands,"node extra.cjs"])
+  expect(pending(edit,publication())).toBeUndefined()
+  expect(pending(receipt("unlink",{filePath:"app.js"},{}),denied)).toMatchObject({blocked:true})
+  expect(pending(receipt("task",{},{workerEdits:[{outcome:"applied"}]}))?.commands).toEqual(commands)
+  expect(pending(receipt("bash",{command:"npm install"},{exit:0}))?.commands).toEqual(commands)
+  expect(pending(receipt("bash",{command:"npm run build",checkOnly:true},{exit:0}))).toBeUndefined()
+  expect(pending(receipt("bash",{command:commands.join(" && ")},{checks:commands.map(command=>({command,exit:0})),exit:0}))).toBeUndefined()
+  expect(pending({...edit,info:{...edit.info,parentID:"another-turn"}} as MessageV2.WithParts)).toBeUndefined()
+  expect(pending({...edit,info:{...edit.info,sessionID:"other-session"}} as MessageV2.WithParts)).toBeUndefined()
+  expect(pendingWorkerChecks(history(edit),"other-turn",root)).toBeUndefined()
 })
 
 test("discovered approval scope requires a completed read from the decision's own turn", () => {

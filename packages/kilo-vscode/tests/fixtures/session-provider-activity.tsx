@@ -348,6 +348,28 @@ const task = (id: string, parentID: string, childID: string, nested: boolean) =>
   },
 })
 
+if (process.argv[2] === "--capture-stop") {
+  const sid = process.argv[3]
+  assert(sid)
+  await settle()
+  await emit({ type: "ready", serverInfo: { port: 1 } })
+  await emit({ type: "sessionsLoaded", sessions: [info(sid)] })
+  ref.value!.setCurrentSessionID(sid)
+  setComposer(true)
+  await emit({ type: "sessionStatus", sessionID: sid, status: "busy" })
+  const stop = host.querySelector<HTMLButtonElement>('button[aria-label="prompt.action.stop"]')
+  assert(stop && !stop.disabled, "busy chat must render an enabled Stop button")
+  stop.click()
+  await settle()
+  const messages = sent.filter(message => message.type === "abort")
+  assert.equal(messages.length, 1)
+  console.log("CHAT_STOP " + JSON.stringify(messages[0]))
+  dispose()
+  await window.happyDOM.cancelAsync()
+  await window.happyDOM.close()
+  process.exit(0)
+}
+
 try {
   await settle()
   await emit({ type: "ready", serverInfo: { port: 1 } })
@@ -1371,7 +1393,7 @@ try {
   assert.equal(value.currentSession()?.goal, undefined)
   value.setCurrentSessionID("root")
   value.abort()
-  assert.deepEqual(sent.at(-1), { type: "abort", sessionID: "root", scope: "session" })
+  assert.deepEqual(sent.at(-1), { type: "abort", sessionID: "root", scope: "tree" })
   await emit({ type: "sessionStatus", sessionID: "root", status: "idle" })
   for (const active of [true, false]) {
     await emit({ type: "sessionUpdated", session: { ...info("root"), goal: { ...goal, active } } })
@@ -1388,7 +1410,7 @@ try {
     }
     value.setCurrentSessionID("background")
     await emit({ type: "sessionStatus", sessionID: "root", status: "busy" })
-    assert.deepEqual(stopped().at(-1), { type: "abort", sessionID: "root", scope: "session" })
+    assert.deepEqual(stopped().at(-1), { type: "abort", sessionID: "root", scope: "tree" })
     assert.equal(stopped().length, active ? 2 : 1)
     await emit({ type: "sessionStatus", sessionID: "root", status: "busy" })
     await emit({ type: "sessionStatus", sessionID: "root", status: "idle" })
@@ -1833,7 +1855,7 @@ try {
 
   await emit({ type: "sessionStatus", sessionID: "root", status: "busy" })
   value.abort()
-  assert.deepEqual(sent.at(-1), { type: "abort", sessionID: "root", scope: "session" })
+  assert.deepEqual(sent.at(-1), { type: "abort", sessionID: "root", scope: "tree" })
   await emit({ type: "sessionTurnClosed", sessionID: "root", reason: "interrupted" })
   await emit({ type: "sessionStatus", sessionID: "root", status: "idle" })
   await check("root", "idle")

@@ -1,3 +1,8 @@
+import { outputRoot } from "@/kilocode/sovereign/output" // kilocode_change
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
+import { readable, listing } from "@/kilocode/sovereign/filesystem" // kilocode_change
+import { readDigest } from "@/kilocode/sovereign/source-edit" // kilocode_change
+import { createHash } from "node:crypto" // kilocode_change
 import { Effect, Schema, Scope } from "effect" // kilocode_change - stable object reads do not use Option
 import { NonNegativeInt } from "@opencode-ai/core/schema"
 import * as path from "path"
@@ -67,6 +72,7 @@ type Display =
       lineEnd: number
       totalLines: number
       truncated: boolean
+      sourceHash?: string // kilocode_change
     }
 
 type Metadata = {
@@ -134,13 +140,32 @@ export const ReadTool = Tool.define<
             const extracted = Extract.accepts(file.requested)
               ? await Extract.open(file.requested, await file.read(Extract.limit(file.requested), combined))
               : undefined
-            if (extracted) return collect(TextStream.abortable(extracted, combined), opts)
-            return TextStream.withFallback(
-              () => file.stream(combined),
-              (next) => file.read(undefined, next),
+            if (extracted) return { ...await collect(TextStream.abortable(extracted, combined), opts), sourceHash: undefined }
+            const hash = sovereign ? createHash("sha256") : undefined
+            let seen = 0
+            let fallbackHash: string | undefined
+            const page = await TextStream.withFallback(
+              () => {
+                const stream = file.stream(combined)
+                if (!hash) return stream
+                return Readable.from((async function* () {
+                  for await (const chunk of stream) {
+                    hash.update(chunk)
+                    seen += chunk.length
+                    yield chunk
+                  }
+                })())
+              },
+              async (next) => {
+                const bytes = await file.read(undefined, next)
+                if (hash) fallbackHash = createHash("sha256").update(bytes).digest("hex")
+                return bytes
+              },
               (stream) => collect(stream, opts),
               combined,
             )
+            const sourceHash = !page.clipped && (fallbackHash ?? (hash && seen === Number(file.stat.size) ? hash.digest("hex") : undefined))
+            return { ...page, sourceHash: sourceHash || undefined }
           },
           catch: (err) => (err instanceof Error ? err : new Error(String(err))),
         }),
@@ -211,6 +236,11 @@ export const ReadTool = Tool.define<
       if (process.platform === "win32") {
         filepath = FSUtil.normalizePath(filepath)
       }
+      // kilocode_change start - exact session-owned output files support the standard bounded read pages
+      const artifact = sovereign ? outputRoot(ctx.sessionID, params.filePath) : undefined
+      const root = artifact ?? instance.directory
+      if (sovereign) yield* Effect.promise(() => readable(root, params.filePath))
+      // kilocode_change end
       const requested = filepath
       const title = path.relative(instance.worktree, requested)
       // kilocode_change start - resolve V1 configured references without introducing a Core location-layer dependency
@@ -265,7 +295,7 @@ export const ReadTool = Tool.define<
           }
         }
         // kilocode_change end
-        const items = yield* list(target)
+        const items = sovereign ? yield* Effect.promise(() => listing(instance.directory, target)) : yield* list(target) // kilocode_change
         const limit = Math.max(1, params.limit ?? DEFAULT_READ_LIMIT) // kilocode_change - prevent zero-limit loops
         const offset = params.offset || 1
         const start = offset - 1
@@ -307,7 +337,7 @@ export const ReadTool = Tool.define<
       const referenced =
         explicit ||
         (yield* KiloReference.contains({ fs, references, target: file.target }))
-      yield* assertExternalDirectoryEffect(ctx, file.target, { bypass: referenced, kind: "file" })
+      if (!artifact) yield* assertExternalDirectoryEffect(ctx, file.target, { bypass: referenced, kind: "file" })
       yield* ctx.ask({
         permission: "read",
         patterns: [...new Set([requested, file.target].map((item) => path.relative(instance.worktree, item)))],
@@ -331,7 +361,7 @@ export const ReadTool = Tool.define<
             return { title, output, metadata: { preview: output, truncated: false, loaded: [] } }
           }
           const loaded =
-            ctx.extra?.["includeInstructions"] === false
+            sovereign || ctx.extra?.["includeInstructions"] === false
               ? []
               : yield* instruction.resolve(ctx.messages, bound.target, ctx.messageID)
           const sample = yield* Effect.tryPromise({
@@ -382,10 +412,14 @@ export const ReadTool = Tool.define<
           } else {
             output += `\n\n(End of file - total ${file.count} lines)`
           }
-          yield* warm(bound.target)
+          if (!sovereign) yield* warm(bound.target) // kilocode_change
           if (loaded.length > 0) {
             output += `\n\n<system-reminder>\n${loaded.map((item) => item.content).join("\n\n")}\n</system-reminder>`
           }
+          const text = file.raw.join("\n")
+          const size = Number(bound.stat.size)
+          const sourceHash = file.sourceHash && file.offset === 1 && !truncated && size === sample.length
+            ? readDigest(sample, size, text) : file.sourceHash
           return {
             title,
             output,
@@ -396,15 +430,17 @@ export const ReadTool = Tool.define<
               display: {
                 type: "file" as const,
                 path: bound.target,
-                text: file.raw.join("\n"),
+                text,
                 lineStart: file.offset,
                 lineEnd: last,
                 totalLines: file.count,
                 truncated,
+                ...(sourceHash && { sourceHash }),
               },
             },
           }
         }),
+        sovereign ? root : undefined,
       )
       // kilocode_change end
     })
@@ -427,6 +463,7 @@ async function collect(stream: Readable, opts: { limit: number; offset: number }
   let bytes = 0
   let count = 0
   let cut = false
+  let clipped = false
   let more = false
   try {
     for await (const text of rl) {
@@ -438,6 +475,7 @@ async function collect(stream: Readable, opts: { limit: number; offset: number }
       }
       // kilocode_change start - keep truncated output valid Unicode
       const sliced = TextStream.safeSlice(text, MAX_LINE_LENGTH)
+      if (text.length > MAX_LINE_LENGTH) clipped = true
       const line = text.length > MAX_LINE_LENGTH ? sliced + suffix(sliced.length) : text
       // kilocode_change end
       const size = Buffer.byteLength(line, "utf-8") + (raw.length > 0 ? 1 : 0)
@@ -453,5 +491,5 @@ async function collect(stream: Readable, opts: { limit: number; offset: number }
     rl.close()
     stream.destroy()
   }
-  return { raw, count, cut, more, offset: opts.offset }
+  return { raw, count, cut, clipped, more, offset: opts.offset }
 }

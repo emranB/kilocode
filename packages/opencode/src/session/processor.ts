@@ -1,5 +1,6 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
+import { OperatorPolicyDenied } from "@/kilocode/permission/operator-policy" // kilocode_change
 import { Image } from "@/image/image"
 import { KiloAttachment } from "@/kilocode/session/attachment" // kilocode_change
 import { SessionV1 } from "@opencode-ai/core/v1/session"
@@ -42,7 +43,7 @@ import { Usage, type LLMEvent } from "@opencode-ai/llm"
 const DOOM_LOOP_THRESHOLD = 3
 export type Result = "compact" | "stop" | "continue"
 
-type GovernedToolRecovery = (attempt: {tool: string; fields: string[]; error: string; guardReached: boolean}) => boolean
+type GovernedToolRecovery = (attempt: {tool: string; fields: string[]; input: unknown; error: string; guardReached: boolean}) => boolean
 type ProcessInput = LLM.StreamInput & { holdEditReport?: boolean; recoverInvalidTool?: GovernedToolRecovery }
 
 export interface Handle {
@@ -313,7 +314,7 @@ const layer = Layer.effect(
             input: match.part.state.input,
             error: errorMessage(error),
             // Keep metadata streamed while running so failures retain progress detail (e.g. execute's child calls).
-            metadata: error instanceof PermissionV1.DeniedError
+            metadata: error instanceof OperatorPolicyDenied ? {...match.part.state.metadata,permissionDecision:"policy-denied"} : error instanceof PermissionV1.DeniedError // kilocode_change
               ? { ...match.part.state.metadata, permissionDecision: "rule-denied" } : match.part.state.metadata,
             time: { start: match.part.state.time.start, end: Date.now() },
           },
@@ -332,7 +333,7 @@ const layer = Layer.effect(
         const stopped = KiloSessionProcessor.malformedToolGuard.inspect(ctx.assistantMessage.parentID, error, match.part.tool)
         const target = KiloSessionProcessor.malformedToolName(error)
         const handled = target && !ctx.blocked && !aborted && !ac.signal.aborted && !ctx.assistantMessage.error &&
-          recoverInvalidTool?.({tool: target, fields: Object.keys(match.part.state.input), error: errorMessage(error), guardReached: !!stopped})
+          recoverInvalidTool?.({tool: target, fields: Object.keys(match.part.state.input), input: match.part.state.input, error: errorMessage(error), guardReached: !!stopped})
         if (stopped && !handled && !ctx.assistantMessage.error) {
           ctx.blocked = true
           ctx.assistantMessage.error = stopped

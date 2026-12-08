@@ -1,8 +1,9 @@
 import { constants, type BigIntStats } from "node:fs"
-import { open, realpath, stat, type FileHandle } from "node:fs/promises"
+import { open, realpath, stat } from "node:fs/promises"
 import { Readable } from "node:stream"
 import { Effect } from "effect"
 import { FSUtil } from "@opencode-ai/core/fs-util"
+import { openReadable, type ReadHandle } from "../sovereign/filesystem"
 
 export namespace KiloReadObject {
   export class ChangedError extends Error {}
@@ -14,7 +15,7 @@ export namespace KiloReadObject {
   }
 
   export type File = FileInfo & {
-    handle: FileHandle
+    handle: ReadHandle
     read: (limit?: number, signal?: AbortSignal) => Promise<Buffer>
     page: (offset: number, limit: number, signal?: AbortSignal) => Promise<Buffer>
     sample: (limit: number, signal?: AbortSignal) => Promise<Buffer>
@@ -50,7 +51,7 @@ export namespace KiloReadObject {
     return info satisfies FileInfo
   })
 
-  async function bytes(handle: FileHandle, limit?: number, signal?: AbortSignal, start = 0) {
+  async function bytes(handle: ReadHandle, limit?: number, signal?: AbortSignal, start = 0) {
     const chunks: Buffer[] = []
     const size = 64 * 1024
     const cap = limit === undefined ? Number.MAX_SAFE_INTEGER : limit
@@ -66,7 +67,7 @@ export namespace KiloReadObject {
     return Buffer.concat(chunks, offset)
   }
 
-  async function* chunks(handle: FileHandle, signal?: AbortSignal) {
+  async function* chunks(handle: ReadHandle, signal?: AbortSignal) {
     const size = 64 * 1024
     let offset = 0
     while (true) {
@@ -79,14 +80,14 @@ export namespace KiloReadObject {
     }
   }
 
-  export function use<A, E, R>(info: FileInfo, fn: (file: File) => Effect.Effect<A, E, R>) {
+  export function use<A, E, R>(info: FileInfo, fn: (file: File) => Effect.Effect<A, E, R>, root?: string) {
     const flags =
       process.platform === "win32"
         ? constants.O_RDONLY
         : constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
     const streams = new Set<Readable>()
     const acquire = Effect.tryPromise({
-      try: () => open(info.target, flags),
+      try: () => root ? openReadable(root, info.target) : open(info.target, flags),
       catch: failure,
     })
     return Effect.acquireUseRelease(

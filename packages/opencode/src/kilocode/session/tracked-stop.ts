@@ -1,4 +1,31 @@
 import type { MessageV2 } from "@/session/message-v2"
+import path from "node:path"
+
+export function pendingServiceChanges(messages: MessageV2.WithParts[], user: string, cwd: string) {
+  const pending = new Map<string, string>()
+  for (const message of messages) {
+    if (message.info.role !== "assistant" || message.info.parentID !== user) continue
+    for (const part of message.parts) {
+      if (part.type !== "tool" || part.tool !== "background_process") continue
+      const state = part.state
+      if (state.status !== "error" && state.status !== "completed") continue
+      const { action, command, workdir, ready, id } = state.input
+      if (action !== "start" && action !== "stop") continue
+      const target = action === "start" ? [path.resolve(cwd, typeof workdir === "string" ? workdir : "."), command, ready?.port] : [id]
+      const key = JSON.stringify([action, ...target])
+      const verified = state.status === "completed" && (action === "start"
+        ? typeof state.metadata.processID === "string" && state.metadata.status === "ready"
+        : !!id && state.metadata.processID === id && state.metadata.portReleased === true &&
+          ["stopped", "failed", "exited"].includes(state.metadata.status))
+      if (verified) pending.delete(key)
+      else {
+        const detail = state.status === "error" ? state.error.slice(0, 700) : "The tool returned no confirming process receipt."
+        pending.set(key, `Tracked service ${action} unconfirmed for ${JSON.stringify(target)}. ${detail}`)
+      }
+    }
+  }
+  return [...pending.values()]
+}
 
 // Recognize an unconditional service shutdown followed by a matching port check.
 // Additional instructions and ambiguous targets stay with the model.

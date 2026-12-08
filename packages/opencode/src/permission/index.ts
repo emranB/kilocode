@@ -1,3 +1,4 @@
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder" // kilocode_change
 import { ConfigPermissionV1 } from "@opencode-ai/core/v1/config/permission"
@@ -15,9 +16,10 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { SessionID } from "@/session/schema" // kilocode_change - used by AllowEverythingInput
 // kilocode_change start
 import { blockedInput } from "@/kilocode/sovereign/immutable-inputs"
+import { OperatorPolicyDenied } from "@/kilocode/permission/operator-policy"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { KiloHeadless } from "@/kilocode/permission/headless"
-import { drainCovered } from "@/kilocode/permission/drain"
+import { drainCovered, oneShot } from "@/kilocode/permission/drain"
 import { ReadPermission } from "@/kilocode/permission/read"
 import { AgentManagerPermission } from "@/kilocode/permission/agent-manager" // kilocode_change
 import { ExternalDirectoryPermission } from "@/kilocode/permission/external-directory"
@@ -94,7 +96,7 @@ interface PendingEntry {
   hardRuleset?: Ruleset
   saved?: boolean
   // kilocode_change end
-  deferred: Deferred.Deferred<void, RejectedError | CorrectedError>
+  deferred: Deferred.Deferred<void, RejectedError | CorrectedError | DeniedError> // kilocode_change
 }
 
 interface State {
@@ -155,6 +157,7 @@ function subset(permission: string, ruleset: Ruleset) {
 }
 
 function covered(entry: PendingEntry, approved: Ruleset, local: Ruleset) {
+  if (oneShot(entry.info)) return false // kilocode_change
   if (ConfigProtection.isRequest(entry.info)) return false
   if (entry.info.metadata?.["skillShell"] === true) return false // kilocode_change - skill batch needs an explicit reply
   if (entry.info.metadata?.["sandboxEscalation"] === true) return false // kilocode_change - host access needs an explicit reply
@@ -232,7 +235,7 @@ const layer = Layer.effect(
         : false
       // kilocode_change end
 
-      const forceAsk = request.metadata?.["skillShell"] === true || request.metadata?.["sandboxEscalation"] === true // kilocode_change
+      const forceAsk = oneShot(request) || request.metadata?.["skillShell"] === true || request.metadata?.["sandboxEscalation"] === true // kilocode_change
       for (const pattern of request.patterns) {
         const rule = resolve(request.permission, pattern, ruleset, approved, local) // kilocode_change — include session-scoped rules
         yield* Effect.logInfo("evaluated", { permission: request.permission, pattern, action: rule })
@@ -289,15 +292,15 @@ const layer = Layer.effect(
       }
       yield* Effect.logInfo("asking", { id, permission: info.permission, patterns: info.patterns })
 
-      const deferred = yield* Deferred.make<void, RejectedError | CorrectedError>()
+      const deferred = yield* Deferred.make<void, RejectedError | CorrectedError | DeniedError>() // kilocode_change
       pending.set(id, { info, ruleset, hardRuleset, deferred }) // kilocode_change
       yield* events.publish(Event.Asked, info) // kilocode_change - was bus.publish
       // kilocode_change start - was `return yield* Effect.ensuring(...)`; report the manual decision to callers
       yield* Effect.ensuring(
         Deferred.await(deferred),
-        Effect.sync(() => {
-          pending.delete(id)
-        }),
+        Effect.suspend(() => pending.delete(id)
+          ? Effect.asVoid(events.publish(Event.Replied, { sessionID: info.sessionID, requestID: id, reply: "reject" }))
+          : Effect.void),
       )
       return { manual: true } // the user was prompted and replied
       // kilocode_change end
@@ -307,6 +310,9 @@ const layer = Layer.effect(
       const { approved, pending } = yield* InstanceState.get(state)
       const existing = pending.get(input.requestID)
       if (!existing) return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
+      // kilocode_change start - an operator policy decision can only reject one pending action
+      if (input.decisionSource === "policy" && (input.reply !== "reject" || input.interactive === true)) return
+      // kilocode_change end
 
       // kilocode_change start - skill-shell batches must be answered by a human; ignore machine approvals
       // (auto-approve/YOLO clients omit `interactive`) so the prompt stays pending for a real decision.
@@ -329,9 +335,18 @@ const layer = Layer.effect(
         sessionID: existing.info.sessionID,
         requestID: existing.info.id,
         reply: input.reply,
+        ...(input.decisionSource === "policy" && {decisionSource:"policy" as const}), // kilocode_change
       })
 
       if (input.reply === "reject") {
+        // kilocode_change start - a machine policy refusal is local to the named request
+        if (input.decisionSource === "policy") {
+          yield* Deferred.fail(existing.deferred, new OperatorPolicyDenied({ruleset:{
+            permission:existing.info.permission, patterns:existing.info.patterns, action:"deny",
+          }}))
+          return
+        }
+        // kilocode_change end
         yield* Deferred.fail(
           existing.deferred,
           input.message
@@ -353,7 +368,7 @@ const layer = Layer.effect(
       }
 
       yield* Deferred.succeed(existing.deferred, undefined)
-      if (input.reply === "once") return
+      if (input.reply === "once" || oneShot(existing.info)) return // kilocode_change
 
       // kilocode_change start - downgrade "always" to "once" for protected config paths
       if (ConfigProtection.isRequest(existing.info) && !ConfigProtection.isGlobalSkillRequest(existing.info)) return
@@ -569,6 +584,7 @@ export function merge(...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule[] 
 const ALIASES = new Map<string, string>([
   ["edit", "edit"],
   ["write", "edit"],
+  ["mkdir", "bash"],
   ["apply_patch", "edit"],
   ["list_mcp_resources", "read"],
   ["list_mcp_resource_templates", "read"],

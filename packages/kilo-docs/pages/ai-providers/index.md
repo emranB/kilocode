@@ -5,7 +5,7 @@ description: "Configure and connect different AI model providers to Kilo Code"
 
 # AI Providers
 
-Kilo Code supports a wide variety of AI providers, giving you flexibility in how you power your AI-assisted development workflow. Choose from cloud providers, local models, or AI gateways based on your needs.
+Kilo Code supports a wide variety of AI providers, giving you flexibility in how you power your workflow. Choose from cloud providers, local models, or AI gateways based on your needs.
 
 ## Getting Started
 

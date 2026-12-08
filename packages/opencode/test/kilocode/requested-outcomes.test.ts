@@ -1,12 +1,79 @@
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { outcomeFindings, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
+import { pendingBuild, registeredBuild } from "@/kilocode/sovereign/edit-build"
+import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
 const task = 'Create a panel named Glacier Desk and install dependencies. Make the panel say Ready for pickup.'
 const read = (filePath: string, output: string) => ({ id: "read", type: "tool", tool: "read",
   state: { status: "completed", input: { filePath }, output, metadata: {} } }) as unknown as MessageV2.ToolPart
+
+test("exact heading and page title need separate current readback, including punctuation and conflicting titles", () => {
+  const criteria = requestedOutcomes("Change the page to have a visible heading with the exact text Harbor says hello. The browser tab title must be Harbor Console. Read back both values after editing.")
+  expect(criteria.map(x => [x.field, x.value, x.readback])).toEqual([["heading","Harbor says hello",true],["title","Harbor Console",true]])
+  const wrong = read("ui/view.tsx", "<h1>Harbor says hello.</h1>\n<p>Harbor says hello</p>\n<title>Harbor Console</title>")
+  const before = read("index.html", "<html><head><title>Starter</title></head></html>")
+  const failures = outcomeFindings(criteria, [before, wrong], cwd)
+  expect(failures.map(x => x.passed)).toEqual([false,false])
+  expect(failures[1].observed).toMatchObject({file:"index.html",value:"Starter"})
+  const search = { type: "tool", tool: "grep", id: "find", state: { status: "completed", input: {}, metadata: {exit: 0},
+    output: "./ui/view.tsx:2:<h1>Harbor says hello</h1>" } } as unknown as MessageV2.ToolPart
+  const found = outcomeFindings(criteria, [search], cwd)[0]
+  expect(found.observed?.file).toBe(path.join("ui","view.tsx"))
+  expect(found.passed).toBe(false)
+  const build = {type:"tool", tool:"bash", id:"build", state:{status:"completed",input:{command:"npm run build"},metadata:{exit:0}}} as unknown as MessageV2.ToolPart
+  const history = [before, wrong, build]
+  const stale = outcomeFindings(criteria, history, cwd)
+  expect(stale.every(row => !row.passed && !row.observed)).toBe(true)
+  const next = outcomeReadback(stale, history, cwd, new Set())
+  expect(next?.file).toBe(path.join("ui","view.tsx"))
+  expect(requestedOutcomes("Change the heading with the exact text welcome home.")[0].value).toBe("welcome home")
+  expect(outcomeFindings(criteria, [read("ui/view.tsx","<h1>Harbor says hello</h1>"),read("index.html","<head><title>Harbor Console</title></head>")], cwd)
+    .map(x => x.passed)).toEqual([true,true])
+})
+
+test("a browser tab title requires reading the page head even when package and nested markup claim the desired value", () => {
+  const criteria = requestedOutcomes("Create a web app titled Harbor Console.")
+  expect(criteria[0].artifact).toBe("webpage")
+  const decoys = [
+    read("ui/package.json", '{"name":"Harbor Console","title":"Harbor Console"}'),
+    read("ui/view.tsx", "<title>Harbor Console</title>"),
+    read("ui/index.html", "<html><head><!-- <title>Harbor Console</title> --></head><body><svg><title>Harbor Console</title></svg></body></html>"),
+    read("ui/dist/index.html", "<head><title>Harbor Console</title></head>"),
+  ]
+  expect(outcomeFindings(criteria, decoys, cwd)[0].passed).toBe(false)
+  const search = {id:"titles",type:"tool",tool:"grep",state:{status:"completed",input:{},metadata:{exit:0},
+    output:'./ui/index.html:2:<title>Starter</title>\n./ui/package.json:1:{"title":"Harbor Console"}'}} as unknown as MessageV2.ToolPart
+  const built = {id:"build",type:"tool",tool:"bash",state:{status:"completed",input:{command:"npm run build"},metadata:{exit:0}}} as unknown as MessageV2.ToolPart
+  const transcript = [search, built, decoys[0]]
+  const findings = outcomeFindings(criteria, transcript, cwd)
+  expect(findings[0].passed).toBe(false)
+  expect(outcomeReadback(findings, transcript, cwd, new Set())?.file).toBe(path.join("ui","index.html"))
+  expect(outcomeFindings(criteria, [...transcript,read("ui/index.html","<head><title>Harbor Console</title></head>")], cwd)[0].passed).toBe(true)
+  const namedPage = requestedOutcomes("The browser tab title must be Harbor Console. Read back ui/docs.html after editing.")
+  expect(outcomeFindings(namedPage,[read("ui/docs.html","<head><title>Harbor Console</title></head>")],cwd)[0].passed).toBe(true)
+  const scaffold = {...built,id:"scaffold",state:{...built.state,input:{command:"cd ui && npm create generator ."}}} as unknown as MessageV2.ToolPart
+  expect(outcomeProbeKey("title",[built])).toBe(outcomeProbeKey("title",[]))
+  expect(outcomeProbeKey("title",[scaffold])).not.toBe(outcomeProbeKey("title",[]))
+})
+
+test("a declared package build is due only after an affected source edit and goes through its normal permission again after a later edit", () => {
+  const manifest = (build: string) => JSON.stringify({success:{build}})
+  const build = registeredBuild(manifest("npm --prefix ui run build"))!
+  expect(build).toEqual({command:"npm run build", workdir:"ui", checkOnly:true})
+  for (const cmd of ["npm run build && exit 0", "npm --prefix ../external run build", "node generate.js", "npm --prefix /tmp run build"])
+    expect(registeredBuild(manifest(cmd))).toBeUndefined()
+  const receipt = (tool: string, input: object, status = "completed") => ({
+    type:"tool", tool, state:{status, input, metadata:{}, output:""},
+  }) as unknown as MessageV2.ToolPart
+  const edit = receipt("edit",{filePath:"ui/main.jsx"})
+  expect(pendingBuild(build,cwd,[receipt("edit",{filePath:"other/a.js"})])).toBe(false)
+  expect(pendingBuild(build,cwd,[edit,receipt("read",{filePath:"ui/main.jsx"})])).toBe(true)
+  expect(pendingBuild(build,cwd,[edit,receipt("bash",build,"error")])).toBe(false)
+  expect(pendingBuild(build,cwd,[edit,receipt("bash",{command:"npm --prefix ui run build"})])).toBe(false)
+  expect(pendingBuild(build,cwd,[edit,receipt("bash",build),edit])).toBe(true)
+})
 
 test("explicit wording and named properties keep independent evidence", () => {
   const criteria = requestedOutcomes(task)

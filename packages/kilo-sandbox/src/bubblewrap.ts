@@ -362,3 +362,18 @@ export const bubblewrap: Backend = {
       catch: (cause) => setup(cause, launch),
     }),
 }
+
+// Python runs in isolated mode. Only the local administrator selects the transport.
+export function workspaceCommand(request: object) {
+  if (process.platform !== "linux") throw new Error("Workspace process confinement requires Linux")
+  const script = typeof KILO_SANDBOX_SECCOMP_PATH === "undefined"
+    ? fileURLToPath(new URL("./workspace.py", import.meta.url))
+    : path.join(path.dirname(process.execPath), "workspace.py")
+  const socket = process.env.SOVEREIGN_WORKSPACE_SOCKET
+  if (socket) return { executable: "/usr/bin/python3", args: ["-I", script, "client", socket, JSON.stringify(request)] }
+  const available = support({ mode: "deny", allowedHosts: [] })
+  const executable = selection().executable
+  if (!available.available || !executable) throw new Error(available.reason ?? "Workspace sandbox unavailable")
+  const rg = process.env.KILO_BUNDLED_RIPGREP ?? "/usr/bin/rg"
+  return { executable: "/usr/bin/python3", args: ["-I", script, "local", executable, rg, JSON.stringify(request)] }
+}

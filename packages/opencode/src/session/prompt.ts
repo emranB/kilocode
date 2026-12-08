@@ -1,8 +1,15 @@
+import { receipt } from "@/kilocode/session/local-read" // kilocode_change
+import { intent, readable, removal } from "@/kilocode/sovereign/filesystem" // kilocode_change
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
 import { affectedBuild, changedHunk, mutationFiles, readBoundaryHint } from "@/kilocode/sovereign/verification-progress"
 import { checkFault } from "@/kilocode/sovereign/check-context"
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
-import { parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
+import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
+import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
+import { registeredBuild, pendingBuild } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
+import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
 import * as Focused from "@/kilocode/sovereign/focused" // kilocode_change
 import { browserFailure, type Check, experiment } from "@/kilocode/sovereign/evidence" // kilocode_change
@@ -10,7 +17,7 @@ import { workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
 import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
-import { APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, requestsWorkspaceWork, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
 import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -25,8 +32,9 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import os from "os"
 import { pendingPackageChecks } from "@/kilocode/session/package-check"
 import { unchangedMutations, unchangedPath } from "@/kilocode/session/unchanged-mutations"
-import { trackedStop } from "@/kilocode/session/tracked-stop"
+import { pendingServiceChanges, trackedStop } from "@/kilocode/session/tracked-stop"
 import { pendingEdits, editGuidance, editStatus, observedWorkspacePath } from "@/kilocode/session/edit-recovery" // kilocode_change
+import { delegatesRepair, latestCheckedRepair, repairDirection, requestsRepair } from "@/kilocode/session/checked-repair"
 import { directoryName, directoryPath } from "@/kilocode/session/directory-lookup" // kilocode_change
 import { KiloSessionPrompt } from "@/kilocode/session/prompt" // kilocode_change
 import { KiloAttachment } from "@/kilocode/session/attachment" // kilocode_change
@@ -88,7 +96,7 @@ import { LLM } from "./llm"
 import { Shell } from "@opencode-ai/core/shell"
 import { ShellID } from "@/tool/shell/id"
 import { FSUtil } from "@opencode-ai/core/fs-util"
-import { requestedOutcomes, outcomeFindings, outcomeGuidance, outcomeSearch, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
+import { requestedOutcomes, outcomeFindings, outcomeGuidance, outcomeSearch, outcomeReadback, outcomeProbeKey, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 import { artifactReview, requestsCommandsOnly } from "@/kilocode/session/artifact-review"
 import { Truncate } from "@/tool/truncate"
 import { Image } from "@/image/image"
@@ -247,7 +255,7 @@ export const layer = Layer.effect(
         scope,
         drain,
         events,
-        cancel: state.cancel,
+        cancel: (id, options) => state.cancel(id, options).pipe(Effect.andThen(settleWorkers(id))),
         stop: (id, work) => control.stop(id, goals.pause(id, preserve && id === sessionID).pipe(Effect.andThen(work))),
       })
     })
@@ -280,7 +288,8 @@ export const layer = Layer.effect(
         seen.add(alias)
         const url = pathToFileURL(reference.path).href
         if (skip.has(url)) continue
-        if (reference.kind === "git" && cache) yield* KiloConfiguredReference.ensure(cache, reference) // kilocode_change
+        if (sovereign) yield* Effect.promise(() => readable(ctx.directory, reference.path))
+        if (!sovereign && reference.kind === "git" && cache) yield* KiloConfiguredReference.ensure(cache, reference) // kilocode_change
         const start = match.index ?? 0
         parts.push({
           type: "file",
@@ -317,8 +326,9 @@ export const layer = Layer.effect(
 
           const filepath = name.startsWith("~/")
             ? path.join(os.homedir(), name.slice(2))
-            : path.resolve(ctx.worktree, name)
+            : path.resolve(sovereign ? ctx.directory : ctx.worktree, name) // kilocode_change
 
+          if (sovereign) yield* Effect.promise(() => readable(ctx.directory, filepath)) // kilocode_change
           const info = yield* fsys.stat(filepath).pipe(Effect.option)
           if (Option.isNone(info)) {
             const found = yield* agents.get(name)
@@ -411,6 +421,7 @@ export const layer = Layer.effect(
       session: Session.Info
       msgs: SessionV1.WithParts[]
     }) {
+      if (sovereign) throw new Error("Delegated tasks lack a session filesystem grant") // kilocode_change
       const { task, model, lastUser, sessionID, session, msgs } = input
       const ctx = yield* InstanceState.context
       const promptOps = yield* ops(sessionID) // kilocode_change
@@ -937,6 +948,7 @@ export const layer = Layer.effect(
       })
 
       const ctx = yield* InstanceState.context // kilocode_change - resolve V1 reference roots for attachment authorization
+      if (sovereign && (yield* sessions.get(input.sessionID).pipe(Effect.orDie)).directory !== ctx.directory) throw new Error("Session workspace mismatch") // kilocode_change
       const references = KiloConfiguredReference.resolveAll({
         references: (yield* config.get()).reference ?? {},
         directory: ctx.directory,
@@ -984,7 +996,7 @@ export const layer = Layer.effect(
             ]
             // kilocode_change start
             const exit = yield* (
-              networkRestricted
+              sovereign || networkRestricted
                 ? Effect.fail(new Error("Sandbox denied MCP resource access"))
                 : mcp.readResource(clientName, uri)
             ).pipe(Effect.exit)
@@ -1105,6 +1117,8 @@ export const layer = Layer.effect(
             case "file:": {
               yield* Effect.logInfo("file", { mime: part.mime })
               const filepath = fileURLToPath(part.url)
+              const current = yield* InstanceState.context // kilocode_change
+              if (sovereign) yield* Effect.promise(() => readable(current.directory, filepath)) // kilocode_change
               // kilocode_change start
               const reference = yield* referenceContextFromFilePart(part, filepath)
               // kilocode_change end
@@ -1153,7 +1167,7 @@ export const layer = Layer.effect(
                   const filePathURI = part.url.split("?")[0]
                   let start = parseInt(range.start)
                   let end = range.end ? parseInt(range.end) : undefined
-                  if (start === end) {
+                  if (!sovereign && start === end) { // kilocode_change
                     const symbols = yield* lsp.documentSymbol(filePathURI).pipe(Effect.catch(() => Effect.succeed([])))
                     for (const symbol of symbols) {
                       let r: LSP.Range | undefined
@@ -1324,6 +1338,7 @@ export const layer = Layer.effect(
                     }
                     return KiloAttachment.classify(mime) === "raster" ? yield* image.normalize(file) : file
                   }),
+                  sovereign ? instance.directory : undefined,
                 )
                 // kilocode_change end
               }).pipe(Effect.exit)
@@ -1581,8 +1596,10 @@ export const layer = Layer.effect(
       let step = 0
       const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
+      if (sovereign && session.directory !== ctx.directory) throw new Error("Session workspace mismatch") // kilocode_change
+
       // kilocode_change start - recover normal desktop coding turns with the native tools and permissions
-      const configured = existsSync(joinPath(ctx.directory, "sovereign.verify.json"))
+      const configured = !sovereign && existsSync(joinPath(ctx.directory, "sovereign.verify.json"))
       const workerCheck = configured && session.parentID ? workerVerification() : undefined
       let recovery: ReturnType<typeof Sovereign.recovery> | undefined
       const failedTierTurns = new Set<string>()
@@ -1599,6 +1616,8 @@ export const layer = Layer.effect(
       let approvedDebugFiles: string[] = []
       let pendingDebugQuestion: { id: string; userID: string; files: string[] } | undefined
       const pendingInspections: string[] = []
+      const readRepairSites = new Set<string>()
+      const retriedRepairReplies = new Set<string>()
       let projectedTurn: string | undefined
       let retriedNarratedPlan = false
       let editRouting: ReturnType<typeof Sovereign.recovery> | undefined
@@ -1621,6 +1640,9 @@ export const layer = Layer.effect(
       let consumedParallelFailure: PartID | undefined
       let parallelPlanConsumed = false
       let dispatchedParallelPlan = false
+      const resumedParallelReceipts = new Set<string>() // kilocode_change
+      const offeredRestores = new Set<string>() // kilocode_change
+      const offeredEditRetries = new Set<string>() // kilocode_change
       let checkedInitialState = false
       let inspectionsAfterEdit: number | undefined
       let pendingProjectCheck: string | undefined
@@ -1634,6 +1656,7 @@ export const layer = Layer.effect(
       let buildable: string | undefined
       let previousFailure: string | undefined
       let terminal: string | undefined
+      let verifiedWorkerReport:string|undefined
       const seen = new Set<string>()
       const observations = new Set<string>()
       let initialized = false
@@ -1642,7 +1665,7 @@ export const layer = Layer.effect(
       let resetTree: string | undefined
       let budgetStage = 0
       const verification = configured ? yield* projectVerification : undefined
-      const spec = experiment() === "focused" ? Focused.scope(ctx.directory, verification?.repair) : undefined
+      const spec = !sovereign && experiment() === "focused" ? Focused.scope(ctx.directory, verification?.repair) : undefined
       const immutableInputs = (yield* config.get()).immutable_inputs
       const checks = verification?.checks
       const declared = new Set(checks?.map((check) => check.command))
@@ -1686,6 +1709,8 @@ export const layer = Layer.effect(
       const replacementKey = (item: ReturnType<typeof pendingEdits>["pending"][number]) =>
         JSON.stringify([item.path, item.change.before, item.change.after, item.all])
       let criteria: ReturnType<typeof requestedOutcomes> = []
+      let confinedBuild: ReturnType<typeof registeredBuild> | null
+      const requestedReads = new Set<string>()
       let reviewFiles = false
       let searchRoot = ctx.directory
       const probed = new Set<string>()
@@ -2036,6 +2061,12 @@ export const layer = Layer.effect(
         const cwdQuestion = localQuestion && KiloSessionPrompt.asksWorkingDirectory(localQuestion.parts)
         const folder = localQuestion && directoryName(localQuestion.parts)
         const ownedStop = localQuestion && lastUser.agent === "code" && trackedStop(localQuestion.parts, msgs, sessionID)
+        const authored = latest.userMessage?.parts.filter(part => part.type === "text" && !part.synthetic && !part.ignored)
+        const request = !session.parentID && authored?.length === 1 && authored[0].type === "text" ? intent(authored[0].text) : undefined
+        const local = sovereign && request && (request.operation === "mkdir" || removal(request.operation)) && step === 0 && !input.resume && lastAssistant?.parentID !== lastUser.id &&
+          !GoalState.active(sessionID) && !lastUser.system && lastUser.format?.type !== "json_schema" &&
+          lastUser.agent === "code"
+          ? { id: ulid(), tool: request.operation, input: { filePath: request.leaf } } : undefined
         const directoryCall = folder ? ulid() : undefined
         // kilocode_change end
         const lastAssistantMsg = msgs.findLast(
@@ -2044,6 +2075,13 @@ export const layer = Layer.effect(
         // kilocode_change start - limit automated repairs to normal root coding prompts
         if (!initialized) {
           initialized = true
+          if (sovereign && !session.parentID && !input.resume && !GoalState.active(sessionID) && lastUser.agent === "code" &&
+              !lastUser.system && lastUser.format?.type !== "json_schema" && latest.userMessage) {
+            const requestText = latest.userMessage.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n")
+            criteria = requestedOutcomes(requestText)
+            if (/\b(?:do not|don’t|don't|never|skip|avoid)\s+(?:(?:run(?:ning)?|execut(?:e|ing))\s+)?(?:the\s+|a\s+|npm run\s+)?(?:production\s+)?build(?:ing)?\b/i.test(requestText)) confinedBuild = null
+            reviewFiles = criteria.length > 0
+          }
           if (
             !cwdQuestion && !folder && !session.parentID && !input.resume && !GoalState.active(sessionID) && configured &&
             lastUser.agent === "code" && lastUser.format?.type !== "json_schema" &&
@@ -2410,11 +2448,21 @@ export const layer = Layer.effect(
           }
           const guidedMode = controlledMode === "plan" || controlledMode === "debug"
           const diagnosing = controlledMode === "debug" && approvedDebugUser !== lastUser.id
+          const taskText = latest.userMessage?.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n") ?? ""
+          const repairState = controlledMode === "code" && requestsWorkspaceWork(taskText) && requestsRepair(taskText)
+            ? latestCheckedRepair(msgs, lastUser.id, ctx.directory, declared.size ? declared :
+              new Set(pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.commands)) : undefined
+          const repairSite = repairState?.site
+          let publication:import("@/kilocode/sovereign/confined-workers").WorkerPublication|undefined
           const tools = yield* SessionTools.resolve({
+            onWorkerPublication:r=>{publication=r},
+            checkedRepair: repairSite,
+            filesystem: sovereign ? { intent: request, question } : undefined, // kilocode_change
             diagnosticChecks: diagnosing || (controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length) ? declared : undefined,
             approvedScope: controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length ? { directory: ctx.directory, files: approvedDebugFiles } : undefined,
             retainedWorkerGuidance: evidence.workerGuidance(),
             parallelModelContexts: Object.fromEntries(Object.values(workerCatalog ?? {}).map(entry => [entry.id, entry.limit.context])),
+            workerCatalog: Object.fromEntries(Object.values(workerCatalog ?? {}).map(entry => [entry.id, { id: entry.api.id, context: entry.limit.context }])), // kilocode_change
             verifiedCheck: verifiedCheck(handle.message.id),
             preserveCheckBoundary: !!recovery && !!failure && latestChecks.some(check => check.passed),
             workerCheck: workerCheck && checks ? { guard: workerCheck, checks, directory: ctx.directory, checkpoint: snapshots.track({ sessionID, messageID: handle.message.id, snapshotInitialization: "wait" }) } : undefined,
@@ -2506,7 +2554,14 @@ export const layer = Layer.effect(
           const format = lastUser.format ?? { type: "text" as const }
           if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
           // kilocode_change start - use native tasks and deliver verified failure context
-          const offerParallelPlan = workerPlan && !parallelPlanConsumed && !session.parentID &&
+          const canReadDeclaration = (file: string) => {
+            const relative = path.relative(ctx.worktree === "/" ? ctx.directory : ctx.worktree, file)
+            return Permission.resolve("read", relative, agent.permission).action === "allow" &&
+              Permission.resolve("read", relative, [...agent.permission, ...(session.permission ?? [])]).action === "allow"
+          }
+          const availablePlan = sovereign && process.platform === "linux" && !session.parentID && agent.name === "code" && process.env.SOVEREIGN_PARALLEL_MODULE
+            ? yield* Effect.promise(() => declaredWorkers(ctx.directory, canReadDeclaration).catch(() => undefined)) : workerPlan
+          const offerParallelPlan = availablePlan && !parallelPlanConsumed && !session.parentID &&
             selection.providerID === "ollama" && agent.name === "code" && format.type === "text" && tools.background_process &&
             !msgs.some(message => message.info.role === "assistant" && message.info.parentID === lastUser.id &&
               message.parts.some(part => part.type === "tool" && part.state.status === "completed" &&
@@ -2536,9 +2591,11 @@ export const layer = Layer.effect(
           const compilerGuidance = compilerFault?.parser && "Current compiler failure in " + compilerFault.file + ":" +
             compilerFault.line + ". " + compilerFault.detail + "\n" + compilerFault.parser.source + "\n" + compilerFault.parser.caret +
             "\nInspect the accepted edit around this line, correct the syntax, and rerun the build. Prior edit rejections are history."
-          const reread = compilerGuidance ? undefined : candidateRead ?? (pending && !pending.missing && !pending.read && attempts === 1
+          const checkedSiteRead = repairState?.needsInspection && pending?.path === path.resolve(ctx.directory, repairState.site.file)
+          const reread = compilerGuidance ? undefined : candidateRead ?? (pending && !checkedSiteRead && !pending.missing && !pending.read && attempts === 1
             ? { id: ulid(), input: { filePath: pending.path, offset: pending.change.offset, limit: 60 } } : undefined)
-          const packageFailures = tracked ? pendingPackageChecks(msgs, lastUser.id, ctx.directory) : []
+          const packageFailures = tracked || confinedBuild ? pendingPackageChecks(msgs, lastUser.id, ctx.directory) : []
+          const serviceFailures = sovereign ? pendingServiceChanges(msgs, lastUser.id, ctx.directory) : []
           if (packageFailures.length) packageRepairSteps++
           const packageGuidance = packageFailures.length
             ? "The package command failed. Inspect its diagnostics, correct the underlying issue, and retry the same command in its working directory through the normal tool. A dev server cannot confirm a production build.\n" + packageFailures.join("\n")
@@ -2567,22 +2624,33 @@ export const layer = Layer.effect(
             (evidence.hasEditFailure ? evidence.nextEditAction : undefined)
           const current = governed && correction && evidence.hasEditFailure
             ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : candidate
-          const taskText = latest.userMessage?.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n") ?? ""
           const alternate = redirectEdit || (pending && editGuidance(pending)) || (evidence.hasEditFailure && evidence.nextEditAction)
           const nextAction = [correction, !parserAction && !compilerGuidance && alternate && !correction?.includes(alternate) ? alternate : undefined].filter(Boolean).join("\n")
           const continuity = governed && correction ? evidence.render(recoveryPlan || taskText.slice(0, 2400), planRevision || Hash.fast(taskText),
             ctx.directory, firstCheckpoint, current, changedFiles, nextAction, Object.keys(tools), Math.min(11000, Math.floor(model.limit.context * (budgetStage > 1 ? 0.12 : budgetStage ? 0.2 : 0.4)))) : undefined
           const findings = findingsFor(msgs, lastUser.id)
           const unresolved = findings.filter(item => !item.passed)
-          const toProbe = tools.grep && !reread && !search && unresolved.find(item => !item.observed &&
-            !probed.has(outcomeSearch(item)) && Permission.evaluate("grep", outcomeSearch(item), agent.permission, session.permission ?? []).action === "allow")
+          const turnTools = msgs.filter(message => message.info.role === "assistant" && message.info.parentID === lastUser.id)
+            .flatMap(message => message.parts.filter((part): part is MessageV2.ToolPart => part.type === "tool"))
+          if (sovereign && process.platform === "linux" && tools.bash && criteria.length && !session.parentID &&
+              confinedBuild === undefined && mutationFiles(turnTools).length && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json"))) {
+            confinedBuild = yield* Effect.promise(() => captureFile(ctx.directory, "sovereign.verify.json", true)
+              .then(file => file.content ? registeredBuild(file.content) ?? null : null).catch(() => null))
+          }
+          const localBuild = confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
+            pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined
+          const readback = tools.read && !localBuild && !reread && outcomeReadback(findings, turnTools, ctx.directory, requestedReads, immutableInputs)
+          if (readback) requestedReads.add(readback.key)
+          const toProbe = tools.grep && !localBuild && !readback && !reread && !search && unresolved.find(item => !item.observed &&
+            !probed.has(outcomeProbeKey(outcomeSearch(item), turnTools)) && Permission.evaluate("grep", outcomeSearch(item), agent.permission, session.permission ?? []).action === "allow")
           const fieldSearch = toProbe ? { id: ulid(), input: { path: searchRoot, pattern: outcomeSearch(toProbe), limit: 24 } } : undefined
-          if (fieldSearch) probed.add(fieldSearch.input.pattern)
+          if (fieldSearch) probed.add(outcomeProbeKey(fieldSearch.input.pattern, turnTools))
           const outcomeStatus = unresolved.length ? "Requested outcomes at this checkpoint:\n" + outcomeGuidance(findings) +
             "\nUse the source location or locate the responsible artifact, compare the whole requested value, and correct each pending outcome before finishing." : undefined
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
-            noChangeGuidance !== correction && noChangeGuidance, packageGuidance,
-            pending && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, outcomeStatus].filter(Boolean).join("\n")
+            noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
+            pending && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, outcomeStatus,
+            repairState?.needsInspection && repairDirection(repairState.site)].filter(Boolean).join("\n")
           guidance = undefined
           if (!fieldSearch) actionRetry = undefined
           // kilocode_change end
@@ -2590,18 +2658,51 @@ export const layer = Layer.effect(
           let rejectedThisStep = false
           let exhaustedInvalidGuard = false
           const previousInvalidTool = unresolvedInvalidTool
-          const localParallel = offerParallelPlan && !dispatchedParallelPlan && requestedParallelPlan(taskText, workerPlan) ? ulid() : undefined
+          const priorStep = msgs.findLast(row => row.info.role === "assistant" && row.info.parentID === lastUser.id)
+          const previousBatch = priorStep?.parts.findLast(part => part.type === "tool" && part.tool === "background_process" &&
+            part.state.status === "completed" && part.state.input.action === "verify_parallel") // kilocode_change
+          const resumableReceipt = previousBatch?.type === "tool" && previousBatch.state.status === "completed" &&
+            previousBatch.state.metadata?.parallel?.resumable === true && previousBatch.state.metadata.parallel.receipt // kilocode_change
+          const resumePlan = dispatchedParallelPlan && typeof resumableReceipt === "string" &&
+            !resumedParallelReceipts.has(resumableReceipt) && resumedParallelReceipts.size < 3 && tools.background_process &&
+            !KiloSessionPromptQueue.hasFollowup(sessionID) && availablePlan && requestedParallelPlan(taskText, availablePlan) &&
+            !!resumableReceipt
+          const localParallel = resumePlan ? {id:ulid(), resume:true} :
+            offerParallelPlan && !dispatchedParallelPlan && requestedParallelPlan(taskText, availablePlan) ? {id:ulid(), resume:false} : undefined
           if (localParallel) dispatchedParallelPlan = true
+          if (resumePlan) resumedParallelReceipts.add(resumableReceipt) // kilocode_change
           const lookup = debugLookup && { id: ulid(), input: { path: ctx.directory, pattern: debugLookup } }
           debugLookup = undefined
           const nativeDecision = pendingDebugQuestion?.userID === lastUser.id ? pendingDebugQuestion : undefined
+          const restore = controlledMode === "code" && tools.write && requestsWorkspaceWork(taskText) ? pendingRestore(msgs) : undefined // kilocode_change
+          const restoreKey = restore && JSON.stringify([lastUser.id,restore.filePath,restore.source,restore.current.files[restore.filePath]]) // kilocode_change
+          const localRestore = restore && restoreKey && !offeredRestores.has(restoreKey)
+            ? {id:ulid(),input:{filePath:restore.filePath,restoreChecked:restore.source}} : undefined // kilocode_change
+          if (localRestore && restoreKey) offeredRestores.add(restoreKey) // kilocode_change
+          // kilocode_change start - independently approve one exact, source-bound retry after an identical rejection
+          const retryInput = sovereign && !request && !session.parentID && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+            controlledMode === "code" && requestsWorkspaceWork(taskText) && tools.edit && pending?.retry && pending.expectedSourceHash &&
+            turnTools.at(-1)?.id === pending.failureReceipt
+            ? { filePath: pending.path, ...pending.retry, expectedSourceHash: pending.expectedSourceHash } : undefined
+          const retryKey = retryInput && JSON.stringify([lastUser.id, retryInput])
+          const localEditRetry = retryInput && retryKey && !offeredEditRetries.has(retryKey)
+            ? { id: ulid(), input: retryInput } : undefined
+          if (localEditRetry && retryKey) offeredEditRetries.add(retryKey)
+          // kilocode_change end
           pendingDebugQuestion = undefined
           const promisedRead = pendingInspections.shift() ?? debugRead
           debugRead = undefined
+          const repairReadKey = repairSite && JSON.stringify([lastUser.id, repairSite.file, repairSite.hash, repairSite.line])
+          const repairRead = repairSite && repairReadKey && repairState?.needsInspection && tools.read && !isLastStep &&
+            !KiloSessionPromptQueue.hasFollowup(sessionID) && !localBuild && !readback && !promisedRead && !reread && !localParallel &&
+            !localRestore && !localEditRetry && !fieldSearch && !lookup && !search && !ownedStop && !directoryCall &&
+            !readRepairSites.has(repairReadKey)
+            ? {id: ulid(), input: {filePath: repairSite.file, offset: Math.max(1, repairSite.line - 6), limit: 48}} : undefined
+          if (repairRead && repairReadKey) readRepairSites.add(repairReadKey)
           const result = yield* handle.process({
             recoveryThinking,
             recoverInvalidTool: (recovery || standaloneToolRecovery) && !spec && agent.name === "code" && selection.providerID === "ollama" && format.type === "text"
-              ? ({tool, fields, error, guardReached}) => {
+              ? ({tool, fields, input, error, guardReached}) => {
                 if (KiloSessionPromptQueue.hasFollowup(sessionID)) return false
                 rejectedThisStep = true
                 unresolvedInvalidTool = error.slice(0, 1600)
@@ -2619,7 +2720,9 @@ export const layer = Layer.effect(
                 const alternate = tool === "task" && offerParallelPlan
                   ? "If the declared isolated plan matches this task, use background_process with action verify_parallel."
                   : "Continue the unresolved task directly using an applicable tool from the available definitions."
-                guidance = (occurrences > 1 ? "Repeated invalid tool attempt. Choose a different permitted strategy. " : "") +
+                guidance = tool === "question" && repairSite && delegatesRepair(input, repairSite)
+                  ? "The question did not execute. " + repairDirection(repairSite)
+                  : (occurrences > 1 ? "Repeated invalid tool attempt. Choose a different permitted strategy. " : "") +
                   "The tool call failed input validation and did not execute. " + error.slice(0, 1600) +
                   "\nCorrect the rejected fields using the tool definition, or take a different permitted action. " + alternate
                 return true
@@ -2636,16 +2739,20 @@ export const layer = Layer.effect(
                 { label: APPLY_DIAGNOSIS, description: "Authorize the displayed repair and its permitted verification." },
                 { label: DECLINE_DIAGNOSIS, description: "End this investigation without applying the proposed repair." },
               ] }] } } : undefined,
+            localMutation: local, // kilocode_change
             localParallel,
+            localBuild,
+            localRestore, // kilocode_change
+            localEditRetry, // kilocode_change
             localGrep: fieldSearch,
             localGlob: lookup || (search ? { id: ulid(), input: search } : undefined),
             localStop: ownedStop ? { callID: ulid(), processID: ownedStop } : undefined,
-            localRead: promisedRead ? { id: ulid(), input: { filePath: promisedRead } } : directoryCall ? { id: directoryCall, input: { filePath: ctx.directory } } : reread ??
+            localRead: localBuild ? undefined : readback ? {id: ulid(), input: {filePath: readback.file}} : promisedRead ? { id: ulid(), input: { filePath: promisedRead } } : directoryCall ? { id: directoryCall, input: { filePath: ctx.directory } } : repairRead ?? reread ??
               (inspectNoChange && !declared.size ? { id: ulid(), input: { filePath: path.dirname(noChange.file) } } : undefined), // kilocode_change
-            holdEditReport: !!previousInvalidTool || (!!noChange && !noChange.verified) || !!ownedStop || !!pending || packageFailures.length > 0, // kilocode_change
+            holdEditReport: !!previousInvalidTool || (!!noChange && !noChange.verified) || !!ownedStop || !!pending || packageFailures.length > 0 || serviceFailures.length > 0 || unresolved.some(row => row.artifact === "webpage"), // kilocode_change
             system,
             messages: [
-              ...(offerParallelPlan ? [{ role: "user" as const, content: "Project context from sovereign.verify.json. These branches describe work available for a matching request:\n" + parallelScope(workerPlan) }] : []),
+              ...(offerParallelPlan ? [{ role: "user" as const, content: "Project context from sovereign.verify.json. These branches describe work available for a matching request:\n" + parallelScope(availablePlan) }] : []),
               ...modelMsgs,
               ...KiloSessionContinuation.context(!!input.resume && step === 1), // kilocode_change
               ...(feedback ? [{ role: "user" as const, content: feedback }] : []), // kilocode_change
@@ -2664,10 +2771,100 @@ export const layer = Layer.effect(
             // kilocode_change end
           })
 
+          // kilocode_change start - use only the host mutation receipt
+          if(localParallel && availablePlan && publication?.call===localParallel.id && publication.user===lastUser.id &&
+              !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID) && completesParallelRequest(taskText,availablePlan)){
+            const checked=publication
+            const parts=yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service,database))
+            const tools=parts.filter(p=>p.type==="tool")
+            const p=tools[0]
+            if(tools.length===1 && p.tool==="background_process" && p.callID===checked.call && p.state.status==="completed" &&
+                p.state.metadata?.parallel?.publishedCheckpoint===checked.checkpoint){
+              const fresh=yield* Effect.tryPromise(signal=>checked.current(signal)).pipe(Effect.result)
+              if(fresh._tag==="Success" && !KiloSessionPromptQueue.hasFollowup(sessionID)){
+                terminal="verified"
+                candidate=checked.checkpoint
+                verifiedWorkerReport=checked.report
+                yield* Effect.logInfo("sovereign verified",{"session.id":sessionID,checkpoint:checked.checkpoint,source:"completed declared worker request"})
+                handle.message.finish="stop"
+                handle.message.time.completed=Date.now()
+                yield* sessions.updateMessage(handle.message)
+                return "break" as const
+              }
+              if(fresh._tag==="Failure"){
+                terminal="checkpoint-changed"
+                reason="The prior worker verification no longer describes the current authorized workspace. Fresh verification is required."
+                return "break" as const
+              }
+            }
+          }
+          if (local && tools[local.tool] && !handle.message.error) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const now = Date.now()
+            yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: handle.message.id,
+              text: receipt(local, parts), time: { start: now, end: now } })
+            handle.message.finish = "stop"
+            handle.message.time.completed = now
+            yield* sessions.updateMessage(handle.message)
+            return "break" as const
+          }
+          // kilocode_change end
           // Debug investigates with the original tool permissions and returns to the user for diagnosis approval.
           if (controlledMode && (guidedMode || (!terminal && !outcomeReviewOffered && requestsWorkspaceWork(taskText))) &&
               !isLastStep && result === "continue" && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const workerVerdict = controlledMode === "code" && requestsWorkspaceWork(taskText)
+              ? pendingWorkerChecks([...msgs, {info:handle.message, parts}], lastUser.id, ctx.directory) : undefined
+            if (repairSite && repairReadKey && repairState?.needsInspection && !workerVerdict?.blocked &&
+                !parts.some(p => p.type === "tool") && !visibleText(parts) && !retriedRepairReplies.has(repairReadKey)) {
+              retriedRepairReplies.add(repairReadKey)
+              actionRetry = "No source action occurred in the previous response. " + repairDirection(repairSite)
+              return "continue" as const
+            }
+            // kilocode_change start - a trusted policy refusal redirects work without approving the declined operation
+            const policyRefusal = controlledMode === "code" && parts.some(p => p.type === "tool" && p.state.status === "error" &&
+              p.state.metadata?.permissionDecision === "policy-denied")
+            if (policyRefusal && !workerVerdict?.blocked) {
+              const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider,lastUser.model)))
+              const action = route.fail("operator policy refused an action without verified progress")
+              if (action !== "stalled") {
+                const inspect = ["read","glob","grep"].filter(name => tools[name])
+                actionRetry = "The operator policy declined the previous request. It did not run. Leave that action denied and continue with a distinct permitted action."
+                if (inspect.length) actionRetry += " Native inspection tools available here: " + inspect.join(", ") + "."
+                if (workerVerdict?.editableFiles.length) actionRetry += " Declared editable project files: " + workerVerdict.editableFiles.join(", ") + "."
+                if (workerVerdict) actionRetry += " Registered checks: " + workerVerdict.commands.join(", ") + "."
+                return "continue" as const
+              }
+              const now = Date.now()
+              yield* sessions.updatePart({type:"text",id:PartID.ascending(),sessionID,messageID:msg.id,
+                text:"The available model route repeatedly proposed actions outside the operator policy. The task remains unverified.",time:{start:now,end:now}})
+              handle.message.finish = "stop"
+              handle.message.time.completed = now
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
+            // kilocode_change end
+            if ((workerVerdict?.repeated || workerVerdict?.failedRepair) && !workerVerdict.blocked &&
+                parts.some(p => p.type === "tool") && !handle.message.error) {
+              const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model)))
+              const action = route.fail(workerVerdict.failedRepair ? "failed workspace repairs without a changed candidate" : "repeated worker recovery action: " + workerVerdict.repeated)
+              if (action !== "stalled") {
+                actionRetry = workerVerdict.failedRepair
+                  ? "Recent repair attempts failed without changing the workspace. Use the existing project implementation and its public requirements for a different permitted edit. Keep every denial in force."
+                  : "The same native " + workerVerdict.repeated + " action produced the same evidence repeatedly. Choose a different permitted action to address the failed checks."
+                if (workerVerdict.editableFiles.length) actionRetry += " Declared editable files: " + workerVerdict.editableFiles.join(", ") + "."
+                actionRetry += " Required checks: " + workerVerdict.commands.join(", ") + "."
+                return "continue" as const
+              }
+              const now = Date.now()
+              yield* sessions.updatePart({type:"text", id:PartID.ascending(), sessionID, messageID:msg.id,
+                text:"Further tool attempts made no verified progress across the available model route. The project remains unverified. Required checks: " + workerVerdict.commands.join(", "),
+                time:{start:now,end:now}})
+              handle.message.finish = "stop"
+              handle.message.time.completed = now
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
             if (nativeDecision) {
               const response = parts.find(part => part.type === "tool" && part.tool === "question" && part.callID === nativeDecision.id)
               if (response?.type === "tool" && response.state.status === "completed" && !response.state.metadata.dismissed &&
@@ -2713,6 +2910,27 @@ export const layer = Layer.effect(
                 "Put progress updates in assistant text." + (allowed.length ? "\nAllowed registered checks:\n" + allowed.join("\n") : "")
             } else if (handle.message.finish === "stop") {
               const answer = visibleText(parts)
+              const simulated = controlledMode === "code" && requestsWorkspaceWork(taskText) && simulatedTool(parts, new Set(Object.keys(tools)))
+              const pendingWorker = controlledMode === "code" && requestsWorkspaceWork(taskText) && !parts.some(p => p.type === "tool")
+                ? workerVerdict : undefined
+              if (simulated || pendingWorker) {
+                const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model)))
+                const action = pendingWorker?.blocked ? "stalled" : route.fail(simulated ? "text-only tool invocation" : "unverified worker checks")
+                yield* Effect.logInfo("sovereign tool call recovery", { "session.id": sessionID, tool:simulated, action, model:route.model?.modelID })
+                if (action !== "stalled") {
+                  actionRetry = simulated ? "Your previous response described a tool call in text. It did not execute. Continue the user's task by issuing a native tool call with the required arguments, or explain a concrete blocker." :
+                    "The current workspace needs results for its required checks. Run the approved checks on the current files. Use the recorded diagnostics to make a distinct permitted correction if a check fails."
+                  if (pendingWorker) actionRetry += " Outstanding project verification: " + pendingWorker.commands.join(", ") + "."
+                  return "continue" as const
+                }
+                const now = Date.now()
+                yield* sessions.updatePart({type:"text", id:PartID.ascending(), sessionID, messageID:msg.id,
+                  text:pendingWorker ? (pendingWorker.blocked ? "A required action was denied or cancelled. " : "The available model route exhausted its recovery attempts. ") +
+                    "The project remains unverified. Required checks: " + pendingWorker.commands.join(", ") :
+                    "The available models returned a tool invocation as text. That action did not run. The requested outcome remains unverified.",
+                  time:{start:now,end:now}})
+                return "break" as const
+              }
               const decision = diagnosing && !parts.some(part => part.type === "tool") &&
                 pendingDiagnosis(answer, taskText, sessionID, lastUser.id, handle.message.id, msgs, ctx.directory)
               if (decision) {
@@ -3043,6 +3261,19 @@ export const layer = Layer.effect(
               return "break" as const
             }
           }
+          if (serviceFailures.length && !handle.message.error && result !== "compact") {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const remaining = pendingServiceChanges([...msgs, { info: handle.message, parts }], lastUser.id, ctx.directory)
+            if (remaining.length && (result === "stop" || !parts.some(part => part.type === "tool"))) {
+              const end = Date.now()
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: remaining.join("\n"), time: { start: end, end } })
+              handle.message.finish = "stop"
+              handle.message.time.completed = end
+              yield* sessions.updateMessage(handle.message)
+              return "break" as const
+            }
+          }
           if (packageFailures.length && !handle.message.error && result !== "compact") {
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const remaining = pendingPackageChecks([...msgs, { info: handle.message, parts }], lastUser.id, ctx.directory)
@@ -3225,7 +3456,7 @@ export const layer = Layer.effect(
               const signature = JSON.stringify(unresolved.map(item => [item.kind, item.field, item.value, item.observed?.file, item.observed?.value, item.conflict?.file, item.conflict?.value]))
               const challenged = unresolved.length ? challengedOutcomes.has(signature) : artifact?.challenged
               const report = unresolved.length
-                ? "The declared checks passed. These requested artifact outcomes remain unverified.\n" + outcomeGuidance(findings)
+                ? "These requested artifact outcomes remain unverified.\n" + outcomeGuidance(findings)
                 : challenged ? "The generated project passed its declared checks. Its requested artifact properties remain unverified because no resulting file was inspected."
                 : "The model's assessment did not include a receipt for the generated content."
               const drafts = parts.filter(part => part.type === "text" && !part.synthetic && part.text.trim())
@@ -3449,7 +3680,7 @@ export const layer = Layer.effect(
         const last = yield* lastAssistant(sessionID)
         yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: terminal, checkpoint: candidate, buildable })
         yield* sessions.updatePart({ id: PartID.ascending(), sessionID, messageID: last.info.id, type: "text",
-          text: terminal === "verified" ? "All required project checks passed." :
+          text: terminal === "verified" ? verifiedWorkerReport ?? "All required project checks passed." :
             "Repair stopped (" + terminal + "). The workspace checkpoint is available. " + (reason ?? failure ?? "") })
       }
       if (!terminal && outcomeReviewOffered && !failure && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
@@ -3517,6 +3748,7 @@ export const layer = Layer.effect(
     const shell: (input: ShellInput) => Effect.Effect<SessionV1.WithParts, Session.BusyError> = Effect.fn(
       "SessionPrompt.shell",
     )(function* (input: ShellInput) {
+      if (sovereign) throw new Error("Use the permission-checked workspace bash tool") // kilocode_change
       const ready = yield* Latch.make()
       return yield* state.startShell(
         input.sessionID,
@@ -3850,6 +4082,7 @@ export const layer = Layer.effect(
       const shellMatches = cmd.source === "mcp" ? [] : ConfigMarkdown.shell(template) // kilocode_change - MCP prompt text is not a local shell template
       // kilocode_change start - skill templates run !`cmd`` only when trusted and the kill-switch is off,
       // mirroring the skill tool's gate (the slash-command path is user-initiated, so it is not prompted).
+      if (sovereign && shellMatches.length) throw new Error("Shell templates lack a session filesystem grant")
       const skillTemplate = cmd.source === "skill"
       const skillShellBlocked = skillTemplate && (cmd.trusted !== true || flags.disableSkillShell)
       if (shellMatches.length > 0 && skillShellBlocked) {

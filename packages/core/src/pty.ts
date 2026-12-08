@@ -1,3 +1,4 @@
+import { sovereign } from "./kilocode/sovereign" // kilocode_change
 export * as Pty from "./pty"
 
 import { makeGlobalNode, makeLocationNode } from "./effect/app-node" // kilocode_change
@@ -160,6 +161,7 @@ const layer = Layer.effect(
     })
 
     const createBody = Effect.fn("Pty.createBody")(function* (input: CreateInput, owner: Location.Ref) {
+      if (sovereign) throw new Error("An interactive backend terminal cannot enforce a session filesystem grant") // kilocode_change
       const id = PtyID.ascending()
       // kilocode_change start - resolve Kilo self-commands to the real binary, arguments, and project cwd
       const resolved = KiloPtySelfCommand.resolve({

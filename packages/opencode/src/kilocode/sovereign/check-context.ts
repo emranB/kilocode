@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-export type CheckFault = { check: string; detail: string; file: string; line: number; outer?: {file: string; line: number}; requirement?: string; parser?: {source: string; caret: string}; checkpoint?: string }
+export type CheckFault = { check: string; detail: string; file: string; line: number; outer?: {file: string; line: number}; requirement?: string; parser?: {source: string; caret: string}; endOfInput?: boolean; checkpoint?: string }
 
 // Capture the first public check's actual error and subsequent workspace frame.
 // Do not open stack paths. A provider only gets source already returned by a native read.
@@ -25,7 +25,7 @@ export function checkFault(check: string, output: string, root: string, checkpoi
     return { check, detail: headline.replace(/^\[[^\]]+\]\s*/, ""), file, line: row, checkpoint,
       parser: { source, caret: " ".repeat(Math.min(240, column - 1)) + "^" } }
   }
-  const index = lines.findIndex(line => /^\s*(?:error:\s*\S|(?:\w*Error|Exception)(?:\s+\[[\w.-]+\])?:\s+\S)/i.test(line))
+  const index = lines.findIndex(line => /^\s*(?:error:\s*\S|(?:\w*Error|Exception)(?:\s+\[[\w.-]+\])?:\s+\S|(?:locator|page)\.\w+:\s+\S)/i.test(line))
   if (index < 0) return
   const block = lines.slice(index, index + 36)
   const detail = block[0].trim()
@@ -50,21 +50,30 @@ export function checkFault(check: string, output: string, root: string, checkpoi
   const requirement = lines.slice(0, index).findLast(s => /^\s*not ok \d+\s+-/.test(s))?.replace(/^\s*not ok \d+\s+-\s*/, "").slice(0,160)
   // Compilers can put their workspace location, source and caret *before*
   // the error; the following stack may contain exclusively runtime internals.
-  if (/^\s*(?:SyntaxError|ParseError)(?:\s+\[[^\]]+\])?:/.test(detail)) {
+  const syntax = /^(?:SyntaxError|ParseError)(?:\s+\[[^\]]+\])?:/.test(detail)
+  const endOfInput = syntax && /unexpected end of input/i.test(detail)
+  if (/^(?:\w*Error|Exception)(?:\s+\[[^\]]+\])?:/.test(detail)) {
     for (let n=index-1; n>=Math.max(0,index-6); n--) {
       const header=lines[n].trim().match(/^((?:file:\/\/\/|[A-Za-z]:[\\/]|\/|\.{1,2}\/).+?):(\d+)(?::\d+)?$/)
-      if (!header || !/^\s*\^+\s*$/.test(lines[n+2] ?? "")) continue
+      if (!header) continue
+      const caret = n + 2 < index && /^\s*\^+\s*$/.test(lines[n+2])
+      // At EOF Node can print the final source line followed by an empty
+      // indicator line. A trailing newline instead leaves both lines empty.
+      const eofFrame = endOfInput && index - n <= 4 && lines.slice(n+2, index).every(s => !s.trim())
+      if (!caret && !eofFrame) continue
       let file=header[1]
       if (file.startsWith("file:")) { try { file=fileURLToPath(file) } catch { continue } }
       file=path.relative(root,path.resolve(root,file)).replaceAll("\\","/")
       if (!file || file===".." || file.startsWith("../") || path.isAbsolute(file)) continue
-      return {check,detail,file,line:Number(header[2]),checkpoint,parser:{source:lines[n+1].slice(0,240),caret:lines[n+2].slice(0,240)}}
+      return {check,detail,file,line:Number(header[2]),checkpoint,
+        ...(syntax && caret && {parser:{source:lines[n+1].slice(0,240),caret:lines[n+2].slice(0,240)}}),
+        ...(endOfInput && {endOfInput:true})}
     }
   }
   let result: CheckFault | undefined
   for (const line of block.slice(1)) {
     if (/^\s*(?:\.\.\.|# Subtest:|not ok \d+)/.test(line)) break
-    const frame = line.match(/(?:^|\s|\()((?:file:\/\/\/|[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^()\n]*?):(\d+):\d+\)?\s*$/)
+    const frame = line.match(/(?:^|\s|\()((?:file:\/\/\/|[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^()\n]*?):(\d+):\d+\)?\s*\{?\s*$/)
     if (!frame) continue
     let src = frame[1]
     if (src.startsWith("file:")) {
@@ -80,6 +89,30 @@ export function checkFault(check: string, output: string, root: string, checkpoi
 }
 
 type Read = { lines: Map<number, string>; checkpoint?: string; approved?: boolean; complete?: boolean; overlaps: number; fullyRepeated: boolean }
+
+export function checkCalls(file:string, lines:Map<number,string>, window:[number,string][], includeHelpers:boolean) {
+  let calls = window.map(([,text]) => text).join("\n")
+  const helpers: [number,string][] = []
+  if (includeHelpers) {
+    for (const [n,text] of lines) {
+      const decl = text.match(/^\s*(?:async\s+)?function\s+(\w+)\s*\(/)
+      if (!decl || !new RegExp("\\b" + decl[1] + "\\s*\\(").test(calls)) continue
+      const body = [text, lines.get(n+1) ?? "", lines.get(n+2) ?? ""]
+      calls += "\n" + body.join("\n")
+      body.forEach((s,i) => helpers.push([n+i,s]))
+    }
+  }
+  const imports = [...lines].flatMap(([n,s]) => {
+    const match = s.match(/^\s*import\s+\{\s*([^}]+)\}\s+from\s+["'](\.[^"']+)["']/)
+    if (!match) return []
+    return match[1].split(",").flatMap(item => {
+      const [name,alias] = item.trim().split(/\s+as\s+/)
+      return /^\w+$/.test(name) && /^\w+$/.test(alias ?? name) && new RegExp("\\b" + (alias ?? name) + "\\s*\\(").test(calls)
+        ? [{name,n,file:path.posix.normalize(path.posix.join(path.posix.dirname(file),match[2]))}] : []
+    })
+  })
+  return {helpers,imports}
+}
 
 function matchingSource(reads: Map<string, Read>, file: string, site: string, candidate: string, detail: string) {
   const literals = [...site.matchAll(/["']([^"'\n]{3,90})["']/g)].map(m => m[1].replace(/\/$/, ""))
@@ -233,28 +266,8 @@ export function checkContext() {
       const nearby = [...caller.lines].filter(([n]) => n >= line - 3 && n <= line).sort((a,b) => a[0]-b[0])
       const window = failure.requirement && !failure.outer
         ? [...caller.lines].filter(([n]) => n >= line - 4 && n <= line).sort((a,b) => a[0]-b[0]) : nearby
-      let calls = window.map(([,s]) => s).join("\n")
-      // Follow a local helper called just before the assertion to a relative
-      // import, using only the public source already observed in this turn.
-      const local: string[] = []
-      if (failure.requirement && !failure.outer) {
-        for (const [n,s] of caller.lines) {
-          const decl = s.match(/^\s*(?:async\s+)?function\s+(\w+)\s*\(/)
-          if (!decl || !new RegExp("\\b" + decl[1] + "\\s*\\(").test(calls)) continue
-          const body = [s, caller.lines.get(n+1) ?? "", caller.lines.get(n+2) ?? ""]
-          calls += "\n" + body.join("\n")
-          local.push(...body.map((t,i) => (n+i) + ": " + t.trim()))
-        }
-      }
-      const imports = [...caller.lines].flatMap(([n, s]) => {
-        const m = s.match(/^\s*import\s+\{\s*([^}]+)\}\s+from\s+["'](\.[^"']+)["']/)
-        if (!m) return []
-        return m[1].split(",").flatMap(item => {
-          const [name, alias] = item.trim().split(/\s+as\s+/)
-          return /^\w+$/.test(name) && /^\w+$/.test(alias ?? name) && new RegExp("\\b" + (alias ?? name) + "\\s*\\(").test(calls)
-            ? [{name, n, file: path.posix.normalize(path.posix.join(path.posix.dirname(file), m[2]))}] : []
-        })
-      })
+      const {helpers,imports} = checkCalls(file,caller.lines,window,Boolean(failure.requirement && !failure.outer))
+      const local = helpers.map(([n,s]) => n + ": " + s.trim())
       const imported = imports[0]
       out.push("Caller " + file + ":" + line + "\n" + window.slice(failure.requirement && !failure.outer ? -5 : -3).map(([n,s]) => n + ": " + s.trim()).join("\n"))
       if (imported && local.length) out.push("Public helper:", ...local.slice(0,3))

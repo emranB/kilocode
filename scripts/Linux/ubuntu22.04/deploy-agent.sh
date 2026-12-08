@@ -27,6 +27,7 @@ source=$(realpath "$1")
 version=$("$source/kilo" --version)
 [[ "$version" =~ ^[a-zA-Z0-9.-]+$ ]] || { echo "Unexpected CLI version." >&2; exit 1; }
 
+ipc="$HOME/.local/share/sovereign-workspace/ipc"
 state="$HOME/.local/share/sovereign-backend"
 target="$state/releases/$version/bin"
 worker="$project/src/plugins/parallel.mjs"
@@ -38,6 +39,14 @@ previous="$name-before-$(date +%s)"
 install -d -m 700 "$state" "$state/state" "$state/data" "$state/releases"
 exec 9>"$state/deploy.lock"
 flock -n 9 || { echo "Another Sovereign backend deployment is running." >&2; exit 1; }
+payloads=(kilo workspace.py package_registry.py package_publish.py loopback_listener.py worker_merge.py browser-check.cjs http-check.cjs bwrap)
+for payload in "${payloads[@]}"; do
+  [[ -f "$source/$payload" && -r "$source/$payload" ]] || {
+    echo "Missing release file: $payload" >&2
+    exit 1
+  }
+done
+[[ -x "$source/bwrap" ]] || { echo "The release requires an executable bwrap." >&2; exit 1; }
 if [[ ! -x "$target/kilo" ]]; then
   if [[ -e "$target" ]]; then
     echo "Incomplete release at $target. Move it aside before retrying." >&2
@@ -52,6 +61,9 @@ if [[ ! -x "$target/kilo" ]]; then
   mv -T -- "$staging" "$target"
   staging=
 fi
+for payload in "${payloads[@]}"; do
+  cmp -s "$source/$payload" "$target/$payload" || { echo "Release $version already contains a different $payload." >&2; exit 1; }
+done
 if ! cmp -s "$worker" "$target/sovereign-parallel.mjs"; then
   echo "Build a new CLI version for this isolated worker module." >&2
   exit 1
@@ -77,11 +89,15 @@ health() {
   docker exec "$name" sh -c 'curl -fsS --max-time 3 -u "kilo:$KILO_SERVER_PASSWORD" http://127.0.0.1:4096/global/health'
 }
 
+# Install from the candidate CLI and the same runtime image used below.
+bash "$(dirname "$0")/install-workspace-worker.sh" "$image_id" "$target"
+
 if docker container inspect "$name" >/dev/null 2>&1; then
+  policy=$(docker inspect --format '{{index .Config.Labels "sovereign.workspace-policy"}}' "$name")
   current=$(docker inspect --format '{{index .Config.Labels "sovereign.release"}}' "$name")
   current_image=$(docker inspect --format '{{.Image}}' "$name")
   current_repair_mode=$(docker inspect --format '{{with index .Config.Labels "sovereign.repair-mode"}}{{.}}{{else}}default{{end}}' "$name")
-  if [[ "$current" == "$version" && "$current_image" == "$image_id" && "$current_repair_mode" == "$repair_mode" ]] && health; then
+  if [[ "$policy" == "1" && "$current" == "$version" && "$current_image" == "$image_id" && "$current_repair_mode" == "$repair_mode" ]] && health; then
     exit 0
   fi
   docker stop "$name" >/dev/null
@@ -89,11 +105,13 @@ if docker container inspect "$name" >/dev/null 2>&1; then
 fi
 
 if docker run -d --name "$name" --restart unless-stopped --init \
-  --label "sovereign.release=$version" --label "sovereign.repair-mode=$repair_mode" --network sovereign-ide_default \
+  --label "sovereign.workspace-policy=1" --label "sovereign.release=$version" --label "sovereign.repair-mode=$repair_mode" --network sovereign-ide_default \
   --cap-drop ALL --security-opt no-new-privileges --env-file "$state/agent.env" "${repair_env[@]}" \
   -e KILO_CONFIG=/workspace/kilo.jsonc -e KILO_DISABLE_MODELS_FETCH=1 -e KILO_DISABLE_AUTOUPDATE=1 \
   -e KILO_TELEMETRY_LEVEL=off -e OTEL_EXPORTER_OTLP_ENDPOINT= \
   -e XDG_DATA_HOME=/agent-data -e XDG_STATE_HOME=/agent-state \
+  -e SOVEREIGN_AGENT_MODE=docker -e SOVEREIGN_WORKSPACE_SOCKET=/run/sovereign-workspace/worker.sock \
+  --mount "type=bind,source=$ipc,target=/run/sovereign-workspace,readonly" \
   -e SOVEREIGN_VERIFY=1 -e SOVEREIGN_AUTO_SWITCH_FILE=/agent-state/auto-switch \
   -e SOVEREIGN_PARALLEL_MODULE=/agent/sovereign-parallel.mjs \
   -e KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true -p 127.0.0.1:14096:4096 \

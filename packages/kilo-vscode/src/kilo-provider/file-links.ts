@@ -21,7 +21,7 @@ function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>):
 }
 
 /**
- * Stat-check candidate paths and return which ones are actual files (not directories).
+ * Confirm workspace files and directories before making chat paths clickable.
  *
  * The webview marks every inline code span as a file-link candidate; this confirms
  * which of those candidates resolve to a real file so the webview can promote them
@@ -38,12 +38,14 @@ export function validateFiles(root: string, paths: string[]): Promise<string[]> 
   return Promise.resolve(realpath(root)).then(
     (realRoot) => {
       const check = (p: string): Promise<string | null> => {
+        if (!p || p.startsWith("\\\\") || p.startsWith("//")) return Promise.resolve(null)
+        if (path.relative(root, path.resolve(root, p)) === "") return Promise.resolve(p)
         if (!contains(root, p)) return Promise.resolve(null)
         return Promise.resolve(realpath(path.resolve(root, p))).then(
           (real) => {
             if (!contains(realRoot, real)) return null
             return Promise.resolve(vscode.workspace.fs.stat(vscode.Uri.file(real))).then(
-              (s) => (s.type & vscode.FileType.File ? p : null),
+              (s) => (s.type & (vscode.FileType.File | vscode.FileType.Directory) ? p : null),
               () => null,
             )
           },

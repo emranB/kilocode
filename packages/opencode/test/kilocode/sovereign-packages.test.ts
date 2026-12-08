@@ -1,0 +1,433 @@
+import { expect, test } from "bun:test"
+import { mkdir, open, readFile, readdir, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { Effect } from "effect"
+import { run as sandbox, type Profile } from "@kilocode/sandbox"
+import { authorizeRegistry, packageOutput, validatePackageOutput } from "@/kilocode/sovereign/packages"
+import { BackgroundProcess } from "@/kilocode/background-process"
+import { MessageID, SessionID } from "@/session/schema"
+import { bash } from "@/kilocode/sovereign/process"
+import { provideTestInstance } from "../fixture/fixture"
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
+import * as network from "@/kilocode/sandbox/network"
+import type { Tool } from "@/tool/tool"
+import { checkContract } from "@/kilocode/sovereign/check-contract"
+
+test("inspected browser errors retain the public locator and failing call", async () => {
+  const script = 'const item = page.getByRole("button", {name:"Save"})\nawait item.waitFor()'
+  const check = await checkContract(
+    "node ui.cjs",
+    "locator.waitFor: Timeout exceeded.\n    at main (/app/ui.cjs:2:6) {\n  name: 'TimeoutError'\n}",
+    "/app",
+    async (file) => (file === "ui.cjs" ? script : undefined),
+  )
+  expect(check?.sites.map((s) => [s.line, s.text])).toEqual([
+    [2, "await item.waitFor()"],
+    [1, 'const item = page.getByRole("button", {name:"Save"})'],
+  ])
+})
+
+test("Node runtime carets and EOF locations reference observed candidate source", async () => {
+  const read = async (name: string) => (name === "unit.mjs" ? "export function unit() {\n  return unit()\n" : undefined)
+  const caret =
+    "# Exception in PromiseRejectCallback:\n# file:///app/unit.mjs:2\n#   return unit()\n#          ^\n# RangeError: Maximum call stack size exceeded\n# Subtest: sample"
+  const runtime = await checkContract("node --test check.mjs", caret, "/app", read)
+  expect(runtime?.sites).toEqual([{ file: "unit.mjs", line: 2, text: "return unit()" }])
+  expect(runtime?.parser).toBeUndefined()
+  const eof = "# file:///app/unit.mjs:4\n# SyntaxError: Unexpected end of input"
+  const result = await checkContract("node --test check.mjs", eof, "/app", read)
+  expect(result?.endOfInput).toEqual({ file: "unit.mjs", line: 4 })
+  expect(result?.sites.map((s) => s.text)).toEqual(["export function unit() {", "return unit()", ""])
+  expect(result?.parser).toBeUndefined()
+  expect(await checkContract("node --test check.mjs", eof.replace("/app/", "/other/"), "/app", read)).toBeUndefined()
+})
+
+test("a nullish method receiver identifies its public factory binding and scoped declaration", async () => {
+  const files: Record<string, string> = {
+    "check.mjs": "import {make as build} from './unit.mjs'\nconst unit = build()\nunit.open()",
+    "unit.mjs": "export function make() {}",
+  }
+  const result = await checkContract(
+    "node check.mjs",
+    "TypeError: Cannot read properties of undefined (reading 'open')\n    at /app/check.mjs:3:1",
+    "/app",
+    async (name) => files[name],
+  )
+  expect(result?.sites.map((s) => s.text)).toEqual(["unit.open()", "const unit = build()", "export function make() {}"])
+})
+
+test("a checked receiver includes its producer, returned value and separate runtime errors", async () => {
+  const files: Record<string, string> = {
+    "check.mjs": "import {make as open} from './channel.mjs'\nconst channel = open()\nchannel.activate()",
+    "channel.mjs": [
+      "export async function make() {",
+      "  const channel = obtain()",
+      "  const nested = () => { return secret }",
+      "  await channel.activate()",
+      "  return channel",
+      "}",
+    ].join("\n"),
+  }
+  const result = await checkContract(
+    "node --test check.mjs",
+    [
+      "  error: 'channel.activate is not a function'",
+      "    at /app/check.mjs:3:1",
+      "  error: 'listen EADDRINUSE: address in use'",
+    ].join("\n"),
+    "/app",
+    async (name) => files[name],
+  )
+  expect(result?.producer?.map((s) => s.line)).toEqual([1, 2, 4, 5])
+  expect(result?.errors).toContain("error: 'listen EADDRINUSE: address in use'")
+})
+
+test("a public assertion carries deduplicated logged exceptions from its scoped implementation", async () => {
+  const opened: string[] = []
+  const sources: Record<string, string> = { "unit.mjs": "const stat = missing()", "check.mjs": "assert.equal(value,2)" }
+  const trace = [
+    "# Failure updating record: ReferenceError: missing is not defined",
+    "#     at file:///app/unit.mjs:1:14",
+  ]
+  const result = await checkContract(
+    "node --test check.mjs",
+    [
+      ...trace,
+      ...trace,
+      "# Side problem: Error: foreign frame",
+      "#     at file:///elsewhere/private.mjs:1:1",
+      "  error: 'Expected values to be strictly equal:'",
+      "    at /app/check.mjs:1:1",
+    ].join("\n"),
+    "/app",
+    async (name) => {
+      opened.push(name)
+      return sources[name]
+    },
+  )
+  expect(result?.runtime).toEqual([
+    {
+      failure: "ReferenceError: missing is not defined",
+      site: { file: "unit.mjs", line: 1, text: "const stat = missing()" },
+    },
+  ])
+  expect(opened).not.toContain("../elsewhere/private.mjs")
+})
+
+test("an unbound use and a same-named function parameter retain their distinct lexical scopes", async () => {
+  const file = "consume(target)\nexport function start({target}) {\n  return target\n}"
+  const result = await checkContract(
+    "node --test check.mjs",
+    "  error: 'target is not defined'\n    at /app/unit.mjs:1:2",
+    "/app",
+    async (p) => (p === "unit.mjs" ? file : undefined),
+  )
+  expect(result?.runtime?.[0].context?.parameterBindings).toEqual([
+    {
+      file: "unit.mjs",
+      line: 2,
+      text: "export function start({target}) {",
+      name: "target",
+      start: 2,
+      end: 4,
+      containsFailure: false,
+    },
+  ])
+  expect(result?.runtime?.[0].site.line).toBe(1)
+})
+
+test("a scoped check preserves bracketed native errors and only credits earlier direct awaited statements", async () => {
+  const file =
+    "async function task() {\n  await open()\n  if (flag) await optional()\n  expectSomething()\n  await finish()\n}"
+  const result = await checkContract(
+    "node --test check.mjs",
+    [
+      "# Save failed: [Error: ENOENT: no such file or directory, rename '/tmp/first' -> '/tmp/end'] {",
+      "# Save failed: [Error: ENOENT: no such file or directory, rename '/tmp/second' -> '/tmp/end'] {",
+      "  error: 'Expected values to be strictly equal:'",
+      "    at /app/check.mjs:5:3",
+    ].join("\n"),
+    "/app",
+    async (name) => (name === "check.mjs" ? file : undefined),
+  )
+  expect(result?.errors?.filter((m) => m.includes("ENOENT"))).toHaveLength(1)
+  expect(result?.errors?.join(" ")).toContain("rename '/tmp/first'")
+  expect(result?.progress?.steps.map((s) => s.text)).toEqual(["await open()"])
+})
+
+test("a failed public assertion includes its setup helper and the matching scoped factory", async () => {
+  const sources: Record<string, string> = {
+    "check.mjs": [
+      "import {openStore as build} from './store.mjs'",
+      "const target = join(directory, 'fixture.json')",
+      "async function reopen() {",
+      "  store = build({target})",
+      "}",
+      "await reopen()",
+      "const observed = store.read()",
+      "assert.deepEqual(observed, [5])",
+    ].join("\n"),
+    "store.mjs": "export function openStore(options) {\n  const data = options.data\n  return memory(data)\n}",
+  }
+  const output =
+    "not ok 1 - opens prior result\n  error: expected data\n  expected: 5\n  actual: 0\n    at /app/check.mjs:8:1"
+  const result = await checkContract("node --test check.mjs", output, "/app", async (file) => sources[file])
+  expect(result?.setup?.map((s) => s.text)).toEqual(
+    expect.arrayContaining([
+      "const target = join(directory, 'fixture.json')",
+      "store = build({target})",
+      "await reopen()",
+      "const observed = store.read()",
+      "export function openStore(options) {",
+      "const data = options.data",
+    ]),
+  )
+})
+
+test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
+  "registered checks receive individual approvals and report contract evidence from their actual inputs",
+  async () => {
+    await using project = await packageOutput()
+    const commands = ["node --test check.mjs", "node second.mjs"]
+    const script = [
+      'import { test } from "node:test"',
+      'import { createMailbox as build } from "./mailbox.mjs"',
+      'test("uses the mailbox", () => {',
+      "  const box = build()",
+      "  box.take()",
+      "})",
+    ].join("\n")
+    await writeFile(path.join(project.root, "check.mjs"), script)
+    await writeFile(
+      path.join(project.root, "mailbox.mjs"),
+      "export async function createMailbox() { return { take() {} } }",
+    )
+    await writeFile(path.join(project.root, "second.mjs"), 'console.log("verified")')
+    await writeFile(
+      path.join(project.root, "sovereign.verify.json"),
+      JSON.stringify({ success: { test: commands[0], browser: commands[1] } }),
+    )
+    await provideTestInstance({
+      directory: project.root,
+      fn: async () => {
+        const approved: string[] = []
+        let deny: string | undefined
+        const ctx: Tool.Context = {
+          agent: "code",
+          sessionID: SessionID.descending(),
+          messageID: MessageID.ascending(),
+          messages: [],
+          abort: AbortSignal.timeout(30_000),
+          metadata: () => Effect.void,
+          ask: (request) => {
+            const cmd = String(request.metadata.command)
+            approved.push(cmd)
+            return cmd === deny ? Effect.die("Denied") : Effect.void
+          },
+          filesystem: { root: project.root, read: () => true, choose: () => Effect.succeed("") },
+          extra: { canSeparateVerification: () => true },
+        }
+        const execute = () => Effect.runPromise(bash(project.root, { command: commands.join(" && ") }, ctx))
+        const failed = await execute()
+        expect(approved).toEqual([commands[0]])
+        expect(failed.metadata.exit).not.toBe(0)
+        expect(failed.output).toContain("check.mjs:5 box.take()")
+        expect(failed.output).toContain("check.mjs:4 const box = build()")
+        expect(failed.output).toContain("mailbox.mjs:1 export async function createMailbox()")
+        await writeFile(
+          path.join(project.root, "mailbox.mjs"),
+          "export function createMailbox() { return { take() {} } }",
+        )
+        deny = commands[0]
+        approved.length = 0
+        await expect(execute()).rejects.toThrow()
+        expect(approved).toEqual([commands[0]])
+        deny = undefined
+        approved.length = 0
+        const passed = await execute()
+        expect(approved).toEqual(commands)
+        expect(passed.metadata.exit).toBe(0)
+        expect(passed.output).toContain("verified")
+        deny = commands[1]
+        approved.length = 0
+        await expect(execute()).rejects.toThrow()
+        expect(approved).toEqual(commands)
+        ctx.extra!.canSeparateVerification = () => false
+        deny = commands.join(" && ")
+        approved.length = 0
+        await expect(execute()).rejects.toThrow()
+        expect(approved).toEqual([deny])
+        ctx.extra!.canSeparateVerification = () => true
+        const unknown = commands[0] + " && node other.mjs"
+        deny = unknown
+        approved.length = 0
+        await expect(Effect.runPromise(bash(project.root, { command: unknown }, ctx))).rejects.toThrow("No command ran")
+        expect(approved).toEqual([])
+        const shellSearch = "grep -n 'createMailbox' " + path.join(project.root, "mailbox.mjs")
+        ctx.extra!.canSuggestInspection = () => true
+        await expect(Effect.runPromise(bash(project.root, { command: shellSearch }, ctx))).rejects.toThrow(
+          "native grep",
+        )
+        expect(approved).toEqual([])
+        deny = shellSearch
+        for (const command of ["cat mailbox.mjs", "head -n 5 mailbox.mjs"]) {
+          await expect(Effect.runPromise(bash(project.root, { command }, ctx))).rejects.toThrow("native read")
+          expect(approved).toEqual([])
+        }
+        ctx.extra!.canSuggestInspection = () => false
+        await expect(Effect.runPromise(bash(project.root, { command: shellSearch }, ctx))).rejects.toThrow()
+        expect(approved).toEqual([shellSearch])
+      },
+    })
+  },
+)
+
+function profile(root: string, network: Profile["network"]): Profile {
+  return {
+    network,
+    filesystem: { allowWrite: [{ kind: "subtree", path: root }], denyWrite: [], denyNames: ["blocked"] },
+    environment: { set: {}, deny: [] },
+  }
+}
+
+test("registry access requires the approved public destination in a restricted session", async () => {
+  await using temp = await packageOutput()
+  for (const [mode, hosts, permitted] of [
+    ["deny", [], false],
+    ["proxy", ["example.org"], false],
+    ["proxy", ["registry.npmjs.org:443"], true],
+    ["allow", [], true],
+  ] as const) {
+    const effect = sandbox(profile(temp.root, { mode, allowedHosts: hosts }), authorizeRegistry)
+    const result = await Effect.runPromiseExit(effect)
+    expect(result._tag === "Success").toBe(permitted)
+  }
+})
+
+test("restricted sessions deny a listener start and retain scoped access to the Sovereign verifier", async () => {
+  await using project = await packageOutput()
+  const restricted = profile(project.root, { mode: "deny", allowedHosts: [] })
+  const tool = network.builtin({ id: "background_process" })
+  for (const action of ["start", "list", "status", "logs", "stop", "verify_parallel"]) {
+    const result = await Effect.runPromiseExit(sandbox(restricted, network.tool(tool, Effect.void, action)))
+    expect(result._tag === "Success").toBe(sovereign && !["start", "list"].includes(action))
+  }
+})
+
+test("package publication observes the caller's sandbox, config protection, and immutable inputs", async () => {
+  await using project = await packageOutput()
+  const rule = profile(project.root, { mode: "deny", allowedHosts: [] })
+  const auth = { root: project.root, read: () => true, packageWrite: () => true, choose: () => Effect.succeed("") }
+  for (const [name, expected] of [
+    ["ordinary", true],
+    ["blocked", false],
+    ["AGENTS.md", false],
+    ["input", false],
+  ] as const) {
+    await using output = await packageOutput()
+    await mkdir(path.join(output.root, name))
+    await writeFile(path.join(output.root, name, "entry"), "generated")
+    const validated = validatePackageOutput(project.root, output.root, "create", auth, project.root, {
+      "input/entry": "0".repeat(64),
+    })
+    const result = await Effect.runPromiseExit(sandbox(rule, validated))
+    expect(result._tag === "Success").toBe(expected)
+  }
+})
+
+test.if(process.platform === "linux")(
+  "checks confined port readiness and release through the owning worker",
+  async () => {
+    await using project = await packageOutput()
+    await provideTestInstance({
+      directory: project.root,
+      fn: async (instance) => {
+        const local = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
+        const sessionID = SessionID.descending()
+        try {
+          await using log = await open(path.join(instance.directory, "log"), "wx+")
+          await using input = await open(instance.directory)
+          const info = await BackgroundProcess.startConfined(
+            {
+              sessionID,
+              cwd: instance.directory,
+              command: "npm run dev",
+              ready: { port: local.port!, timeout: 2000 },
+            },
+            {
+              command: ["/bin/sleep", "30"],
+              input: input.fd,
+              marker: log.fd,
+              output: { fd: log.fd, path: path.join(instance.directory, "log") },
+              isReady: async () => true,
+              portReleased: async () => true,
+            },
+          )
+          expect(info.ready).toBe(true)
+          const result = await BackgroundProcess.stopOwned(sessionID)
+          expect(result).toMatchObject([{ id: info.id, ok: true }])
+        } finally {
+          local.stop(true)
+          await BackgroundProcess.stopSession(sessionID)
+        }
+      },
+    })
+  },
+)
+
+test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
+  "publishes an approved dependency-free project lock through the worker",
+  async () => {
+    await using project = await packageOutput()
+    await writeFile(
+      path.join(project.root, "package.json"),
+      JSON.stringify({ name: "qualification", version: "1.0.0" }),
+    )
+    await provideTestInstance({
+      directory: project.root,
+      fn: async () => {
+        const install = (ask: () => Effect.Effect<void>) =>
+          bash(
+            project.root,
+            { command: "npm install" },
+            {
+              agent: "code",
+              sessionID: SessionID.descending(),
+              messageID: MessageID.ascending(),
+              messages: [],
+              abort: AbortSignal.timeout(30_000),
+              ask,
+              metadata: () => Effect.void,
+              filesystem: {
+                root: project.root,
+                read: () => true,
+                packageWrite: () => true,
+                choose: () => Effect.succeed(""),
+              },
+            },
+          )
+        const rule = profile(project.root, { mode: "allow", allowedHosts: [] })
+        const restricted = { ...rule, filesystem: { ...rule.filesystem, denyNames: ["package-lock.json"] } }
+        const denied = await Effect.runPromiseExit(
+          sandbox(
+            restricted,
+            install(() => Effect.void),
+          ),
+        )
+        expect(denied._tag).toBe("Failure")
+        expect(await readdir(project.root)).not.toContain("package-lock.json")
+        const changed = await Effect.runPromiseExit(
+          install(() => Effect.promise(() => writeFile(path.join(project.root, "extra"), "new source"))),
+        )
+        expect(changed._tag).toBe("Failure")
+        expect(await readdir(project.root)).not.toContain("package-lock.json")
+        const result = await Effect.runPromise(install(() => Effect.void))
+        expect(result.metadata.exit).toBe(0)
+        expect(JSON.parse(await readFile(path.join(project.root, "package-lock.json"), "utf8")).name).toBe(
+          "qualification",
+        )
+      },
+    })
+  },
+  35_000,
+)

@@ -42,6 +42,8 @@ import { KiloSessionMessageOrder } from "@/kilocode/session/message-order" // ki
 import { KiloPartLifecycle } from "@/kilocode/session/part-lifecycle" // kilocode_change
 import * as TextStream from "@/kilocode/text-stream" // kilocode_change
 import { BoardNotice } from "@/kilocode/board/notice" // kilocode_change
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
+import { modelReadOutput } from "@/kilocode/sovereign/source-edit" // kilocode_change
 import { Effect, Schema } from "effect"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
@@ -425,7 +427,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           if (part.state.status === "completed") {
             const outputText = part.state.time.compacted
               ? "[Old tool result content cleared]"
-              : truncateToolOutput(part.state.output, options?.toolOutputMaxChars)
+              : truncateToolOutput(sovereign && part.tool === "read" ? modelReadOutput(part.state.output) : part.state.output, options?.toolOutputMaxChars) // kilocode_change
             // kilocode_change start
             const text = BoardNotice.output(outputText, part.state.time.compacted ? undefined : part.state.metadata)
             // kilocode_change end

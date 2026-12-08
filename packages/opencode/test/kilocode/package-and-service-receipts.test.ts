@@ -1,11 +1,32 @@
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
 import { packageCommand, pendingPackageChecks } from "@/kilocode/session/package-check"
-import { trackedStop } from "@/kilocode/session/tracked-stop"
+import { pendingServiceChanges, trackedStop } from "@/kilocode/session/tracked-stop"
 
 function turn(parts: unknown[], sessionID = "session") {
   return { info: { role: "assistant", parentID: "request", sessionID }, parts } as MessageV2.WithParts
 }
+
+test("a failed start or stop stays unconfirmed until the same service operation has a verified receipt", () => {
+  const start = { action: "start", workdir: "app", command: "npm run dev", ready: { port: 8980 } }
+  const stop = { action: "stop", id: "p1" }
+  const fail = (input: object) => ({ type: "tool", tool: "background_process", state: { input, status: "error", error: "refused" } })
+  const ok = (input: object, metadata: object) => ({ type: "tool", tool: "background_process", state: { input, status: "completed", metadata } })
+  const started = { processID: "p1", status: "ready" }
+  const stopped = { processID: "p1", status: "stopped", portReleased: true }
+  const calls = [fail(start), ok({ ...start, workdir: "other" }, started), ok({ ...start, ready: { port: 8981 } }, started)]
+  const unresolved = () => pendingServiceChanges([turn(calls)], "request", process.cwd())
+  expect(unresolved()).toHaveLength(1)
+  expect(unresolved()[0]).toContain("refused")
+  calls.push(ok({ ...start, workdir: "./app" }, started), fail(stop), ok(stop, { ...stopped, portReleased: false }))
+  expect(unresolved()).toHaveLength(1)
+  expect(unresolved()[0]).toContain("stop unconfirmed")
+  calls.push(ok(stop, { ...stopped, status: "running" }), ok({ action: "status", id: "p1" }, stopped))
+  expect(unresolved()).toHaveLength(1)
+  calls.push(ok(stop, stopped))
+  expect(unresolved()).toEqual([])
+  expect(pendingServiceChanges([turn([fail(start)])], "other-request", process.cwd())).toEqual([])
+})
 
 test("a later manifest install resolves ci in the same directory while the build still needs its own exit", () => {
   const shell = (command: string, exit: number) => ({

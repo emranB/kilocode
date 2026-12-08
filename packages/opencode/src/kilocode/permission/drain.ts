@@ -1,12 +1,18 @@
 import { Deferred, Effect } from "effect"
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
 import { Permission } from "@/permission"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
+
+export function oneShot(info: { permission: string; metadata?: Record<string, unknown> }) {
+  return sovereign && (info.permission === "bash" ||
+    (info.permission === "background_process" && info.metadata?.action === "verify_parallel"))
+}
 
 interface PendingEntry {
   info: Permission.Request
   ruleset: Permission.Ruleset
   hardRuleset?: Permission.Ruleset
-  deferred: Deferred.Deferred<void, Permission.RejectedError | Permission.CorrectedError>
+  deferred: Deferred.Deferred<void, Permission.RejectedError | Permission.CorrectedError | Permission.DeniedError>
 }
 
 // The caller supplies the reply publisher so drain uses the same EventV2Bridge channel as permission/index.ts.
@@ -49,7 +55,7 @@ export function drainCovered(
       if (skill && actions.some((rule) => rule.pattern !== skill)) continue
       const denied = actions.some((r: Permission.Rule) => r.action === "deny")
       const allowed = !denied && actions.every((r: Permission.Rule) => r.action === "allow")
-      if (!denied && !allowed) continue
+      if (!denied && (!allowed || oneShot(entry.info))) continue
       pending.delete(id)
       if (denied) {
         yield* publishReply({ sessionID: entry.info.sessionID, requestID: entry.info.id, reply: "reject" })

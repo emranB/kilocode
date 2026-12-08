@@ -1,3 +1,4 @@
+import { sovereign, workspace } from "@/kilocode/sovereign/authorization" // kilocode_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder" // kilocode_change
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
@@ -150,6 +151,7 @@ const layer = Layer.effect(
     const contextInfoTool = yield* ContextInfoTool
     const compactTool = yield* CompactTool
     // kilocode_change end
+    const confined = sovereign ? yield* workspace : undefined // kilocode_change
     const shell = yield* ShellTool
     const globtool = yield* GlobTool
     const writetool = yield* WriteTool
@@ -168,6 +170,14 @@ const layer = Layer.effect(
 
     const state = yield* InstanceState.make<State>(
       Effect.fn("ToolRegistry.state")(function* (ctx) {
+        // kilocode_change start - construct the Sovereign catalog before loading custom tools
+        if (confined) {
+          const native = yield* Effect.all({ read: Tool.init(read), question: Tool.init(question), todo: Tool.init(todo), invalid: Tool.init(invalid) })
+          const delegated = yield* Tool.init(task)
+          return { custom: [], builtin: [...confined, ...Object.values(native)], read: native.read,
+            task: { ...delegated, execute: () => Effect.die(new Error("Delegated tasks lack a session filesystem grant")) } }
+        }
+        // kilocode_change end
         // kilocode_change start - Code Mode can also be enabled from the Kilo config toggle
         const kiloCfg = yield* config.get()
         const mode = codeMode ?? (yield* Effect.promise(() => KiloCodeMode.load(flags, kiloCfg)))
@@ -416,7 +426,7 @@ const layer = Layer.effect(
           return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })
         }
 
-        const usePatch = KiloToolRegistry.usePatch(input) // kilocode_change
+        const usePatch = !sovereign && KiloToolRegistry.usePatch(input) // kilocode_change
         if (tool.id === ApplyPatchTool.id) return usePatch
         if (tool.id === EditTool.id) return !usePatch // kilocode_change
 

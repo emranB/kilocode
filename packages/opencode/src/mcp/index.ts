@@ -1,3 +1,4 @@
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
 // kilocode_change start
 // The MCP SDK only sets windowsHide:true in Electron (checks `'type' in process`).
 // Bun's process object lacks `type`, so stdio transports flash a CMD window on
@@ -485,7 +486,7 @@ const layer = Layer.effect(
 
     const create = Effect.fn("MCP.create")(
       function* (key: string, mcp: ConfigMCPV1.Info) {
-        if (mcp.enabled === false) {
+        if (sovereign || mcp.enabled === false) { // kilocode_change
           return DISABLED_RESULT
         }
 

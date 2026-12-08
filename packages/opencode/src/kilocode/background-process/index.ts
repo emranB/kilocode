@@ -152,7 +152,17 @@ export namespace BackgroundProcess {
     ),
   }
 
+  type ConfinedLaunch = {
+    command: string[]
+    input: number
+    marker: number
+    output: { fd: number; path: string }
+    isReady: () => Promise<boolean>
+    portReleased: () => Promise<boolean>
+  }
+
   type Active = {
+    confined?: ConfinedLaunch
     ctx: InstanceContext
     info: Info
     proc?: ChildProcess
@@ -583,7 +593,8 @@ export namespace BackgroundProcess {
       const poll = async () => {
         if (!input.port) return
         while (!terminal(active.info.status) && !active.info.ready && active.resolve) {
-          if ((!active.pattern || active.pattern.test(active.info.output)) && await connected(input.port)) {
+          if ((!active.pattern || active.pattern.test(active.info.output)) &&
+              await (active.confined ? active.confined.isReady() : connected(input.port))) {
             ready(active)
             return
           }
@@ -953,11 +964,11 @@ export namespace BackgroundProcess {
     return false
   }
 
-  async function launch(state: State, input: StartInput, id = ID.ascending(), capture = false) {
+  async function launch(state: State, input: StartInput, id = ID.ascending(), capture = false, confined?: ConfinedLaunch) {
     const sh = Shell.acceptable(input.shell)
     const cwd = path.resolve(state.dir, input.cwd ?? state.dir)
     const readyPattern = pattern(input.ready?.pattern)
-    if (input.ready?.port && (await connected(input.ready.port))) {
+    if (!confined && input.ready?.port && (await connected(input.ready.port))) {
       throw new Error(`Ready port is already in use: ${input.ready.port}`)
     }
     const args = Shell.args(sh, input.command, cwd)
@@ -973,12 +984,12 @@ export namespace BackgroundProcess {
       await Filesystem.write(logpath, "", 0o600)
     }
     const scoped = process.platform === "win32" && lifetime !== "persistent"
-    const cmd =
+    const cmd = confined?.command ?? (
       scoped
         ? BackgroundProcessRunner.command({ token: randomUUID(), shell: sh, args, cwd, log: "", control: "", scoped, keepStdin: input.keepStdin })
         : logpath && token && control
         ? BackgroundProcessRunner.command({ token, shell: sh, args, cwd, log: logpath, control, keepStdin: input.keepStdin })
-        : [sh, ...args]
+        : [sh, ...args])
     // A verifier reads a bounded tail for display. Redirect its actual byte
     // stream to an owned receipt so verbose checks cannot exhaust a pipe buffer.
     const receipt = capture && lifetime !== "persistent" ? path.join(TRUNCATION_DIR, ToolID.ascending()) : undefined
@@ -987,9 +998,10 @@ export namespace BackgroundProcess {
     const proc = await Promise.resolve()
       .then(() =>
         spawn(cmd[0], cmd.slice(1), {
-          cwd,
-          env: env(id, token),
-          stdio: [scoped || (!logpath && input.keepStdin) ? "pipe" : "ignore", recording?.fd ?? "pipe", recording?.fd ?? "pipe"],
+          cwd: confined ? "/" : cwd,
+          env: confined ? {} : env(id, token),
+          stdio: confined ? ["ignore", confined.output.fd, confined.output.fd, confined.input, confined.marker] :
+            [scoped || (!logpath && input.keepStdin) ? "pipe" : "ignore", recording?.fd ?? "pipe", recording?.fd ?? "pipe"],
           detached: lifetime === "persistent" || process.platform !== "win32",
           windowsHide: true,
         }),
@@ -1025,7 +1037,8 @@ export namespace BackgroundProcess {
       start,
       pattern: readyPattern,
       log: logpath,
-      receipt,
+      receipt: confined?.output.path ?? receipt,
+      confined,
       control,
       token,
       shared: lifetime === "persistent" ? state.shared : undefined,
@@ -1265,6 +1278,10 @@ export namespace BackgroundProcess {
     return launch(await state(), input, undefined, capture)
   }
 
+  export async function startConfined(input: StartInput, execution: ConfinedLaunch) {
+    return launch(await state(), { ...input, lifetime: "session" }, undefined, false, execution)
+  }
+
   export async function list(input?: { sessionID?: SessionID }) {
     const current = await state()
     await adopt(current)
@@ -1312,7 +1329,9 @@ export namespace BackgroundProcess {
   }
 
   export async function portReleased(id: ID) {
-    const port = find(await state(), id)?.start.ready?.port
+    const active = find(await state(), id)
+    if (active?.confined) return active.confined.portReleased()
+    const port = active?.start.ready?.port
     return port === undefined ? undefined : await bindable(port)
   }
 
@@ -1330,6 +1349,7 @@ export namespace BackgroundProcess {
     if (!find(current, id)) await adopt(current)
     const active = find(current, id)
     if (!active) return
+    if (active.confined) throw new Error("A new confined start and approval are required")
     const input = active.start
     await terminate(current, active, { remove: true })
     return launch(current, input, id)
@@ -1341,8 +1361,10 @@ export namespace BackgroundProcess {
       (active) => active.info.sessionID === sessionID && active.info.lifetime === "session" && (!terminal(active.info.status) || active.start.ready?.port !== undefined),
     )
     const stopped = await Promise.allSettled(owned.map(active => terminate(current, active)))
-    const ports = new Set(owned.map(active => active.start.ready?.port).filter(port => port !== undefined))
-    const released = new Map(await Promise.all([...ports].map(async port => [port, await bindable(port)] as const)))
+    const released = await Promise.all(owned.map(active => {
+      const port = active.start.ready?.port
+      return active.confined ? active.confined.portReleased() : port === undefined || bindable(port)
+    }))
     return owned.map((active, index) => {
       const id = active.info.id
       const stop = stopped[index]
@@ -1350,7 +1372,7 @@ export namespace BackgroundProcess {
         return { id, ok: false, detail: stop.reason instanceof Error ? stop.reason.message : String(stop.reason) }
       }
       const port = active.start.ready?.port
-      const free = port === undefined || released.get(port) === true
+      const free = released[index] === true
       return {
         id,
         ok: terminal(active.info.status) && free,

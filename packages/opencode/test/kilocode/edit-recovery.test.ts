@@ -59,6 +59,45 @@ test("keeps two distinct rejected changes on the same file independent", () => {
   expect(pendingEdits(receipts, "request", cwd).pending.map((item) => item.change.before)).toEqual(["c"])
 })
 
+test("a punctuation mismatch leads to a different exact edit in the next prompt after an authorized read", () => {
+  const target = path.join(cwd, "logger.js")
+  const oldString = "log.record(410).end();"
+  const newString = "log.record(200).end();"
+  const actual = "run(() => log.record(410).end());"
+  const denied = edit(target, oldString, newString, failed)
+  const hash = "a".repeat(64)
+  const read = (text: string, truncated = false) => ({ type: "tool", tool: "read", state: {
+    status: "completed", input: { filePath: target }, metadata: {
+      display: { type: "file", path: target, text, lineStart: 1, lineEnd: 1, totalLines: 1, truncated, sourceHash: hash },
+    },
+  } })
+  const record = (...parts: unknown[]) => pendingEdits([turn(parts)], "request", cwd)
+  const item = record(denied, read(actual), denied).pending[0]
+  const retry = { oldString: "log.record(410).end()", newString: "log.record(200).end()" }
+  expect(item.retry).toEqual(retry)
+  expect(item.expectedSourceHash).toBe(hash)
+  expect(record(denied, read(actual)).pending[0].expectedSourceHash).toBeUndefined()
+  expect(editGuidance(item)).toContain(JSON.stringify({ filePath: target, ...retry }))
+  expect(editGuidance(item)).not.toContain(oldString)
+  expect(record(denied, read(actual), edit(target, retry.oldString, retry.newString)).pending).toEqual([])
+  for (const history of [
+    [denied], [denied, read(actual, true)], [denied, read(actual + actual)],
+    [denied, read("un" + actual.slice(actual.indexOf("log.record")))],
+    [denied, read(actual), edit("other.js", "a", "b")],
+    [denied, read(actual), { type: "tool", tool: "read", state: {
+      status: "error", input: { filePath: target }, error: "Permission denied",
+    } }],
+    [{ ...denied, state: { ...denied.state, input: {...denied.state.input, replaceAll: true} } }, read(actual)],
+    [edit(target, oldString, newString, "Found multiple matches for oldString"), read(actual)],
+    [denied, read("run(() => log.record(404).end());")],
+  ]) {
+    const pending = record(...history).pending[0]
+    expect(pending.retry).toBeUndefined()
+    expect(pending.expectedSourceHash).toBeUndefined()
+    expect(editGuidance(pending)).not.toContain(oldString)
+  }
+})
+
 test("a missing target needs a fresh unique search, successful read, and the requested replacement", () => {
   const target = path.join(cwd, "app", "label.txt")
   const wrong = path.join(cwd, "app", "parts", "label.txt")

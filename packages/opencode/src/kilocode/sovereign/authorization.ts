@@ -1,0 +1,323 @@
+import { Parameters as write } from "@/tool/write"
+import { Parameters as glob } from "@/tool/glob"
+import { Parameters as grep } from "@/tool/grep"
+import { Parameters as shell } from "@/tool/shell/prompt"
+import { bash, search } from "./process"
+import { service } from "./services"
+import { assertWrite } from "@kilocode/sandbox"
+import path from "node:path"
+import { Effect, Schema } from "effect"
+import { createTwoFilesPatch } from "diff"
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
+import { InstanceState } from "@/effect/instance-state"
+import type { Question } from "@/question"
+import { Tool } from "@/tool/tool"
+import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
+import { assertMutablePath } from "@/kilocode/agent-manager/protection"
+import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
+import { replaceSource, sourceDigest } from "./source-edit"
+import { observedPage, replaceObservedLines } from "./observed-lines"
+import { editSchema } from "./edit-contract"
+import { ToolJsonSchema } from "@/tool/json-schema"
+import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
+import { restoration } from "./checked-source"
+import { DeniedError } from "@/permission"
+import * as Encoding from "@/kilocode/encoding"
+import * as FS from "./filesystem"
+
+export { sovereign }
+const shellParams = Schema.Struct({
+  ...shell.fields,
+  checkOnly: Schema.optional(Schema.Boolean).annotate({
+    description: "For npm run build, verify in a disposable project copy and discard generated outputs.",
+  }),
+})
+const checkedWrite = Schema.Struct({
+  ...write.fields,
+  content: Schema.optional(Schema.String),
+  restoreChecked: Schema.optional(Schema.String),
+})
+const checkedEdit = Schema.Struct({
+  ...edit.fields,
+  oldString: Schema.optional(edit.fields.oldString),
+  startLine: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
+    description: "First source line of an inclusive range in the latest read of this file.",
+  }),
+  endLine: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
+    description:
+      "Last source line of the same observed range. Use newString for the replacement lines, without a final newline. Empty newString deletes the range.",
+  }),
+  expectedSourceHash: Schema.optional(Schema.String).annotate({
+    description: "Optional SHA-256 precondition for an exact edit proposed from a verified read.",
+  }),
+})
+type Proposal = {
+  filePath: string
+  content?: string
+  oldString?: string
+  newString?: string
+  replaceAll?: boolean
+  restoreChecked?: string
+  expectedSourceHash?: string
+  startLine?: number
+  endLine?: number
+}
+
+export function choose(question: Question.Interface, ctx: Pick<Tool.Context, "sessionID" | "messageID" | "callID">) {
+  return (prompt: string, choices: readonly string[], custom = false) =>
+    Effect.gen(function* () {
+      const answers = yield* question.ask({
+        sessionID: ctx.sessionID,
+        blocking: true,
+        tool: ctx.callID ? { messageID: ctx.messageID, callID: ctx.callID } : undefined,
+        questions: [
+          {
+            header: "Filesystem target",
+            question: prompt,
+            custom,
+            options: choices.map((label) => ({ label, description: label })),
+          },
+        ],
+      })
+      const answer = answers.at(0)?.at(0)
+      if (!answer || (!custom && !choices.includes(answer))) throw new Error("No filesystem target was authorized")
+      return answer
+    }).pipe(Effect.orDie)
+}
+
+export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Proposal, ctx: Tool.Context) {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const instance = yield* InstanceState.context
+      const root = instance.directory
+      const spec = ctx.filesystem?.intent
+      const select = ctx.filesystem?.choose
+      if (!select || ctx.filesystem?.root !== root) throw new Error("No current session filesystem authority")
+      if (spec && spec.operation !== id && !(id === "write" && spec.operation === "create"))
+        throw new Error("The proposed operation differs from the user's request")
+      const operation = spec?.operation ?? id
+      const proposed = FS.relative(root, params.filePath)
+      const range = params.startLine !== undefined || params.endLine !== undefined
+      if (
+        id === "edit" &&
+        (range
+          ? params.oldString !== undefined ||
+            params.replaceAll ||
+            params.startLine === undefined ||
+            params.endLine === undefined
+          : params.oldString === undefined)
+      )
+        throw new Error(
+          "For an edit supply oldString, or select both startLine and endLine from the latest read and supply newString. A range cannot be combined with oldString or replaceAll.",
+        )
+      if (id === "write" && (typeof params.content === "string") === (typeof params.restoreChecked === "string"))
+        throw new Error("Provide file content or the offered restoreChecked source hash")
+      if (params.restoreChecked !== undefined && !/^[a-f0-9]{64}$/.test(params.restoreChecked))
+        throw new Error("Invalid checked source hash")
+      const paths = spec ? yield* Effect.promise(() => FS.candidates(root, spec)) : [proposed]
+      const name = yield* Effect.gen(function* () {
+        if (paths.length === 1) return paths[0]
+        if (paths.length) {
+          const selected = yield* select(`Which workspace target should Sovereign use for ${operation}?`, paths)
+          if (!paths.includes(selected)) throw new Error("No listed filesystem target was authorized")
+          return selected
+        }
+        if (FS.removal(operation))
+          throw new Error("No matching target was resolved. Specify its workspace-relative path.")
+        if (!spec) throw new Error("A filesystem target is required")
+        const parent = yield* select(`Enter the workspace-relative parent directory for ${spec.leaf}.`, [], true)
+        return path.join(FS.relative(root, parent), FS.relative(root, spec.leaf))
+      })
+      const reference = spec?.parent
+        ? path.join(FS.relative(root, spec.parent), FS.relative(root, spec.leaf))
+        : undefined
+      if (spec && proposed !== FS.relative(root, spec.leaf) && proposed !== reference && proposed !== name)
+        throw new Error(
+          `The proposed target ${proposed} differs from the requested target ${name}. Request the named file.`,
+        )
+      const binding = yield* Effect.acquireRelease(
+        Effect.promise(() => FS.bind(root, operation, name)),
+        (value) => Effect.promise(() => value[Symbol.asyncDispose]()),
+      )
+      const scope = ctx.filesystem?.scope
+      if (scope && !scopedEditAllowed(binding.target, scope))
+        throw new Error("The resolved target is outside the approved repair")
+      assertMutablePath(binding.target)
+      yield* assertWrite(binding.target).pipe(Effect.orDie)
+      const worktree = instance.worktree === "/" ? root : instance.worktree
+      const patterns = [path.relative(worktree, binding.target)]
+      const inputs = ctx.extra?.immutableInputs as ImmutableInputs | undefined
+      if (inputs && Object.keys(inputs).length) {
+        const pinned = yield* Effect.promise(() => blockedInput(worktree, inputs, patterns))
+        if (pinned) throw new DeniedError({ ruleset: { permission: "edit", pattern: pinned, action: "deny" } })
+      }
+      if (!spec || spec.confirm) {
+        const answer = yield* select(`Authorize ${operation} on ${binding.target} for this call?`, [
+          "Authorize this target",
+          "Deny",
+        ])
+        if (answer !== "Authorize this target") throw new Error("Filesystem operation denied")
+      }
+      ctx.abort.throwIfAborted()
+      if (id === "mkdir" || FS.removal(id)) {
+        const command =
+          (id === "unlink" ? "rm" : id) + " -- " + JSON.stringify(binding.target.split(path.sep).join("/"))
+        if (FS.removal(id))
+          yield* ctx.ask({ permission: id, patterns, always: [], metadata: { filepath: binding.target, operation } })
+        yield* ctx.ask({ permission: "edit", patterns, always: [], metadata: { filepath: binding.target, operation } })
+        yield* ctx.ask({
+          permission: "bash",
+          patterns: [command],
+          always: [],
+          metadata: { command, filepath: binding.target, operation, disableAlways: true },
+        })
+        ctx.abort.throwIfAborted()
+        yield* Effect.promise(() => binding.commit()).pipe(Effect.uninterruptible)
+        const title = id === "mkdir" ? "Created directory" : id === "rmdir" ? "Removed empty directory" : "Deleted file"
+        return {
+          title,
+          output: `${title}: ${binding.target}`,
+          metadata: { filepath: binding.target, operation },
+        }
+      }
+      if (binding.exists && !ctx.filesystem.read(binding.target))
+        throw new Error("The current read policy does not authorize displaying the existing file in an edit")
+      const bytes = yield* Effect.promise(() => binding.read())
+      if (params.expectedSourceHash !== undefined && sourceDigest(bytes) !== params.expectedSourceHash)
+        throw new Error("The source changed since the observed read. Read the current file before choosing a new edit.")
+      const restored =
+        params.restoreChecked && id === "write"
+          ? yield* Effect.promise(() => restoration(ctx, root, name, params.restoreChecked!))
+          : undefined
+      const encoding = Encoding.detect(bytes)
+      const before = Encoding.decode(bytes, encoding)
+      const selected =
+        range && id === "edit"
+          ? replaceObservedLines(
+              observedPage(ctx.messages, root, binding.target),
+              bytes,
+              before,
+              params.startLine!,
+              params.endLine!,
+              params.newString!,
+            )
+          : undefined
+      const after =
+        id === "write"
+          ? (restored?.text ?? params.content!)
+          : (selected?.after ?? replaceSource(before, params.oldString!, params.newString!, params.replaceAll))
+      const diff = trimDiff(createTwoFilesPatch(binding.target, binding.target, before, after))
+      const filediff = buildFileDiff(binding.target, before, after)
+      const metadata = {
+        filepath: binding.target,
+        operation,
+        diff,
+        filediff,
+        diagnostics: {},
+        ...(selected && {
+          observedRange: {
+            receipt: selected.receipt,
+            startLine: params.startLine,
+            endLine: params.endLine,
+            oldString: selected.oldString,
+          },
+          disableAlways: true,
+        }),
+        ...(params.expectedSourceHash && { expectedSourceHash: params.expectedSourceHash, disableAlways: true }),
+        ...(restored && {
+          restoredCheckedSource: restored.offer.source,
+          priorVerification: restored.offer.previous.receipt,
+          disableAlways: true,
+        }),
+      }
+      yield* ctx.ask({
+        permission: "edit",
+        patterns,
+        always: [],
+        metadata,
+      })
+      ctx.abort.throwIfAborted()
+      const encoded = restored ? Buffer.from(after, "utf8") : Encoding.encode(after, encoding)
+      if (restored) yield* Effect.promise(() => restoration(ctx, root, name, params.restoreChecked!))
+      if (id === "write" && binding.exists && bytes.equals(encoded)) {
+        // Revalidate the bound file after approval. Identical content must not
+        // replace the inode or count as a changed verification checkpoint.
+        const current = yield* Effect.promise(() => binding.read())
+        if (!current.equals(encoded)) throw new Error("The approved write target changed")
+        return {
+          title: name,
+          metadata: { ...metadata, unchanged: true, confirmedExistingContent: true },
+          output:
+            "No change. This file already contains the requested content. Use the latest check to choose a different correction.",
+        }
+      }
+      yield* Effect.promise(() => binding.commit(encoded))
+      return { title: name, metadata, output: `Saved ${binding.target}` }
+    }),
+  )
+}
+
+function entry(id: "mkdir" | FS.Removal, description: string) {
+  return Tool.define(
+    id,
+    Effect.succeed({
+      description,
+      parameters: Schema.Struct({ filePath: Schema.String }),
+      execute: (params: { filePath: string }, ctx: Tool.Context) => mutation(id, params, ctx),
+    }),
+  )
+}
+
+export const workspace = Effect.all({
+  service,
+  mkdir: entry("mkdir", "Create one directory at a host-authorized workspace target."),
+  rmdir: entry("rmdir", "Remove one empty workspace directory at the authorized path."),
+  unlink: entry("unlink", "Delete one regular workspace file at the authorized path."),
+  shell: Tool.define(
+    "bash",
+    Effect.succeed({
+      parameters: shellParams,
+      description:
+        "Run shell commands in the confined working directory. For npm create, install, ci, or run build, set workdir to the project and use one npm command per call. These operations request approval for their project outputs. Other shell commands receive a read-only projection.",
+      execute: (params: Schema.Schema.Type<typeof shellParams>, ctx: Tool.Context) =>
+        Effect.flatMap(InstanceState.directory, (root) => bash(root, params, ctx)),
+    }),
+  ),
+  write: Tool.define(
+    "write",
+    Effect.succeed({
+      parameters: checkedWrite,
+      description:
+        "Write content at an authorized project path. An offered restoreChecked hash requests a separate approved restoration of the earlier verified source.",
+      execute: (params: Schema.Schema.Type<typeof checkedWrite>, ctx: Tool.Context) => mutation("write", params, ctx),
+    }),
+  ),
+  edit: Tool.define(
+    "edit",
+    Effect.succeed({
+      parameters: checkedEdit,
+      jsonSchema: editSchema(ToolJsonSchema.fromSchema(checkedEdit)),
+      description:
+        "Edit a host-authorized file. Provide a unique exact oldString, or select inclusive startLine and endLine within the latest read of that file. Supply newString yourself. Each range uses the observed file checkpoint and receives a normal diff approval.",
+      execute: (params: Schema.Schema.Type<typeof checkedEdit>, ctx: Tool.Context) => mutation("edit", params, ctx),
+    }),
+  ),
+  glob: Tool.define(
+    "glob",
+    Effect.succeed({
+      parameters: glob,
+      description: "Find workspace files by glob pattern.",
+      execute: (params: Schema.Schema.Type<typeof glob>, ctx: Tool.Context) =>
+        Effect.flatMap(InstanceState.directory, (root) => search("glob", root, params, ctx)),
+    }),
+  ),
+  grep: Tool.define(
+    "grep",
+    Effect.succeed({
+      parameters: grep,
+      description: "Search workspace files for a text pattern.",
+      execute: (params: Schema.Schema.Type<typeof grep>, ctx: Tool.Context) =>
+        Effect.flatMap(InstanceState.directory, (root) => search("grep", root, params, ctx)),
+    }),
+  ),
+}).pipe(Effect.flatMap((infos) => Effect.forEach(Object.values(infos) as Tool.Info[], (info) => Tool.init(info))))

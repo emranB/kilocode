@@ -24,14 +24,19 @@ export function pendingPackageChecks(messages: MessageV2.WithParts[], user: stri
   for (const message of messages) {
     if (message.info.role !== "assistant" || message.info.parentID !== user) continue
     for (const part of message.parts) {
-      if (part.type !== "tool" || part.state.status !== "completed") continue
-      const { input, metadata, output } = part.state
+      if (part.type !== "tool" || (part.state.status !== "completed" && part.state.status !== "error")) continue
+      const { input } = part.state
       if (part.tool !== "bash" && !(part.tool === "background_process" && input.action === "verify")) continue
       if (typeof input.command !== "string") continue
       const command = input.command.trim()
       const parsed = packageCommand(command, path.resolve(cwd, typeof input.workdir === "string" ? input.workdir : "."))
       if (!parsed) continue
       const { key, cwd: workdir } = parsed
+      if (part.state.status === "error") {
+        if (parsed.kind === "build") pending.set(key, `${command} in ${workdir}: ${part.state.error.slice(0, 1200)}`)
+        continue
+      }
+      const { metadata, output } = part.state
       const exit = part.tool === "bash" ? metadata.exit : metadata.exitCode
       if (exit === 0) pending.delete(key)
       else if (typeof exit === "number" || exit === null) {

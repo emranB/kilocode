@@ -1417,12 +1417,14 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
     const order = handoffOrder(state(), available().map(choice))
     return allowed().find((model) => qualifiedModel(choice(model)) === (order[0] && qualifiedModel(order[0])))
   })
+  const [fullAccess, setFullAccess] = createSignal(false)
   const save = (update: Partial<ModelSuite>) => {
     setSaving(true)
     vscode.postMessage({ type: "setModelSuite", value: modelSuite({ ...state(), ...update }) })
   }
   onCleanup(
     vscode.onMessage((message) => {
+      if (message.type === "autoApproveState") setFullAccess(message.active)
       if (message.type !== "modelSuite") return
       if (ready() && (state().suite !== message.value.suite || state().models[0] !== message.value.models[0])) setReset(true)
       setState(message.value)
@@ -1431,7 +1433,10 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
       setSaving(false)
     }),
   )
-  onMount(() => vscode.postMessage({ type: "requestModelSuite" }))
+  onMount(() => {
+    vscode.postMessage({ type: "requestModelSuite" })
+    vscode.postMessage({ type: "requestAutoApproveState" })
+  })
   createEffect(() => {
     if (!ready() || (!reset() && selected()) || props.blocked) return
     const suite = state()
@@ -1470,9 +1475,6 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
             </div>
             <Show when={state().suite !== "custom"}>
               <div class="sovereign-model-suite-note">
-                Fixed model order. Choose Custom to set your own tiers.
-              </div>
-              <div class="sovereign-model-suite-note">
                 {state().suite === "gemma"
                   ? "EmbeddingGemma (CPU) · CodeGemma 2B autocomplete"
                   : "Qwen3 Embedding · Qwen 3.5 4B autocomplete"}
@@ -1493,6 +1495,10 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
                 onChange={(event) => save({ thinkMode: event.currentTarget.checked })}
               />
               <span>Think Mode</span>
+            </label>
+            <label class="sovereign-model-suite-toggle" title="Automatically approve tool requests under your account. Sandbox escalation requires approval.">
+              <input type="checkbox" checked={fullAccess()} onChange={() => vscode.postMessage({ type: "toggleAutoApprove" })} />
+              <span>Full Access</span>
             </label>
             <Show when={state().autoEscalation && strongest()}>
               {(model) => <div class="sovereign-model-suite-note">Handoff · {sanitizeName(model().name)}</div>}

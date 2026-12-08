@@ -845,6 +845,27 @@ it.instance(
   { git: true },
 )
 
+// kilocode_change start - operator policy rejects exactly one request without granting peers
+it.instance("an operator policy decline leaves independent requests pending", () => Effect.gen(function* () {
+  const sessionID = SessionID.make("session_operator")
+  const first = PermissionV1.ID.make("per_operator_a")
+  const second = PermissionV1.ID.make("per_operator_b")
+  const request = (id:PermissionV1.ID,pattern:string) => ask({id,sessionID,permission:"bash",patterns:[pattern],metadata:{},always:[],ruleset:[]}).pipe(Effect.forkScoped)
+  const a = yield* request(first,"inspect")
+  const b = yield* request(second,"check")
+  yield* waitForPending(2)
+  yield* reply({requestID:first,reply:"always",decisionSource:"policy"})
+  expect((yield* list()).length).toBe(2)
+  yield* reply({requestID:first,reply:"reject",decisionSource:"policy"})
+  const denied = yield* Fiber.await(a)
+  expect(Exit.isFailure(denied)).toBe(true)
+  if (Exit.isFailure(denied)) expect(String(Cause.squash(denied.cause))).toContain("Operator policy")
+  expect((yield* list()).map(p=>p.id)).toEqual([second])
+  yield* reply({requestID:second,reply:"once"})
+  expect(Exit.isSuccess(yield* Fiber.await(b))).toBe(true)
+}),{git:true})
+// kilocode_change end
+
 it.instance(
   "reply - always resolves matching pending requests in same session",
   () =>

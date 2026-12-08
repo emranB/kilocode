@@ -1,9 +1,10 @@
 import path from "node:path"
 import { diffLines } from "diff"
 import { exactReplacementPresent } from "@/kilocode/session/exact-replacement"
+import { observedPage } from "@/kilocode/sovereign/observed-lines"
 import type { MessageV2 } from "@/session/message-v2"
 
-type ReadWindow = { text: string; lineStart: number }
+type ReadWindow = { text: string; lineStart: number; complete: boolean; sourceHash?: string }
 
 function observedOffset(window: ReadWindow | undefined, original: string, changeStart: number) {
   if (!window) return 1
@@ -47,6 +48,10 @@ type PendingEdit = {
   replacement: string
   originalText: string
   failureReceipt: string
+  retry?: { oldString: string; newString: string }
+  repeated?: boolean
+  expectedSourceHash?: string
+  rangeGuidance?: string
   alternative?: { snapshot: string; replacementReceipt: string }
   read: boolean
   all: boolean
@@ -58,6 +63,45 @@ type PendingEdit = {
   inspected: Set<string>
   confirmed: Set<string>
   blocked?: string
+}
+
+// A copied call/expression may include punctuation belonging to its surrounding
+// statement. Only trim unchanged edges of both inputs. The remaining literal
+// must identify one occurrence in a complete, current read of this file.
+function observedRetry(item: PendingEdit, window: ReadWindow | undefined) {
+  if (!window?.complete || item.all || item.ambiguous || item.missing || item.blocked) return
+  const before = item.originalText
+  const after = item.replacement
+  const source = window.text
+  if (before === after || before.length > 400 || after.length > 400 || source.includes(before) || /[\r\n]/.test(before + after)) return
+  let left = 0
+  let right = 0
+  const edge = (char: string) => /^[ \t()[\]{},;]$/.test(char)
+  while (left < 8 && before[left] === after[left] && edge(before[left] ?? "")) left++
+  while (right < 8 && right < Math.min(before.length, after.length) - left &&
+    before.at(-1 - right) === after.at(-1 - right) && edge(before.at(-1 - right)!)) right++
+  if (!left && !right) return
+  const core = before.slice(left, before.length - right)
+  if ((core.match(/[\p{L}\p{N}_$]+/gu) ?? []).length < 2) return
+  const at = source.indexOf(core)
+  if (at < 0 || at !== source.lastIndexOf(core)) return
+  const word = (char: string | undefined) => !!char && /^[\p{L}\p{N}_$]$/u.test(char)
+  if ((word(core[0]) && word(source[at - 1])) || (word(core.at(-1)) && word(source[at + core.length]))) return
+  // Keep all matching surrounding bytes from the original proposal.
+  let start = left
+  let end = before.length - right
+  while (start > 0 && source[at + start - left - 1] === before[start - 1]) start--
+  while (end < before.length && source[at + end - left] === before[end]) end++
+  const oldString = before.slice(start, end)
+  const newString = after.slice(start, after.length - (before.length - end))
+  let prefix = 0
+  let suffix = 0
+  const length = Math.min(oldString.length, newString.length)
+  while (prefix < length && oldString[prefix] === newString[prefix]) prefix++
+  while (suffix < length - prefix && oldString.at(-suffix - 1) === newString.at(-suffix - 1)) suffix++
+  if (!/[\p{L}\p{N}_$]/u.test(oldString.slice(0, prefix)) ||
+      !/[\p{L}\p{N}_$]/u.test(oldString.slice(oldString.length - suffix))) return
+  return { oldString, newString }
 }
 
 // Recognize a different implementation of a failed block replacement only when
@@ -146,7 +190,7 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
       if (!["glob", "read", "edit"].includes(part.tool)) continue
       const state = part.state
       if (state.status !== "error" && state.status !== "completed") continue
-      const denied = state.status === "error" && /permission|user (?:rejected|denied)/i.test(state.error)
+      const denied = state.status === "error" && /permission|user (?:rejected|denied)|operator policy declined|filesystem operation denied/i.test(state.error)
       if (part.tool === "glob") {
         for (const item of pending) {
           if (!item.search || item.search.path !== state.input.path || item.search.pattern !== state.input.pattern) continue
@@ -172,7 +216,10 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
         const display = state.status === "completed" && state.metadata?.display
         if (display?.type === "file" && display.path === target && typeof display.text === "string" &&
             Number.isSafeInteger(display.lineStart) && display.lineStart >= 1) {
-          reads.set(target, { text: display.text, lineStart: display.lineStart })
+          reads.set(target, { text: display.text, lineStart: display.lineStart,
+            sourceHash: typeof display.sourceHash === "string" && /^[a-f0-9]{64}$/.test(display.sourceHash) ? display.sourceHash : undefined,
+            complete: display.lineStart === 1 && Number.isSafeInteger(display.lineEnd) &&
+              display.lineEnd === display.totalLines && display.truncated === false })
         }
         for (const item of pending) {
           if (target !== item.path && !item.candidates.includes(target)) continue
@@ -205,7 +252,8 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
           continue
         }
       }
-      const desired = change(state.input.oldString, state.input.newString, reads.get(target))
+      const actualOld = state.status === "completed" ? state.metadata?.observedRange?.oldString : undefined
+      const desired = change(actualOld ?? state.input.oldString, state.input.newString, reads.get(target))
       if (!desired || typeof state.input.newString !== "string") continue
       const all = state.input.replaceAll === true
       if (state.status === "completed") {
@@ -225,7 +273,8 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
           item.change.after === desired.after && item.all === all)
         if (previous >= 0) {
           const [item] = pending.splice(previous, 1)
-          pending.push({ ...item, originalText: String(state.input.oldString), replacement: state.input.newString, failureReceipt: part.id })
+          const repeated = item.originalText === state.input.oldString && item.replacement === state.input.newString
+          pending.push({ ...item, originalText: String(state.input.oldString), replacement: state.input.newString, failureReceipt: part.id, repeated })
           continue
         }
         pending.push({ path: target, change: desired, replacement: state.input.newString, originalText: String(state.input.oldString), failureReceipt: part.id, all, read: false,
@@ -233,6 +282,32 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
           inspected: new Set(), confirmed: new Set() })
       }
     }
+  }
+  for (const item of pending) {
+    const window = reads.get(item.path)
+    item.retry = observedRetry(item, window)
+    if (item.retry && item.repeated && item.read) item.expectedSourceHash = window?.sourceHash
+    if (item.retry || item.blocked || item.missing ||
+      (!item.ambiguous && item.originalText.length <= 400 && item.replacement.length <= 400)) continue
+    const page = observedPage(messages, cwd, item.path)
+    if (!page) continue
+    const relative = path.relative(cwd, item.path)
+    const check = messages.filter(m => m.info.role === "assistant" && m.info.parentID === user)
+      .flatMap(m => m.parts).findLast(p => p.type === "tool" && p.tool === "bash" && p.state.status === "completed" &&
+        p.state.metadata?.checkedSource?.root === cwd && p.state.metadata.checkedSource.files?.[relative] !== undefined)
+    const meta = check?.type === "tool" && check.state.status === "completed" ? check.state.metadata : undefined
+    const diagnosis: string[] = []
+    if (meta?.checkedSource?.files[relative] === page.sourceHash && typeof meta.checkedSource.exit === "number" &&
+        meta.checkedSource.exit !== 0 && typeof meta.contract?.failure === "string") {
+      diagnosis.push("Current check failure " + JSON.stringify(meta.contract.failure.slice(0, 300)) + ".")
+      const lines = page.text.split("\n")
+      for (const site of Array.isArray(meta.contract.sites) ? meta.contract.sites.slice(0, 4) : []) {
+        if (site?.file !== relative || !Number.isInteger(site.line) || site.line < page.start || site.line > page.end ||
+            typeof site.text !== "string" || site.text.trim() !== lines[site.line - page.start].trim()) continue
+        diagnosis.push("Observed line " + site.line + " " + JSON.stringify(lines[site.line - page.start].slice(0, 320)) + ".")
+      }
+    }
+    item.rangeGuidance = [...diagnosis, `The latest read of ${JSON.stringify(item.path)} covers lines ${page.start}–${page.end}. Choose the smallest source change that addresses the current failure. Use the line-range tool with filePath, inclusive startLine and endLine from that page, and your own newString for those lines. Read another page if needed. Then rerun the check.`].join(" ")
   }
   return { pending, applied: [...applied], superseded, replays }
 }
@@ -242,12 +317,18 @@ export function editGuidance(item: ReturnType<typeof pendingEdits>["pending"][nu
     return `The failed path was ${JSON.stringify(item.path)}. Glob found a unique candidate ${JSON.stringify(item.candidates[0])}; its current contents are in the successful read. Apply an edit to that verified path using the smallest unique oldString from the read and the requested replacement ${JSON.stringify(item.replacement.slice(0, 400))}. Preserve other changes.`
   }
   if (item.missing) return `The edit target ${JSON.stringify(item.path)} was missing. Locate the intended file, read its current text, and edit the verified target using the requested replacement ${JSON.stringify(item.replacement.slice(0, 400))}. Preserve completed edits.`
+  if (item.retry) {
+    const input = { filePath: item.path, ...item.retry }
+    return `The previous edit failed. The latest complete read contains this narrower oldString exactly once. If the change serves the request, submit this edit through the normal tool: ${JSON.stringify(input)}. Otherwise choose a different change based on the current source. The file is unchanged by the rejected call.`
+  }
+  if (item.rangeGuidance) return "The rejected edit changed no source. " + item.rangeGuidance
+  if (item.originalText.length > 400 || item.replacement.length > 400)
+    return `The rejected edit changed no source. Read the source near the failing check in ${JSON.stringify(item.path)} and choose a smaller edit using the current lines. Rejected edit receipt: ${item.failureReceipt}.`
   const preview = (text: string) => JSON.stringify(text.length <= 180 ? text : text.slice(0, 180) + "…")
   const changes = diffLines(item.originalText, item.replacement, { timeout: 30, maxEditLength: 600 })
-  const excerpts = changes?.filter(row => row.added || row.removed).slice(0, 4)
-    .map(row => (row.added ? "added " : "removed ") + preview(row.value))
-  const summary = excerpts?.length ? " Changed excerpts: " + excerpts.join(", ") + "." : ""
-  return `The edit for ${JSON.stringify(item.path)} failed to match. Use the smallest unique exact oldString from the current file, or a permitted patch with fresh context.${summary} Full submitted edit: ${item.failureReceipt}. Preserve unrelated edits.`
+  const added = changes?.filter(row => row.added).slice(0, 4).map(row => preview(row.value))
+  const summary = added?.length ? " The rejected proposal intended to introduce " + added.join(", ") + "." : ""
+  return `The edit for ${JSON.stringify(item.path)} failed to match. Inspect the current file and choose a different exact oldString, or a permitted patch with fresh context.${summary} Rejected edit receipt: ${item.failureReceipt}. Preserve unrelated edits.`
 }
 
 export function editStatus(result: ReturnType<typeof pendingEdits>) {

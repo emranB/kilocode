@@ -7,7 +7,7 @@ import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { Log } from "@opencode-ai/core/util/log" // kilocode_change
 import { Context, Effect, Layer } from "effect"
 import * as Stream from "effect/Stream"
-import { APICallError, streamText, wrapLanguageModel, type JSONSchema7, type ModelMessage, type Tool } from "ai"
+import { APICallError, asSchema, jsonSchema, streamText, wrapLanguageModel, type JSONSchema7, type ModelMessage, type Tool } from "ai"
 import type { LLMEvent } from "@opencode-ai/llm"
 import { LLMClient } from "@opencode-ai/llm/route"
 import type { LLMClientService } from "@opencode-ai/llm/route"
@@ -29,7 +29,7 @@ import { Auth } from "@/auth"
 // kilocode_change start
 import { InstanceState } from "@/effect/instance-state"
 import { KiloSession } from "@/kilocode/session"
-import { localToolCall } from "@/kilocode/session/local-read" // kilocode_change
+import { localToolCall, type Entry } from "@/kilocode/session/local-read" // kilocode_change
 import { KiloLLM } from "@/kilocode/session/llm"
 import { KiloWorkflowTools } from "@/kilocode/session/workflow-tools"
 import { KiloSessionOverflow } from "@/kilocode/session/overflow"
@@ -42,6 +42,9 @@ import { normalizeUsageForExport, observeFullStreamForExport } from "@/kilocode/
 import { KiloCustomRouter } from "@/kilocode/auto-routing/router"
 import { openaiMessages, openaiTools } from "@/kilocode/auto-routing/messages"
 import { organization, token } from "@/kilocode/provider/catalog"
+import { nativeRequestSession } from "@/kilocode/provider/native-request-evidence"
+import { nativeEditBranches, lineEditInputError, lineEditSchemaID } from "@/kilocode/sovereign/edit-contract"
+import { InvalidArgumentsError } from "@/tool/tool"
 import { KiloRoutedModel } from "@/kilocode/session/routed-model"
 import { Identity } from "@kilocode/kilo-telemetry"
 // kilocode_change end
@@ -73,10 +76,14 @@ export type StreamInput = {
   recoveryBudgetStage?: number
   preflight?: boolean // kilocode_change - enable proactive threshold compaction for normal session turns
   localQuestion?: { id: string; input: { questions: { header: string; question: string; options: { label: string; description: string }[]; custom: boolean }[] } }
-  localParallel?: string
+  localParallel?: { id: string; resume: boolean }
+  localBuild?: { id: string; input: { command: string; workdir: string } } // kilocode_change
+  localRestore?: {id:string; input:{filePath:string;restoreChecked:string}} // kilocode_change
+  localEditRetry?: { id: string; input: { filePath: string; oldString: string; newString: string; expectedSourceHash: string } } // kilocode_change
   localGrep?: { id: string; input: { path: string; pattern: string; limit: number } }
   localGlob?: { id: string; input: { path: string; pattern: string } }
   localStop?: { callID: string; processID: string }
+  localMutation?: Entry // kilocode_change
   localRead?: { id: string; input: { filePath: string; offset?: number; limit?: number } } // kilocode_change
   reportedContextTokens?: number // kilocode_change - provider-reported context size from the last finished turn, source of truth for the output cap
 }
@@ -379,7 +386,7 @@ const live: Layer.Layer<
         (item.options.supportsStructuredOutputs === true ||
           input.model.providerID === "ollama" && item.options.supportsStructuredOutputs !== false)
         ? input.scopedEditSchema : undefined
-      if (flags.experimentalNativeLlm && !scopedEditSchema) {
+      if (flags.experimentalNativeLlm && !scopedEditSchema && !input.localMutation && !input.localRestore) { // kilocode_change
         const native = LLMNativeRuntime.stream({
           model: input.model,
           provider: item,
@@ -438,6 +445,20 @@ const live: Layer.Layer<
       })
       // Default runtime path: AI SDK owns provider execution and tool dispatch;
       // LLMAISDK.toLLMEvents below normalizes fullStream parts for the processor.
+      let dispatchTools = prepared.tools
+      if (input.model.providerID === "ollama" && input.model.api.npm === "@ai-sdk/openai-compatible" &&
+          prepared.tools.edit && !prepared.tools.edit_lines) {
+        const schema = yield* Effect.promise(async () => await asSchema(prepared.tools.edit.inputSchema).jsonSchema)
+        const branches = nativeEditBranches(schema)
+        // The native transport publishes this alias and forwards valid inputs
+        // to edit. Keep the original alias available to report malformed calls.
+        if (branches) dispatchTools = { ...prepared.tools, edit_lines: {
+          inputSchema: jsonSchema({...branches.range, $id: lineEditSchemaID}),
+          async execute(args: unknown) {
+            throw new InvalidArgumentsError({tool: "edit_lines", detail: lineEditInputError(args) ?? "The checked range did not reach the authorized editor"})
+          },
+        } }
+      }
       const result = streamText({
         onError(error) {
           bridge.fork(
@@ -470,9 +491,9 @@ const live: Layer.Layer<
         topP: prepared.params.topP,
         topK: prepared.params.topK,
         providerOptions: ProviderTransform.providerOptions(input.model, prepared.params.options),
-        activeTools: Object.keys(prepared.tools).filter((x) => x !== "invalid"),
+        activeTools: Object.keys(dispatchTools).filter((x) => x !== "invalid"),
         // kilocode_change start
-        tools: prepared.tools,
+        tools: dispatchTools,
         toolChoice: input.toolChoice,
         maxOutputTokens: ProviderTransform.maxOutputTokensForRequest({
           model: input.model,
@@ -495,20 +516,33 @@ const live: Layer.Layer<
                 // kilocode_change start - dispatch local folder lookups only through an active read tool
                 if (input.localQuestion && params.tools?.some(tool => tool.type === "function" && tool.name === "question"))
                   return localToolCall(input.localQuestion.id, "question", input.localQuestion.input)
+                if (input.localMutation) {
+                  const call = input.localMutation
+                  if (!params.tools?.some(tool => tool.type === "function" && tool.name === call.tool))
+                    throw new Error(`Filesystem tool ${call.tool} is disabled for this turn`)
+                  return localToolCall(call.id, call.tool, call.input)
+                }
+                if (input.localRestore && params.tools?.some(tool => tool.type === "function" && tool.name === "write"))
+                  return localToolCall(input.localRestore.id,"write",input.localRestore.input) // kilocode_change
                 if (input.localRead && params.tools?.some(tool => tool.type === "function" && tool.name === "read"))
                   return localToolCall(input.localRead.id, "read", input.localRead.input)
+                if (input.localEditRetry && params.tools?.some(tool => tool.type === "function" && tool.name === "edit"))
+                  return localToolCall(input.localEditRetry.id, "edit", input.localEditRetry.input) // kilocode_change
+                if (input.localBuild && params.tools?.some(tool => tool.type === "function" && tool.name === "bash"))
+                  return localToolCall(input.localBuild.id, "bash", input.localBuild.input) // kilocode_change
                 if (input.localGrep && params.tools?.some(tool => tool.type === "function" && tool.name === "grep"))
                   return localToolCall(input.localGrep.id, "grep", input.localGrep.input)
                 if (input.localGlob && params.tools?.some(tool => tool.type === "function" && tool.name === "glob"))
                   return localToolCall(input.localGlob.id, "glob", input.localGlob.input)
                 if (input.localParallel && params.tools?.some(tool => tool.type === "function" && tool.name === "background_process"))
-                  return localToolCall(input.localParallel, "background_process", { action: "verify_parallel" })
+                  return localToolCall(input.localParallel.id, "background_process", { action: "verify_parallel", ...(input.localParallel.resume && {resumeParallel:true}) })
                 if (input.localStop && params.tools?.some(tool => tool.type === "function" && tool.name === "background_process"))
                   return localToolCall(input.localStop.callID, "background_process", { action: "stop", id: input.localStop.processID })
                 // kilocode_change end
-                if (!scopedEditSchema) return doStream()
+                const send = () => nativeRequestSession.run(input.sessionID, doStream) // kilocode_change
+                if (!scopedEditSchema) return send()
                 try {
-                  return await doStream()
+                  return await send()
                 } catch (error) {
                   // Retry only an explicit pre-stream format rejection. Cancellation,
                   // context errors and partial streams retain their normal handling.
@@ -519,7 +553,7 @@ const live: Layer.Layer<
                   bridge.fork(Effect.logInfo("scoped edit schema unsupported; retrying plain response", {
                     providerID: input.model.providerID, modelID: input.model.id, "session.id": input.sessionID,
                   }))
-                  return language.doStream({ ...params, responseFormat: undefined })
+                  return nativeRequestSession.run(input.sessionID, () => language.doStream({ ...params, responseFormat: undefined }))
                 }
               },
               async transformParams(args) {

@@ -10,6 +10,7 @@ import { editReceipts, mutationTools } from "./edit-receipts"
 import { unchangedPath } from "@/kilocode/session/unchanged-mutations"
 import { checkContext, checkFault } from "./check-context"
 import { readModelRouting } from "./routing"
+import { modelReadOutput } from "./source-edit"
 
 type Selection = MessageV2.User["model"]
 
@@ -287,7 +288,7 @@ export function retryEvidence() {
           if (outcome === "rejected" || outcome === "unchanged") failedEdits.add(part.id)
         }
         if (failedEdits.size && part.tool === "read" && state.status === "completed" && typeof state.input.filePath === "string")
-          observations.set(path.relative(root, path.resolve(root, state.input.filePath)), state.output.slice(0, 700))
+          observations.set(path.relative(root, path.resolve(root, state.input.filePath)), modelReadOutput(state.output).slice(0, 700))
         if (part.tool === "task" || (part.tool === "background_process" && state.input.action === "verify_parallel")) {
           const row = {tool: part.tool, result: (state.status === "error" ? state.error : state.output).slice(0, 1500)}
           if (part.tool === "task" && Array.isArray(state.metadata?.workerEdits) && state.metadata.workerEdits.some(row => row?.outcome === "applied")) {

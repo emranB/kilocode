@@ -37,6 +37,55 @@ const it = testEffect(
   ),
 )
 
+it.live(
+  "tree stop retires pending tool approvals for the parent and child while an independent chat can continue",
+  () =>
+    provideTmpdirServer(
+      () =>
+        Effect.gen(function* () {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const permission = yield* Permission.Service
+          const llm = yield* TestLLMServer
+          const parent = yield* sessions.create({ title: "Parent" })
+          const child = yield* sessions.create({ title: "Child", parentID: parent.id })
+          const other = yield* sessions.create({ title: "Separate chat" })
+          const ids = [parent.id, child.id, other.id]
+          for (const sessionID of ids)
+            yield* llm.pushMatch(
+              ({ body }) => matches(body, sessionID),
+              reply().tool("write", { filePath: parent.directory + "/" + sessionID, content: "approved" }),
+              reply().text("Done").stop(),
+            )
+          const fibers = yield* Effect.forEach(ids, (sessionID) =>
+            prompt
+              .prompt({ sessionID, parts: [{ type: "text", text: "Create a new file for " + sessionID }] })
+              .pipe(Effect.forkScoped),
+          )
+          const pending = yield* pollWithTimeout(
+            permission.list().pipe(Effect.map((rows) => (rows.length === 3 ? rows : undefined))),
+            "Expected three independently scoped approvals",
+          )
+          yield* prompt.cancel(parent.id, "tree")
+          yield* Effect.all(fibers.slice(0, 2).map(Fiber.await))
+          expect((yield* permission.list()).map((r) => r.sessionID)).toEqual([other.id])
+          for (const request of pending.filter((r) => r.sessionID !== other.id)) {
+            expect(
+              Exit.isFailure(yield* permission.reply({ requestID: request.id, reply: "once" }).pipe(Effect.exit)),
+            ).toBe(true)
+            expect(yield* Effect.promise(() => Bun.file(parent.directory + "/" + request.sessionID).exists())).toBe(
+              false,
+            )
+          }
+          yield* permission.reply({ requestID: pending.find((r) => r.sessionID === other.id)!.id, reply: "once" })
+          yield* Fiber.await(fibers[2])
+          expect(yield* Effect.promise(() => Bun.file(parent.directory + "/" + other.id).text())).toBe("approved")
+        }),
+      { config: (url) => ({ ...config(url), permission: { "*": "allow", edit: "ask" } }) },
+    ),
+  30000,
+)
+
 it.instance("background tickets stay paused after a later continuation", () =>
   Effect.gen(function* () {
     const control = yield* KiloSessionControl.make

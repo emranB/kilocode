@@ -180,6 +180,7 @@ function show(uri: vscode.Uri, line?: number, column?: number): void {
       }
       vscode.window
         .showTextDocument(doc, options)
+        .then(() => vscode.commands.executeCommand("revealInExplorer", uri))
         .then(undefined, (err) => console.error("[Kilo New] KiloProvider: Failed to show document:", uri.fsPath, err))
     },
     (err) => console.error("[Kilo New] KiloProvider: Failed to open file:", uri.fsPath, err),

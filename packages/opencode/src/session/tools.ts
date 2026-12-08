@@ -1,3 +1,8 @@
+import { InstanceState } from "@/effect/instance-state" // kilocode_change
+import path from "node:path" // kilocode_change
+import type { Question } from "@/question" // kilocode_change
+import type { Intent } from "@/kilocode/sovereign/filesystem" // kilocode_change
+import { sovereign, choose } from "@/kilocode/sovereign/authorization" // kilocode_change
 import type { Check } from "@/kilocode/sovereign/evidence"
 import { workerCheckScope, type workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { Agent } from "@/agent/agent"
@@ -12,6 +17,7 @@ import { ProviderTransform } from "@/provider/transform"
 import { MCP } from "@/mcp"
 import { McpCatalog } from "@/mcp/catalog"
 import { availableDuringDiagnosis, diagnosticCommandAllowed, scopedEditAllowed } from "@/kilocode/session/mode-continuity"
+import { delegatesRepair, repairDirection, type CheckedRepair } from "@/kilocode/session/checked-repair"
 import { Permission } from "@/permission"
 import { Tool } from "@/tool/tool"
 import { ToolJsonSchema } from "@/tool/json-schema"
@@ -55,9 +61,13 @@ const SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES = new Set([
 ])
 
 export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
+  filesystem?: { intent?: Intent; question: Question.Interface } // kilocode_change
   verifiedCheck?: (name: string, command: string) => Effect.Effect<Check | undefined>
   parallelModelContexts?: Record<string, number>
+  workerCatalog?: Record<string, { id: string; context: number }> // kilocode_change
+  onWorkerPublication?: (receipt:import("@/kilocode/sovereign/confined-workers").WorkerPublication)=>void // kilocode_change
   diagnosticChecks?: Set<string>
+  checkedRepair?: CheckedRepair
   approvedScope?: { directory: string; files: string[] }
   retainedWorkerGuidance?: string
   preserveCheckBoundary?: boolean
@@ -75,6 +85,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   notify?: <T extends Tool.ExecuteResult>(tool: string, output: T, signal?: AbortSignal) => Effect.Effect<T>
   // kilocode_change end
 }) {
+  const location = sovereign ? yield* InstanceState.context : undefined // kilocode_change
+  if (location && location.directory !== input.session.directory) throw new Error("Session workspace mismatch") // kilocode_change
   const tools: Record<string, AITool> = {}
   const run = yield* EffectBridge.make()
   const plugin = yield* Plugin.Service
@@ -107,10 +119,26 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     })
   // kilocode_change end
   const restricted = yield* SandboxPolicy.networkRestricted(input.session.id) // kilocode_change
-  const sandboxed = (yield* SandboxPolicy.status(input.session.id)).enabled // kilocode_change
+  const sandboxStatus = yield* SandboxPolicy.status(input.session.id) // kilocode_change
+  const sandboxed = sandboxStatus.enabled // kilocode_change
+  // kilocode_change start - bind long-running worker calls to the effective parent grants.
+  const authority = (agent: Agent.Info, session: Session.Info, cfg: Config.Info, version: number) =>
+    JSON.stringify([agent.name, agent.permission, agent.options, session.parentID, session.directory, session.permission,
+      cfg.immutable_inputs, cfg.provider?.ollama, cfg.enabled_providers, cfg.disabled_providers, version])
+  const initialAuthority = authority(input.agent, input.session, cfg, sandboxStatus.version)
+  const verifyWorkerAuthority = () => run.promise(Effect.gen(function* () {
+    const agent = yield* agents.get(input.agent.name)
+    const session = yield* sessions.get(input.session.id)
+    const live = yield* config.get()
+    const status = yield* SandboxPolicy.status(input.session.id)
+    if (!agent || initialAuthority !== authority(agent, session, live, status.version))
+      throw new Error("Worker authority changed during the request")
+  }))
+  // kilocode_change end
   const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => {
     const extra = {
       model: input.model,
+      parentSessionID: input.session.parentID, // kilocode_change - confined workers cannot recursively delegate
       retainedWorkerGuidance: input.retainedWorkerGuidance,
       preserveCheckBoundary: input.preserveCheckBoundary,
       verifiedCheck: input.verifiedCheck,
@@ -119,6 +147,21 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       sovereignOllama: cfg.provider?.ollama?.options,
       parallelModels: cfg.provider?.ollama?.models,
       parallelModelContexts: input.parallelModelContexts,
+      workerCatalog: input.workerCatalog, // kilocode_change
+      verifyWorkerAuthority, // kilocode_change
+      onWorkerPublication:input.onWorkerPublication, // kilocode_change
+      canSeparateVerification: (command: string) => // kilocode_change
+        Permission.resolve("bash", command, input.agent.permission).action !== "deny" && // kilocode_change
+        Permission.resolve("bash", command, [...input.agent.permission, ...(input.session.permission ?? [])]).action !== "deny", // kilocode_change
+      // kilocode_change start - offer a native source search before an undecided shell request
+      canSuggestInspection: (command: string, name: "read" | "grep", pattern: string) => {
+        const rules = [...input.agent.permission, ...(input.session.permission ?? [])]
+        return Permission.resolve("bash", command, input.agent.permission).action !== "deny" &&
+          Permission.resolve("bash", command, rules).action === "ask" &&
+          Permission.resolve(name, pattern, input.agent.permission).action !== "deny" &&
+          Permission.resolve(name, pattern, rules).action !== "deny"
+      },
+      // kilocode_change end
       parallelAgentOptions: input.agent.options,
       parallelVariant: input.messages.map(message => message.info).findLast(info => info.role === "user")?.model.variant, // kilocode_change
       namedAgentTypes: input.namedAgentTypes, // kilocode_change
@@ -133,6 +176,26 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       messageID: input.processor.message.id,
       callID: options.toolCallId,
       extra,
+      // kilocode_change start
+      filesystem: input.filesystem && {
+        root: input.session.directory,
+        scope: input.approvedScope,
+        read: (file: string) => {
+          const relative = path.relative(location?.worktree && location.worktree !== "/" ? location.worktree : input.session.directory, file)
+          return Permission.resolve("read", relative, input.agent.permission).action === "allow" &&
+            Permission.resolve("read", relative, [...input.agent.permission, ...(input.session.permission ?? [])]).action === "allow"
+        },
+        packageWrite: (file: string) => {
+          const relative = path.relative(location?.worktree && location.worktree !== "/" ? location.worktree : input.session.directory, file)
+          return Permission.resolve("edit", relative, input.agent.permission).action !== "deny" &&
+            Permission.resolve("edit", relative, [...input.agent.permission, ...(input.session.permission ?? [])]).action !== "deny"
+        },
+        intent: input.filesystem.intent,
+        choose: choose(input.filesystem.question, {
+          sessionID: input.session.id, messageID: input.processor.message.id, callID: options.toolCallId,
+        }),
+      },
+      // kilocode_change end
       agent: input.agent.name,
       messages: input.messages,
       // kilocode_change start
@@ -212,6 +275,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         return run.promise(
           Effect.gen(function* () {
             const ctx = context(args, options)
+            if (item.id === "question" && input.checkedRepair && delegatesRepair(args, input.checkedRepair))
+              throw new Error("No user decision was requested by this technical action selector. " + repairDirection(input.checkedRepair))
             if (scopedEdit && input.approvedScope && !scopedEditAllowed(toRecord(args).filePath, input.approvedScope))
               throw new Error("The requested edit is outside the files approved in this diagnosis decision.")
             if (input.diagnosticChecks && item.id === "bash" && typeof toRecord(args).command === "string" &&
@@ -232,7 +297,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             const worker = input.workerCheck
             const scope = worker && workerCheckScope(item.id, args, worker.checks, worker.directory)
             const guarded = worker && scope ? worker.guard(worker.checkpoint, execute, scope, worker.directory) : execute
-            const result = yield* SandboxPolicy.executeTool(ctx.sessionID, item, guarded)
+            const result = yield* SandboxPolicy.executeTool(ctx.sessionID, item, guarded, toRecord(args).action)
             // kilocode_change end
             const output = {
               ...result,
@@ -252,12 +317,13 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             )
             return yield* finish(item.id, output, options) // kilocode_change
           }),
+          options.abortSignal, // kilocode_change - interrupt the permission waiter with its owning SDK call
         )
       },
     })
   }
 
-  if (input.diagnosticChecks) return tools
+  if (sovereign || input.diagnosticChecks) return tools // kilocode_change
 
   const hasMcpResourceServer = Object.values(yield* mcp.clients()).some(
     (client) => !!client.getServerCapabilities()?.resources,
@@ -338,6 +404,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             )
             return yield* finish(MCP_RESOURCE_TOOLS.list, output, opts) // kilocode_change
           }),
+          opts.abortSignal, // kilocode_change
         )
       },
     })
@@ -418,6 +485,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             )
             return yield* finish(MCP_RESOURCE_TOOLS.listTemplates, output, opts) // kilocode_change
           }),
+          opts.abortSignal, // kilocode_change
         )
       },
     })
@@ -497,6 +565,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             )
             return yield* finish(MCP_RESOURCE_TOOLS.read, output, opts) // kilocode_change
           }),
+          opts.abortSignal, // kilocode_change
         )
       },
     })
@@ -613,6 +682,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
           }
           return yield* finish(key, output, opts) // kilocode_change
         }),
+        opts.abortSignal, // kilocode_change
       )
     tools[key] = item
   }

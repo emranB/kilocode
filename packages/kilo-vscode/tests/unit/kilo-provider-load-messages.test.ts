@@ -1,9 +1,10 @@
 import { describe, it, expect, spyOn } from "bun:test"
-import type { SessionStatus } from "@kilocode/sdk/v2/client"
+import { createKiloClient, type SessionStatus } from "@kilocode/sdk/v2/client"
 import * as vscode from "vscode"
 import type { PartUpdate } from "../../src/shared/stream-messages"
 import type { AbortRequest, ClearSessionRequest } from "../../webview-ui/src/types/messages/webview-messages"
 import { REVERT_ERROR_CODE } from "../../src/shared/revert-error"
+import { fixture } from "../fixtures/run"
 
 // vscode mock is provided by the shared preload (tests/setup/vscode-mock.ts)
 const { KiloProvider, unwrapSyncEvent } = await import("../../src/KiloProvider")
@@ -319,6 +320,54 @@ function mockMaxCost(internal: ProviderInternals, value: number) {
 }
 
 describe("KiloProvider.handleAbort", () => {
+  it("routes the rendered Chat Stop button to the owning directory and session tree", async () => {
+    const sid = process.env.KILO_TEST_CHAT_STOP_ID ?? "s1"
+    const dir = process.env.KILO_TEST_CHAT_STOP_DIRECTORY ?? "/repo/active worktree"
+    const upstream = process.env.KILO_TEST_CHAT_STOP_RECEIVER
+    if (upstream) expect(new URL(upstream).hostname).toBe("127.0.0.1")
+    const wire: { method: string; path: string; directory: string | null; scope: string | null }[] = []
+    const recorder = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+      const url = new URL(request.url)
+      wire.push({ method: request.method, path: url.pathname, directory: url.searchParams.get("directory"), scope: url.searchParams.get("scope") })
+      return upstream ? fetch(new Request(new URL(url.pathname + url.search, upstream), request)) : Response.json(true)
+    } })
+    const client = createClient()
+    const transport = createKiloClient({ baseUrl: recorder.url.href })
+    client.session.abort = async params => {
+      await transport.session.abort(params, { throwOnError: true })
+      return { data: true }
+    }
+    const { provider, internal } = makeProvider(client)
+    try {
+      provider.setSessionDirectory(sid, dir)
+      status(internal, "busy", dir, sid)
+      const listener = Promise.withResolvers<(message: AbortRequest) => Promise<void>>()
+      internal.setupWebviewMessageHandler({ onDidReceiveMessage: (handler: (message: AbortRequest) => Promise<void>) => {
+        listener.resolve(handler)
+        return { dispose() {} }
+      } })
+      let output: string
+      if (process.env.KILO_TEST_CHAT_STOP_COMPILED === "1") {
+        const click = Bun.spawnSync([process.execPath, import.meta.dir + "/../fixtures/production-chat-stop.mjs", sid])
+        expect(click.exitCode, click.stderr.toString()).toBe(0)
+        output = click.stdout.toString()
+      } else {
+        output = await fixture("session-provider-activity", "--capture-stop", sid)
+      }
+      const serialized = output.split("\n").find(line => line.startsWith("CHAT_STOP "))
+      expect(serialized).toBeDefined()
+      const message = JSON.parse(serialized!.slice("CHAT_STOP ".length))
+      expect(message).toEqual({ type: "abort", sessionID: sid, scope: "tree" })
+      await (await listener.promise)(message)
+      expect(wire).toEqual([{ method: "POST", path: "/session/" + sid + "/abort", directory: dir, scope: "tree" }])
+      expect(internal.sessionStatusMap.get(sid)).toBe("idle")
+      if (upstream) console.log("CHAT_STOP_RECEIPT " + JSON.stringify({ message, wire }))
+    } finally {
+      provider.dispose()
+      recorder.stop(true)
+    }
+  }, 30_000)
+
   it.each([undefined, "session", "tree"] as const)(
     "forwards %s abort scope without extra child or process stops",
     async (scope) => {

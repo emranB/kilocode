@@ -23,6 +23,10 @@ export namespace KiloSandboxNetwork {
     const relayPath = path.join(dir, relay)
     await Bun.write(relayPath, worker)
 
+    for (const script of ["workspace.py", "package_registry.py", "package_publish.py", "loopback_listener.py", "worker_merge.py", "browser-check.cjs", "http-check.cjs"]) {
+      await fs.copyFile(path.resolve(import.meta.dirname, "../../../kilo-sandbox/src", script), path.join(dir, script))
+    }
+
     const pkg = path.dirname(require.resolve("@anthropic-ai/sandbox-runtime/package.json"))
     const source = path.join(pkg, "vendor", "seccomp", arch, "apply-seccomp")
     const target = path.join(dir, seccomp)

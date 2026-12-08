@@ -1,0 +1,495 @@
+import { createOutput } from "./output"
+import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
+import { spawn } from "node:child_process"
+import { cp, open } from "node:fs/promises"
+import path from "node:path"
+import { Effect } from "effect"
+import { workspaceCommand } from "@kilocode/sandbox"
+import { directory, projection, relative } from "./filesystem"
+import type { Tool } from "@/tool/tool"
+import { CommandTimeout } from "@/kilocode/command-timeout"
+import {
+  authorizeRegistry,
+  cacheDirectory,
+  packageCommand,
+  packageOutput,
+  validatePackageOutput,
+  dependencyStore,
+  type PackageRequest,
+} from "./packages"
+import { InstanceState } from "@/effect/instance-state"
+import type { ImmutableInputs } from "./immutable-inputs"
+import { captureFile } from "./worker-checkpoint"
+import { workerCheck } from "./worker-scope"
+import { checkContract, projectedSource } from "./check-contract"
+import { sourceCheckpoint } from "./checked-source"
+
+type Directory = Awaited<ReturnType<typeof directory>>
+type Allowed = (file: string) => boolean
+type Stage = Awaited<ReturnType<typeof projection>>
+type Grant = { stage: Stage; fd: number; checkOnly?: boolean; validate: (output: string) => Promise<void> }
+export type CheckObserver = (
+  command: readonly string[],
+  cwd: string,
+  fd: number,
+  stop: (diagnostic: string) => void,
+) => (() => void) | undefined
+
+type Request =
+  | PackageRequest
+  | { op: "verify"; args: string[] }
+  | { op: "bash"; command: string }
+  | {
+      op: "glob" | "grep"
+      base: string
+      pattern: string
+      include: string
+      context: number
+      literal: boolean
+      ignoreCase: boolean
+    }
+
+async function checkPackage(
+  phase: "capture" | "check",
+  dir: Directory,
+  stage: Stage,
+  grant: number,
+  request: PackageRequest,
+  signal: AbortSignal,
+) {
+  const launch = workspaceCommand(request)
+  const child = spawn(
+    launch.executable,
+    ["-I", path.join(path.dirname(launch.args[1]), "package_publish.py"), phase, request.action, dir.target],
+    {
+      env: {},
+      cwd: "/",
+      stdio: ["ignore", "ignore", "pipe", "ignore", dir.handle.fd, stage.handle.fd, grant],
+      signal,
+    },
+  )
+  let error = ""
+  child.stderr?.on("data", (data) => {
+    error = (error + data).slice(-2048)
+  })
+  await new Promise<void>((resolve, reject) => {
+    child.once("error", reject)
+    child.once("close", (code) =>
+      code === 0 ? resolve() : reject(new Error("Package inputs or outputs changed. " + error)),
+    )
+  })
+}
+
+export async function run(
+  dir: Directory,
+  request: Request,
+  signal: AbortSignal,
+  session: string,
+  allowed?: Allowed,
+  limit = MAX_LINES,
+  grant?: Grant,
+  observe?: CheckObserver,
+  checkpoint?: ReturnType<typeof sourceCheckpoint>,
+) {
+  const launch = workspaceCommand(
+    request.op === "bash" || request.op === "package" || request.op === "verify"
+      ? { ...request, projectedCwd: dir.target }
+      : request,
+  )
+  signal.throwIfAborted()
+  await using owned = grant ? undefined : await projection(dir, signal, allowed)
+  const stage = grant?.stage ?? owned!
+  await using outputDir = request.op === "package" ? await packageOutput() : undefined
+  if (request.op === "package") {
+    if (!grant) throw new Error("No development command authority")
+    if (grant.checkOnly && request.action !== "build") throw new Error("Only a build can run without publication")
+    if (!grant.checkOnly) await checkPackage("check", dir, stage, grant.fd, request, signal)
+  }
+  const artifact = await createOutput(session)
+  await using handle = artifact.handle
+  const proc = spawn(launch.executable, launch.args, {
+    cwd: "/",
+    env: {},
+    stdio: ["ignore", handle.fd, handle.fd, stage.handle.fd, ...(outputDir ? [outputDir.handle.fd] : [])],
+    signal,
+    killSignal: "SIGKILL",
+  })
+  const closed = new Promise<number | null>((resolve, reject) => {
+    proc.once("error", reject)
+    proc.once("close", resolve)
+  })
+  let stalled: string | undefined
+  const endObservation =
+    request.op === "verify" && observe
+      ? observe(["node", ...request.args], dir.target, handle.fd, (reason) => {
+          if (proc.kill("SIGKILL")) stalled = reason
+        })
+      : undefined
+  let exit = await closed.finally(() => endObservation?.())
+  signal.throwIfAborted()
+  if (stalled) {
+    await handle.write("\n" + stalled + "\n")
+    exit = 124
+  }
+  if (exit === 0 && request.op === "package" && outputDir && grant && !grant.checkOnly) {
+    signal.throwIfAborted()
+    await grant.validate(outputDir.root)
+    await using cache =
+      request.action === "ci" || request.action === "install"
+        ? await open(await cacheDirectory(session, dir.target))
+        : undefined
+    signal.throwIfAborted()
+    // Publication is a short descriptor-bound transaction and must finish or
+    // roll back even if the turn is cancelled while it is committing.
+    const publisher = spawn(
+      launch.executable,
+      ["-I", path.join(path.dirname(launch.args[1]), "package_publish.py"), "publish", request.action, dir.target],
+      {
+        cwd: "/",
+        env: {},
+        stdio: [
+          "ignore",
+          handle.fd,
+          handle.fd,
+          outputDir.handle.fd,
+          dir.handle.fd,
+          stage.handle.fd,
+          grant.fd,
+          ...(cache ? [cache.fd] : []),
+        ],
+      },
+    )
+    exit = await new Promise<number | null>((resolve, reject) => {
+      publisher.once("error", reject)
+      publisher.once("close", resolve)
+    })
+  }
+  const byteLength = (await handle.stat()).size
+  const buffer = Buffer.alloc(Math.min(byteLength, MAX_BYTES))
+  const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+  const text = buffer.toString("utf8", 0, bytesRead)
+  const rows = text.trimEnd().split("\n")
+  const count = Math.min(rows.length, limit, MAX_LINES)
+  const truncated = bytesRead < byteLength || count < rows.length
+  const preview = truncated ? rows.slice(0, count).join("\n") : text
+  const contract =
+    request.op === "verify" && exit !== 0
+      ? await checkContract(["node", ...request.args].join(" "), text, dir.target, projectedSource(stage.handle.fd))
+      : undefined
+  const diagnostic = contract
+    ? "\nChecked source evidence:\n" +
+      [
+        ...[...contract.sites, ...(contract.setup ?? [])].map((s) => s.file + ":" + s.line + " " + s.text),
+        ...(contract.runtime ?? []).map(
+          ({ failure, site }) =>
+            "Logged during this check: " + failure + " at " + site.file + ":" + site.line + " " + site.text,
+        ),
+      ].join("\n")
+    : ""
+  const output =
+    preview +
+    diagnostic +
+    (truncated ? `\nFull output saved to: ${artifact.file} (read by lines or byteOffset/byteLimit)` : "")
+  const result = {
+    exit,
+    output,
+    truncated,
+    outputPath: artifact.file,
+    byteLength,
+    returnedLines: text ? count : 0,
+    contract,
+  }
+  const saved = await checkpoint?.(stage.handle.fd, result).catch(() => undefined)
+  if (saved?.restoreChecked)
+    result.output +=
+      "\nThis change regressed a previously checked source file. The earlier exact source is available for a separately approved restoration: " +
+      saved.restoreChecked.filePath
+  return { ...result, ...saved }
+}
+
+type BashParams = { command: string; workdir?: string; timeout?: number; checkOnly?: boolean }
+
+async function registeredSequence(root: string, params: BashParams, ctx: Tool.Context) {
+  const maySeparate = ctx.extra?.canSeparateVerification
+  const misplaced = /^node +[\w./-]+\.[cm]?js +(--(?:test|check)) +([\w./-]+\.[cm]?js)$/.exec(params.command.trim())
+  if (
+    (!params.command.includes("&&") && !misplaced) ||
+    path.resolve(root, params.workdir ?? ".") !== root ||
+    !ctx.filesystem?.read(path.join(root, "sovereign.verify.json")) ||
+    typeof maySeparate !== "function" ||
+    !maySeparate(params.command)
+  )
+    return
+  const commands = params.command.split("&&").map((command) => command.trim())
+  if (commands.length > 8 || new Set(commands).size !== commands.length) return
+  try {
+    const declaration = await captureFile(root, "sovereign.verify.json", false)
+    const manifest = JSON.parse(declaration.content!)
+    const success = manifest.success?.success ?? manifest.success ?? {}
+    const registered = new Set([
+      ...Object.values(success),
+      ...Object.values(manifest.parallel?.checks ?? {})
+        .filter(Array.isArray)
+        .map((args) => args.join(" ")),
+    ])
+    if (misplaced) {
+      const task = ctx.messages.findLast((message) => message.info.role === "user")
+      if (!task || task.parts.some((p) => p.type === "text" && p.text.includes(params.command.trim()))) return
+      const canonical = ["node", misplaced[1], misplaced[2]]
+      if (registered.has(canonical.join(" "))) {
+        workerCheck(canonical)
+        return { commands: [canonical.join(" ")], mixed: true, misplaced: true }
+      }
+      return
+    }
+    const selected = commands.filter((command) => {
+      if (!registered.has(command)) return false
+      try {
+        workerCheck(command.split(" "))
+        return true
+      } catch {
+        return false
+      }
+    })
+    if (selected.length === commands.length) return { commands: selected, mixed: false }
+    if (selected.length) return { commands: selected, mixed: true }
+  } catch {
+    /* An incomplete or unreadable declaration cannot authorize this path. */
+  }
+}
+
+function nativeInspection(root: string, params: BashParams) {
+  const command = params.command.trim()
+  const search = /^(?:grep|rg)\s+(?:-n\s+)?(['"]?)([A-Za-z_]\w*)\1\s+(['"]?)([A-Za-z0-9_./-]+)\3$/.exec(command)
+  const read = /^(?:cat|head\s+-n\s+([1-9]\d{0,3}))\s+(['"]?)([A-Za-z0-9_./-]+)\2$/.exec(command)
+  const file = search?.[4] ?? read?.[3]
+  if (!file || file.startsWith("-") || file.split("/").includes("..") || params.checkOnly) return
+  let target: string
+  try {
+    const cwd = relative(root, params.workdir ?? root)
+    target = relative(root, path.resolve(root, cwd, file))
+  } catch {
+    return
+  }
+  if (search) return { name: "grep", pattern: search[2], args: { pattern: search[2], path: target, literal: true } }
+  return { name: "read", pattern: target, args: { filePath: target, ...(read?.[1] && { limit: Number(read[1]) }) } }
+}
+
+export function bash(root: string, params: BashParams, ctx: Tool.Context): Effect.Effect<Tool.ExecuteResult> {
+  return Effect.gen(function* () {
+    const inspection = nativeInspection(root, params)
+    if (
+      inspection &&
+      typeof ctx.extra?.canSuggestInspection === "function" &&
+      ctx.extra.canSuggestInspection(params.command, inspection.name, inspection.pattern)
+    ) {
+      const request = ctx.messages.findLast((message) => message.info.role === "user")
+      const explicit = request?.parts.some(
+        (part) =>
+          part.type === "text" &&
+          (part.text.includes(params.command.trim()) ||
+            /\b(?:use|run|execute)\s+(?:the\s+)?(?:shell|bash)\b/i.test(part.text)),
+      )
+      if (!explicit)
+        throw new Error(
+          "No shell command ran. Request the native " +
+            inspection.name +
+            " tool for this file inspection: " +
+            JSON.stringify(inspection.args) +
+            ". Its normal permissions apply.",
+        )
+    }
+    if (
+      params.checkOnly &&
+      packageCommand(params.command, path.resolve(root, params.workdir ?? "."))?.request.action !== "build"
+    )
+      throw new Error("checkOnly requires one npm run build command")
+    const sequence = yield* Effect.promise(() => registeredSequence(root, params, ctx))
+    if (!sequence) return yield* singleCommand(root, params, ctx)
+    if (sequence.misplaced)
+      throw new Error(
+        "Node treats arguments after a program as its arguments. No command ran. " +
+          "Request the registered verifier by its exact command: " +
+          sequence.commands[0],
+      )
+    if (sequence.mixed)
+      throw new Error(
+        "This request mixes a registered verifier with an unregistered shell expression. No command ran. " +
+          "Send progress text in the chat, then request a registered check by its exact command: " +
+          sequence.commands.join(", "),
+      )
+    const { commands } = sequence
+    const checks: { command: string; exit: number | null; outputPath: string }[] = []
+    const output: string[] = []
+    for (const command of commands) {
+      ctx.abort.throwIfAborted()
+      const result = yield* singleCommand(root, { ...params, command }, ctx)
+      checks.push({ command, exit: result.metadata.exit, outputPath: result.metadata.outputPath })
+      output.push(command + "\n" + result.output)
+      if (result.metadata.exit !== 0) break
+    }
+    return { title: params.command, output: output.join("\n"), metadata: { ...checks.at(-1)!, checks } }
+  })
+}
+
+function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const initial = path.resolve(root, params.workdir ?? ".")
+      const development = packageCommand(params.command, initial)
+      const verification =
+        /^node +(?:(?:--test|--check) +)?(?![-/])(?:[\w.-]+\/)*[\w.-]+\.(?:cjs|mjs|js)(?: +[\w@./=+-]+)*$/.test(
+          params.command.trim(),
+        )
+          ? { op: "verify" as const, args: params.command.trim().split(/ +/).slice(1) }
+          : undefined
+      const cwd = development?.cwd ?? initial
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() => directory(root, cwd)),
+        (value) => Effect.promise(() => value.handle.close()),
+      )
+      const allowed = ctx.filesystem?.read
+      if (!allowed || ctx.filesystem?.root !== root) throw new Error("No current session filesystem authority")
+      for (let current = dir.target; current !== path.resolve(root); current = path.dirname(current))
+        if (!allowed(current)) throw new Error("The workspace read policy excludes this working directory")
+      const auth = ctx.filesystem
+      const stage =
+        development &&
+        (yield* Effect.acquireRelease(
+          Effect.promise((signal) => projection(dir, AbortSignal.any([signal, ctx.abort]), allowed)),
+          (value) => Effect.promise(() => value[Symbol.asyncDispose]()),
+        ))
+      const binding =
+        development &&
+        (yield* Effect.acquireRelease(Effect.promise(packageOutput), (value) =>
+          Effect.promise(() => value[Symbol.asyncDispose]()),
+        ))
+      const runtime = yield* Effect.context<never>()
+      const instance = yield* InstanceState.context
+      const grant =
+        development && stage && binding
+          ? {
+              stage,
+              fd: binding.handle.fd,
+              checkOnly: params.checkOnly,
+              validate: (output: string) =>
+                Effect.runPromiseWith(runtime)(
+                  validatePackageOutput(
+                    dir.target,
+                    output,
+                    development.request.action,
+                    auth,
+                    instance.worktree === "/" ? root : instance.worktree,
+                    ctx.extra?.immutableInputs as ImmutableInputs | undefined,
+                  ),
+                ),
+            }
+          : undefined
+      if (development && grant) {
+        if (!auth.packageWrite || auth.intent) throw new Error("No development command authority")
+        if (development.request.action !== "build") yield* authorizeRegistry
+        yield* Effect.promise(async (signal) => {
+          const active = AbortSignal.any([signal, ctx.abort])
+          if (!grant.checkOnly) await checkPackage("capture", dir, grant.stage, grant.fd, development.request, active)
+          if (development.request.action === "build") {
+            const projected = `/proc/self/fd/${grant.stage.handle.fd}`
+            const store = await dependencyStore(ctx.sessionID, dir.target, path.join(projected, "package-lock.json"))
+            await cp(path.join(store, "node_modules"), path.join(projected, "node_modules"), { recursive: true })
+          }
+        })
+      }
+      yield* ctx.ask({
+        permission: "bash",
+        patterns: [development?.command ?? params.command],
+        always: [],
+        metadata: {
+          command: development?.command ?? params.command,
+          workdir: dir.target,
+          confinement: grant?.checkOnly
+            ? "isolated npm build with disposable output"
+            : development
+              ? "isolated npm " + development.request.action + " in the approved project"
+              : verification
+                ? "private loopback and disposable verification workspace"
+                : "read-only workspace",
+          disableAlways: true,
+        },
+      })
+      const timeout = CommandTimeout.clamp(params.timeout ?? 120000).timeout
+      const result = yield* Effect.promise((signal) =>
+        run(
+          dir,
+          development?.request ?? verification ?? { op: "bash", command: params.command },
+          AbortSignal.any([signal, ctx.abort, AbortSignal.timeout(timeout)]),
+          ctx.sessionID,
+          allowed,
+          MAX_LINES,
+          grant,
+          undefined,
+          verification && dir.target === root ? sourceCheckpoint(ctx, root, params.command.trim()) : undefined,
+        ),
+      )
+      return {
+        title: params.command,
+        metadata: result,
+        output: result.output + (result.exit === 0 ? "" : `\nCommand exited with ${result.exit}`),
+      }
+    }),
+  )
+}
+
+type Search = {
+  path?: string
+  pattern: string
+  include?: string
+  context?: number
+  literal?: boolean
+  ignoreCase?: boolean
+  limit?: number
+}
+
+export function search(id: "glob" | "grep", root: string, params: Search, ctx: Tool.Context) {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const base = relative(root, params.path ?? root)
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() => directory(root)),
+        (value) => Effect.promise(() => value.handle.close()),
+      )
+      const allowed = ctx.filesystem?.read
+      if (!allowed || ctx.filesystem?.root !== root) throw new Error("No current session filesystem authority")
+      const pattern =
+        id === "glob" && params.pattern.startsWith("/") ? path.relative(root, params.pattern) : params.pattern
+      if (id === "glob" && (pattern.startsWith("/") || pattern.split("/").includes("..")))
+        throw new Error("Glob pattern is outside the workspace")
+      yield* ctx.ask({
+        permission: id,
+        patterns: [params.pattern],
+        always: [],
+        metadata: { path: base, pattern: params.pattern },
+      })
+      const result = yield* Effect.promise((signal) =>
+        run(
+          dir,
+          {
+            op: id,
+            pattern,
+            base,
+            include: params.include ?? "",
+            context: params.context ?? 0,
+            literal: params.literal ?? false,
+            ignoreCase: params.ignoreCase ?? false,
+          },
+          AbortSignal.any([signal, ctx.abort, AbortSignal.timeout(120000)]),
+          ctx.sessionID,
+          allowed,
+          params.limit ?? 100,
+        ),
+      )
+      if (result.exit !== 0)
+        throw new Error(`Workspace ${id} failed (exit ${result.exit}). Results are unknown. ${result.output}`)
+      const { output, ...metadata } = result
+      return { title: params.pattern, metadata, output: output || "No matches" }
+    }),
+  )
+}

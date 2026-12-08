@@ -1,12 +1,101 @@
 import path from "node:path"
 import { Hash } from "@opencode-ai/core/util/hash"
 import { Permission } from "@/permission"
-import { unchangedPath } from "./unchanged-mutations"
+import { mutationTools, unchangedPath } from "./unchanged-mutations"
 import { readOnlyBash } from "@/kilocode/agent"
 import type { MessageV2 } from "@/session/message-v2"
 
 export function visibleText(parts: MessageV2.Part[]) {
   return parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text.trim()] : []).filter(Boolean).join("\n")
+}
+
+// Recognize a response consisting solely of a simulated call to an offered tool.
+// Its arguments stay in text; only a later native call can request execution.
+export function simulatedTool(parts: MessageV2.Part[], available: ReadonlySet<string>) {
+  if (parts.some(part => part.type === "tool")) return
+  const text = visibleText(parts)
+  if (text.length > 16384) return
+  // Providers may strip either boundary when a serialized call leaks into
+  // the text channel. The opaque body never supplies native tool arguments.
+  const body = text.replace(/^<\|?tool_call\|?>\s*/i, "").replace(/\s*<(?:\/tool_call|tool_call\|)>$/i, "")
+  const match = /^(?:\[(?:runs?|calls?|uses?|invokes?)\s+([\w-]+)\]\s*)?(?:call\s*:\s*)?([\w-]+)\s*(?:\{[\s\S]*\}|\(\s*\{[\s\S]*\}\s*\))$/i.exec(body)
+  if (!match || (match[1] && match[1] !== match[2]) || !available.has(match[2])) return
+  return match[2]
+}
+
+// Keep the commands even after they pass. A later applied change in the same
+// turn needs fresh checks. Reads and denied or unchanged edits preserve receipts.
+export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: string, root: string) {
+  let pending: { commands: string[]; editableFiles: string[]; blocked: boolean; repeated?: string; failedRepair?: string } | undefined
+  let failedActions = 0
+  const passed = new Set<string>()
+  const observations = new Map<string, number>()
+  const session = history.find(message => message.info.role === "user" && message.info.id === userID)?.info.sessionID
+  const directory = path.resolve(root)
+  for (const message of history) {
+    if (message.info.role !== "assistant" || message.info.parentID !== userID || (session && message.info.sessionID !== session)) continue
+    for (const part of message.parts) {
+      if (part.type !== "tool") continue
+      const state = part.state
+      if (state.status === "error" && pending && state.metadata?.permissionDecision !== "policy-denied" &&
+          /user rejected|permission[^\n]*denied|cancelled|aborted/i.test(state.error)) pending.blocked = true
+      if (state.status !== "completed" && state.status !== "error") continue
+      if (state.status === "completed" && part.tool === "background_process" && state.input.action === "verify_parallel") {
+        const verdict = state.metadata?.parallel
+        if (!["passed","branch-failed","integration-failed","merged-unverified"].includes(verdict?.status) ||
+            typeof verdict.directory !== "string" || !path.isAbsolute(verdict.directory) ||
+            path.resolve(verdict.directory) !== directory || !Array.isArray(verdict.commands)) continue
+        const commands: string[] = verdict.commands.filter((c: unknown): c is string => typeof c === "string" && !!c.trim())
+        const files: string[] = Array.isArray(verdict.editableFiles) ? verdict.editableFiles.filter((f: unknown) => typeof f === "string") : []
+        pending = {commands:[...new Set([...(pending?.commands ?? []), ...commands])],
+          editableFiles:[...new Set([...(pending?.editableFiles ?? []), ...files])].slice(0,32), blocked:false}
+        failedActions = 0
+        observations.clear()
+        passed.clear()
+        if (verdict.status === "passed" && typeof verdict.publishedCheckpoint === "string" && /^[0-9a-f]{64}$/.test(verdict.publishedCheckpoint))
+          for (const command of commands) passed.add(command)
+        continue
+      }
+      if (!pending) continue
+      if (part.tool === "question" && state.status === "completed" && state.metadata?.dismissed) pending.blocked = true
+      const cmd = state.input.command
+      const shellChange = part.tool === "bash" && state.status === "completed" && state.metadata?.exit === 0 &&
+        state.input.checkOnly !== true && !Array.isArray(state.metadata?.checks) && !diagnosticCommandAllowed(cmd, new Set(pending.commands))
+      if (state.status === "completed" && ((mutationTools.has(part.tool) && !unchangedPath(part)) ||
+          ["mkdir","unlink","rmdir"].includes(part.tool) || shellChange || (part.tool === "task" && Array.isArray(state.metadata?.workerEdits) &&
+            state.metadata.workerEdits.some(row => row?.outcome === "applied")))) {
+        passed.clear()
+        observations.clear()
+        failedActions = 0
+      }
+      const observation = Hash.fast(JSON.stringify([part.tool, state.input, state.status === "completed" ? state.output : state.error]))
+      const count = (observations.get(observation) ?? 0) + 1
+      observations.set(observation, count)
+      pending.repeated = count >= 3 ? part.tool : undefined
+      pending.failedRepair = undefined
+      // A changed spelling of a failed mutation or unsupported shell operation
+      // still leaves the checked candidate untouched. Inspection can continue.
+      if (!pending.blocked && (unchangedPath(part) || (state.status === "error" &&
+          (["edit","write","apply_patch","multiedit","mkdir"].includes(part.tool) ||
+            (part.tool === "bash" && /^Unsupported confined/i.test(state.error)))))) {
+        if (++failedActions >= 2) pending.failedRepair = part.tool
+      }
+      if (part.tool !== "bash" || typeof cmd !== "string") continue
+      const workdir = typeof state.input.workdir === "string" ? state.input.workdir : "."
+      if (path.resolve(directory, workdir) !== directory) continue
+      if (state.status === "completed" && Array.isArray(state.metadata?.checks)) {
+        for (const result of state.metadata.checks) {
+          if (!result || !pending.commands.includes(result.command)) continue
+          if (result.exit === 0) passed.add(result.command)
+          else passed.delete(result.command)
+        }
+      }
+      if (!pending.commands.includes(cmd)) continue
+      if (state.status === "completed" && state.metadata?.exit === 0) passed.add(cmd)
+      else passed.delete(cmd)
+    }
+  }
+  return pending && (!pending.commands.length || !pending.commands.every(c => passed.has(c))) ? pending : undefined
 }
 
 export function requestsWorkspaceWork(text: string) {

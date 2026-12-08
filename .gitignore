@@ -78,3 +78,6 @@ packages/app/.artifacts/
 packages/opencode/.artifacts/
 /out/
 **/allure-results/
+
+# Python workspace worker bytecode
+__pycache__/

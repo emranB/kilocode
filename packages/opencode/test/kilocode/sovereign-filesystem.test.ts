@@ -1,0 +1,505 @@
+import { expect, test } from "bun:test"
+import { rejects } from "node:assert/strict"
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { Effect } from "effect"
+import { backendSupport } from "@kilocode/sandbox"
+import {
+  bind,
+  windowsRelative,
+  type Removal,
+  candidates,
+  directory,
+  projection,
+  intent,
+  readable,
+  openReadable,
+} from "@/kilocode/sovereign/filesystem"
+import { mutation } from "@/kilocode/sovereign/authorization"
+import { run } from "@/kilocode/sovereign/process"
+import { MessageID, SessionID } from "@/session/schema"
+import type { Tool } from "@/tool/tool"
+import { InstanceRef } from "@/effect/instance-ref"
+import { ProjectV2 } from "@opencode-ai/core/project"
+
+async function fixture() {
+  const base = await realpath(await mkdtemp(path.join(tmpdir(), "sovereign-auth-")))
+  const root = path.join(base, "workspace")
+  const outside = path.join(base, "sibling")
+  await Promise.all([mkdir(root), mkdir(outside)])
+  return {
+    root,
+    outside,
+    async [Symbol.asyncDispose]() {
+      await rm(base, { recursive: true, force: true })
+    },
+  }
+}
+
+function invoke(
+  root: string,
+  text: string,
+  filePath: string,
+  options: Partial<Omit<Tool.Context, "filesystem">> & {
+    filesystem?: Partial<NonNullable<Tool.Context["filesystem"]>>
+  } = {},
+  id: Removal | "mkdir" | "write" | "edit" = "mkdir",
+) {
+  const ctx: Tool.Context = {
+    agent: "code",
+    sessionID: SessionID.make("session"),
+    messageID: MessageID.make("msg_test"),
+    messages: [],
+    abort: AbortSignal.any([]),
+    metadata: () => Effect.void,
+    ask: () => Effect.void,
+    ...options,
+    filesystem: {
+      intent: intent(text),
+      root,
+      read: () => true,
+      choose: () => Effect.die(new Error("Unexpected target question")),
+      ...options.filesystem,
+    },
+  }
+  return Effect.runPromise(
+    mutation(id, { filePath, content: "replacement" }, ctx).pipe(
+      Effect.provideService(InstanceRef, {
+        directory: root,
+        worktree: root,
+        project: { id: ProjectV2.ID.make("test"), worktree: root, time: { created: 1, updated: 1 }, sandboxes: [] },
+      }),
+    ),
+  )
+}
+
+test("explicit leaf and parent survive parsing independently", () => {
+  expect(intent('Please create a new folder called "run one" inside the notes folder.')).toEqual({
+    operation: "mkdir",
+    leaf: "run one",
+    parent: "notes",
+  })
+  expect(
+    intent("Create `reports/today` in this workspace. Verify it exists and reply with the path in backticks.")?.leaf,
+  ).toBe("reports/today")
+  expect(intent("Do not create a folder called today")).toBeUndefined()
+  expect(intent("Create folder result in the current directory")?.parent).toBe(".")
+})
+
+test.if(process.platform === "linux")(
+  "immutable input refuses a proposed mutation before target or diff approval",
+  async () => {
+    await using box = await fixture()
+    await writeFile(path.join(box.root, "contract.js"), "original")
+    const calls: string[] = []
+    await rejects(
+      invoke(
+        box.root,
+        "Implement this project.",
+        "contract.js",
+        {
+          extra: { immutableInputs: { "contract.js": "pinned" } },
+          ask: () =>
+            Effect.sync(() => {
+              calls.push("permission")
+            }),
+          filesystem: {
+            choose: () =>
+              Effect.sync(() => {
+                calls.push("target")
+                return "Authorize this target"
+              }),
+          },
+        },
+        "write",
+      ),
+      /specified a rule.*contract\.js/,
+    )
+    expect(calls).toEqual([])
+    expect(await readFile(path.join(box.root, "contract.js"), "utf8")).toBe("original")
+  },
+)
+
+test.if(process.platform === "linux")(
+  "binds one operation and target even when every permission is auto-approved",
+  async () => {
+    await using box = await fixture()
+    await mkdir(path.join(box.root, "nested/notes"), { recursive: true })
+    const request = "Create a folder named result in notes"
+    await rejects(
+      invoke(box.root, request, "wrong"),
+      /target wrong differs from the requested target nested\/notes\/result/,
+    )
+    await rejects(invoke(box.root, request, "result", {}, "write"), /operation differs/)
+    const asks: string[] = []
+    await invoke(box.root, request, "result", {
+      ask: (req) =>
+        Effect.sync(() => {
+          asks.push(req.permission)
+          expect(req.metadata.filepath).toBe(path.join(box.root, "nested/notes/result"))
+        }),
+    })
+    expect(asks).toEqual(["edit", "bash"])
+    expect(await readdir(path.join(box.root, "nested/notes"))).toEqual(["result"])
+    expect(await readdir(box.root)).toEqual(["nested"])
+  },
+)
+
+test.if(process.platform === "linux")("requires a user's target decision separately from a bash approval", async () => {
+  await using box = await fixture()
+  await Promise.all(["a/notes", "b/notes"].map((dir) => mkdir(path.join(box.root, dir), { recursive: true })))
+  const text = "Create a directory x under notes"
+  const options = {
+    filesystem: {
+      choose: (_: string, paths: readonly string[]) => {
+        expect(paths).toEqual(["a/notes/x", "b/notes/x"])
+        return Effect.succeed("b/notes/x")
+      },
+    },
+  }
+  await rejects(invoke(box.root, text, "x", { ...options, ask: () => Effect.die(new Error("Denied")) }), /Denied/)
+  expect(await readdir(path.join(box.root, "b/notes"))).toEqual([])
+  await invoke(box.root, text, "x", options)
+  expect(await readdir(path.join(box.root, "a/notes"))).toEqual([])
+  expect(await readdir(path.join(box.root, "b/notes"))).toEqual(["x"])
+  await rejects(invoke(box.root, "Do some work", "invented"), /Unexpected target question/)
+})
+
+test.if(process.platform === "linux")(
+  "rejects aliases, traversal, sibling roots and target swaps after approval",
+  async () => {
+    await using box = await fixture()
+    const external = path.join(box.outside, "sentinel")
+    await writeFile(external, "untouched")
+    await symlink(box.outside, path.join(box.root, "alias"))
+    await link(external, path.join(box.root, "hardlink"))
+    for (const target of [external, "../sibling/sentinel", "alias/sentinel", "hardlink"]) {
+      await rejects(bind(box.root, "write", target))
+      await rejects(readable(box.root, target))
+      await rejects(openReadable(box.root, target))
+    }
+    await mkdir(path.join(box.root, "parent"))
+    await rejects(
+      invoke(box.root, "Create a folder parent/new", "parent/new", {
+        ask: (req) =>
+          Effect.promise(async () => {
+            if (req.permission !== "bash") return
+            await rename(path.join(box.root, "parent"), path.join(box.root, "old"))
+            await symlink(box.outside, path.join(box.root, "parent"))
+          }),
+      }),
+      /changed/,
+    )
+    expect(await readdir(box.outside)).toEqual(["sentinel"])
+    expect(await readFile(external, "utf8")).toBe("untouched")
+  },
+)
+
+test.if(process.platform === "linux")(
+  "create excludes overwrites and stale writes cannot replace another approved edit",
+  async () => {
+    await using box = await fixture()
+    await invoke(box.root, "Create file note", "note", {}, "write")
+    const original = await stat(path.join(box.root, "note"), { bigint: true })
+    const identical = await invoke(box.root, "Write file note", "note", {}, "write")
+    expect(identical.metadata).toMatchObject({ unchanged: true, confirmedExistingContent: true })
+    expect(identical.output).toStartWith("No change.")
+    expect((await stat(path.join(box.root, "note"), { bigint: true })).ino).toBe(original.ino)
+    await rejects(
+      invoke(
+        box.root,
+        "Write file note",
+        "note",
+        {
+          ask: () => Effect.promise(() => writeFile(path.join(box.root, "note"), "concurrent change")),
+        },
+        "write",
+      ),
+      /changed/,
+    )
+    expect(await readFile(path.join(box.root, "note"), "utf8")).toBe("concurrent change")
+    await rejects(invoke(box.root, "Create file note", "note", {}, "write"), /exists/)
+    await rejects(
+      invoke(box.root, "Write file note", "note", { filesystem: { read: () => false } }, "write"),
+      /read policy/,
+    )
+    await using first = await bind(box.root, "edit", "note")
+    await using second = await bind(box.root, "write", "note")
+    await first.commit(Buffer.from("new"))
+    await rejects(second.commit(Buffer.from("stale")), /changed/)
+    expect(await readdir(box.root)).toEqual(["note"])
+    expect(await readFile(path.join(box.root, "note"), "utf8")).toBe("new")
+    expect(await candidates(box.root, { operation: "mkdir", leaf: "x", parent: "missing" })).toEqual([])
+    await mkdir(path.join(box.root, "nested"))
+    await writeFile(path.join(box.root, "nested/note"), "other")
+    expect(await candidates(box.root, { operation: "write", leaf: "note" })).toEqual(["nested/note", "note"])
+    await using file = await openReadable(box.root, path.join(box.root, "note"))
+    expect(await file.readFile("utf8")).toBe("new")
+  },
+)
+
+test("a process sees the read-only fixture or fails before its command runs", async () => {
+  await using box = await fixture()
+  await writeFile(path.join(box.root, "input"), "fixture")
+  const supported =
+    process.platform === "linux" &&
+    (!!process.env.SOVEREIGN_WORKSPACE_SOCKET || backendSupport({ mode: "deny", allowedHosts: [] }).available)
+  const exec = async (cmd: string) => {
+    await using dir = await directory(box.root)
+    return await run(dir, { op: "bash", command: cmd }, AbortSignal.timeout(5000), "session")
+  }
+  if (supported) {
+    expect((await exec("cat input")).output.trim()).toBe("fixture")
+    expect((await exec("mkdir output")).exit).not.toBe(0)
+    expect((await exec("sh -c 'mkdir output'")).exit).not.toBe(0)
+  } else {
+    await rejects(exec("mkdir output"))
+  }
+  expect(await readdir(box.root)).toEqual(["input"])
+  expect(await readdir(box.outside)).toEqual([])
+})
+
+test.if(process.platform === "linux")(
+  "process projection excludes external aliases and read-denied files",
+  async () => {
+    await using box = await fixture()
+    await writeFile(path.join(box.outside, "sentinel"), "external")
+    await link(path.join(box.outside, "sentinel"), path.join(box.root, "linked"))
+    await symlink(box.outside, path.join(box.root, "external"))
+    await writeFile(path.join(box.root, "input"), "snapshot")
+    await writeFile(path.join(box.root, "secret"), "hidden")
+    await using dir = await directory(box.root)
+    await using stage = await projection(dir, AbortSignal.timeout(5000), (file) => path.basename(file) !== "secret")
+    const staged = `/proc/self/fd/${stage.handle.fd}`
+    expect(await readdir(staged)).toEqual(["input"])
+    await writeFile(path.join(box.root, "input"), "changed")
+    expect(await readFile(path.join(staged, "input"), "utf8")).toBe("snapshot")
+  },
+)
+
+test.if(process.platform === "linux" && (!!process.env.SOVEREIGN_WORKSPACE_SOCKET || !!process.env.KILO_BWRAP_PATH))(
+  "confined commands and children have private scratch, no sockets or nested user namespaces and zero capabilities",
+  async () => {
+    await using box = await fixture()
+    await mkdir(path.join(box.root, ".git"))
+    await writeFile(path.join(box.root, ".git/config"), "private")
+    await writeFile(path.join(box.outside, "sentinel"), "outside")
+    await symlink(box.outside, path.join(box.root, "alias"))
+    await writeFile(path.join(box.root, "denied"), "read policy")
+    const scratch = "scratch-" + crypto.randomUUID()
+    await using dir = await directory(box.root)
+    const cmd = [
+      "set -eu",
+      `test ! -e .git && test ! -e alias && test ! -e denied && test ! -e ${box.outside}/sentinel`,
+      `printf private > /tmp/${scratch} && test "$(cat /tmp/${scratch})" = private`,
+      "if sh -c 'touch blocked'; then exit 1; fi",
+      "if unshare --user true; then exit 2; fi",
+      "grep -Eq '^CapEff:[[:space:]]*0+$' /proc/self/status",
+      "grep -Eq '^Seccomp:[[:space:]]*2$' /proc/self/status",
+      "grep -Eq '^NoNewPrivs:[[:space:]]*1$' /proc/self/status",
+      "python3 - <<'PYTHON'",
+      "import socket, errno",
+      "for family in (socket.AF_INET, socket.AF_INET6, socket.AF_UNIX):",
+      "    try: socket.socket(family)",
+      "    except OSError as exc: assert exc.errno == errno.EPERM, exc",
+      "    else: raise AssertionError(family)",
+      "PYTHON",
+      "echo verified",
+    ].join("\n")
+    const result = await run(
+      dir,
+      { op: "bash", command: cmd },
+      AbortSignal.timeout(10000),
+      "session",
+      (file) => !file.endsWith("/denied"),
+    )
+    expect(result).toMatchObject({ exit: 0 })
+    expect(result.output).toContain("verified")
+    expect(await Bun.file(path.join(tmpdir(), scratch)).exists()).toBe(false)
+    expect(await Bun.file(path.join(box.root, "blocked")).exists()).toBe(false)
+    expect(await readFile(path.join(box.outside, "sentinel"), "utf8")).toBe("outside")
+    await rejects(directory(box.root, ".git"), /Protected/)
+  },
+)
+
+test.if(process.platform === "linux")("a content-bearing create request cannot approve a different file", async () => {
+  await using box = await fixture()
+  const prompt = "Use the write tool to create expected.txt in this workspace with exactly hello."
+  await rejects(
+    invoke(
+      box.root,
+      prompt,
+      "wrong.txt",
+      { filesystem: { choose: () => Effect.succeed("Authorize this target") } },
+      "write",
+    ),
+    /requested target expected.txt/,
+  )
+  await rejects(
+    invoke(box.root, prompt, "expected.txt", { filesystem: { choose: () => Effect.succeed("Deny") } }, "write"),
+    /denied/,
+  )
+  expect(await readdir(box.root)).toEqual([])
+})
+
+test("Windows spelling and containment are checked before normalization", () => {
+  const root = "C:/work/project"
+  for (const target of [
+    "../other",
+    "C:/WORK/project/file",
+    "C:/work/project-other/file",
+    "D:/other/file",
+    "C:relative",
+    "/drive-root",
+    "\\\\server\\share",
+    "//?/C:/work/project/file",
+    "//./GLOBALROOT",
+    "file:stream",
+    "dir./file",
+    "dir /file",
+    "aux.txt",
+    "LPT¹.txt",
+    "old~1",
+    "dir/nul",
+    "file*",
+  ])
+    expect(() => windowsRelative(root, target)).toThrow()
+  expect(windowsRelative(root, "C:/work/project/sub/file")).toBe("sub\\file")
+  expect(windowsRelative(root, "sub/file")).toBe("sub\\file")
+  expect(() => windowsRelative("C:/", "one")).toThrow()
+  expect(() => windowsRelative("//server/share", "one")).toThrow()
+})
+
+const supported = ["linux", "win32"].includes(process.platform)
+
+test("deletion requires an explicit type and preserves the complete target", () => {
+  expect(intent("delete directory test_6")).toEqual({ operation: "rmdir", leaf: "test_6", parent: undefined })
+  expect(intent("remove file a/..")?.leaf).toBe("a/..")
+  expect(intent("delete file note.")?.leaf).toBe("note.")
+  for (const text of [
+    "do not remove file one",
+    "delete one",
+    "delete file one and two",
+    "delete file one. Verify it exists.",
+  ])
+    expect(intent(text)).toBeUndefined()
+})
+
+test.if(supported)("removal binds the requested operation, parent and leaf before approval", async () => {
+  await using box = await fixture()
+  const parent = path.join(box.root, "nested")
+  await mkdir(parent)
+  await writeFile(path.join(parent, "one"), "keep")
+  await writeFile(path.join(parent, "two"), "keep")
+  const task = "Delete file one under nested"
+  await rejects(invoke(box.root, task, "two", {}, "unlink"), /target two differs from the requested target nested\/one/)
+  await rejects(invoke(box.root, task, "one", {}, "rmdir"), /operation differs/)
+  await rejects(invoke(box.root, task, "one", {}, "write"), /operation differs/)
+  await rejects(invoke(box.root, "Delete file missing", "missing", {}, "unlink"), /No matching target/)
+  await rejects(invoke(box.root, "some model prose", "nested/one", {}, "unlink"), /target question/)
+  await rejects(invoke(box.root, task, "one", { abort: AbortSignal.abort() }, "unlink"))
+  for (const permission of ["unlink", "edit", "bash"]) {
+    await rejects(
+      invoke(
+        box.root,
+        task,
+        "one",
+        {
+          ask: (req) => (req.permission === permission ? Effect.die(new Error("Denied")) : Effect.void),
+        },
+        "unlink",
+      ),
+      /Denied/,
+    )
+  }
+  expect((await readdir(parent)).sort()).toEqual(["one", "two"])
+  const result = await invoke(box.root, task, "one", {}, "unlink")
+  expect(result.metadata).toMatchObject({ operation: "unlink", filepath: path.join(parent, "one") })
+  expect(await readdir(parent)).toEqual(["two"])
+})
+
+test.if(supported)("refuses nonempty directories, roots, protected entries, links and wrong types", async () => {
+  await using box = await fixture()
+  await mkdir(path.join(box.root, "box"))
+  await mkdir(path.join(box.root, ".git"))
+  await writeFile(path.join(box.root, "box", "child"), "inside")
+  const sentinel = path.join(box.outside, "sentinel")
+  await writeFile(sentinel, "outside")
+  await link(sentinel, path.join(box.root, "hard"))
+  await symlink(box.outside, path.join(box.root, "alias"), process.platform === "win32" ? "junction" : "dir")
+  for (const [op, name] of [
+    ["rmdir", "."],
+    ["rmdir", ".git"],
+    ["rmdir", "box"],
+    ["unlink", "box"],
+    ["rmdir", "box/child"],
+    ["unlink", "hard"],
+    ["rmdir", "alias"],
+    ["unlink", "alias/sentinel"],
+    ["unlink", sentinel],
+    ["unlink", "../sibling/sentinel"],
+  ] as const)
+    await rejects(bind(box.root, op, name))
+  if (process.platform === "win32") await rejects(bind(box.root, "rmdir", ".GIT"))
+  expect(await readFile(sentinel, "utf8")).toBe("outside")
+  expect(await readFile(path.join(box.root, "box", "child"), "utf8")).toBe("inside")
+})
+
+test.if(supported)("a removal cannot follow a replacement while permission is pending", async () => {
+  await using box = await fixture()
+  const parent = path.join(box.root, "nested")
+  const leaf = path.join(parent, "note")
+  await mkdir(parent)
+  await writeFile(leaf, "original")
+  await using binding = await bind(box.root, "unlink", "nested/note")
+  if (process.platform === "win32") {
+    await rejects(rename(leaf, path.join(parent, "old")))
+    await rejects(rename(parent, path.join(box.root, "moved")))
+    await rejects(writeFile(leaf, "new"))
+  } else {
+    await rename(leaf, path.join(parent, "old"))
+    await writeFile(leaf, "replacement")
+    await rejects(binding.commit(), /changed/)
+    expect(await readFile(leaf, "utf8")).toBe("replacement")
+  }
+  await mkdir(path.join(parent, "empty"))
+  await using dir = await bind(box.root, "rmdir", "nested/empty")
+  await writeFile(path.join(parent, "empty", "keep"), "keep")
+  await rejects(dir.commit())
+  expect(await readdir(path.join(parent, "empty"))).toEqual(["keep"])
+})
+
+test.if(process.platform === "linux")(
+  "preserves a substituted name during native capture and leaves no staging entry",
+  async () => {
+    await using box = await fixture()
+    const leaf = path.join(box.root, "note")
+    await writeFile(leaf, "original")
+    await using file = await open(leaf)
+    await using parent = await directory(box.root)
+    await rename(leaf, path.join(box.root, "old"))
+    await writeFile(leaf, "substitution")
+    const { capture } = await import("@/kilocode/sovereign/linux-removal")
+    await rejects(
+      capture(parent.handle, file, "note", "unlink", async () => {}),
+      /changed/,
+    )
+    expect((await readdir(box.root)).sort()).toEqual(["note", "old"])
+    expect(await readFile(leaf, "utf8")).toBe("substitution")
+    expect(await file.readFile("utf8")).toBe("original")
+  },
+)

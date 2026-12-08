@@ -1,3 +1,5 @@
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
+import { readable } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import path from "path"
 import { Effect } from "effect"
 import { InstanceState } from "@/effect/instance-state"
@@ -28,6 +30,11 @@ export const assertExternalDirectoryEffect = Effect.fn("Tool.assertExternalDirec
 ) {
   if (!target) return false
 
+  if (sovereign) { // kilocode_change start
+    const root = yield* InstanceState.directory
+    yield* Effect.promise(() => readable(root, target))
+    return false
+  } // kilocode_change end
   if (options?.bypass) return false
 
   const ins = yield* InstanceState.context

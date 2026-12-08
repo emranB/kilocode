@@ -43,6 +43,7 @@ export const ReplyBody = Schema.Struct({
   message: Schema.optional(Schema.String),
   // kilocode_change - set by clients when a human answered the prompt; the server refuses machine approvals of skill-shell batches
   interactive: Schema.optional(Schema.Boolean),
+  decisionSource: Schema.optional(Schema.Literal("policy")), // kilocode_change - explicit origin of an operator policy refusal
 }).annotate({
   identifier: "PermissionReplyBody",
 })
@@ -66,6 +67,6 @@ export type ReplyInput = typeof ReplyInput.Type
 const Asked = define({ type: "permission.asked", schema: Request.fields })
 const Replied = define({
   type: "permission.replied",
-  schema: { sessionID: SessionID, requestID: ID, reply: Reply },
+  schema: { sessionID: SessionID, requestID: ID, reply: Reply, decisionSource: Schema.optional(Schema.Literal("policy")) }, // kilocode_change
 })
 export const Event = { Asked, Replied, Definitions: inventory(Asked, Replied) }
