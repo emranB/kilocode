@@ -35,7 +35,7 @@ export async function inspectCModule(file: string, source: string, proposal: str
   }
 }
 
-export type NativeFunctionScope = { start: number; end: number; lines: Set<number>; guards: number[] }
+export type NativeFunctionScope = { name: string; signature:string; start: number; end: number; lines: Set<number>; guards: number[] }
 
 // Keep model proposals inside the single parsed body that emitted the public diagnostic.
 export async function nativeFunctionScope(file: string, source: string, failures: ReadonlySet<number>) {
@@ -60,7 +60,10 @@ export async function nativeFunctionScope(file: string, source: string, failures
         }
       }
     }
-    return { start:body.startIndex, end:body.endIndex, lines, guards:[...guards] } satisfies NativeFunctionScope
+    const fn = body.parent
+    const name = fn?.childForFieldName("declarator")?.descendantsOfType("identifier")[0]?.text
+    if (!fn || !name) return
+    return { name, signature:source.slice(fn.startIndex,body.startIndex).trim(), start:body.startIndex, end:body.endIndex, lines, guards:[...guards] } satisfies NativeFunctionScope
   } finally {
     tree?.delete()
     language.parser.delete()
@@ -78,7 +81,17 @@ export async function nativeBodyAlternatives(file: string, source: string, scope
   try {
     for (const value of parsed.bodies) {
       if (typeof value !== "string" || value.length > 16_000) continue
-      const body = value.trim()
+      let body = value.trim()
+      if (!body.startsWith("{")) {
+        const parsed = language.parser.parse(body)
+        try {
+          const children = parsed?.rootNode.namedChildren.filter(node => node?.type !== "comment")
+          const fn = children?.length === 1 && children[0]?.type === "function_definition" ? children[0] : undefined
+          const name = fn?.childForFieldName("declarator")?.descendantsOfType("identifier")[0]?.text
+          if (parsed?.rootNode.hasError || name !== scope.name) continue
+          body = fn?.childForFieldName("body")?.text ?? ""
+        } finally { parsed?.delete() }
+      }
       if (!body.startsWith("{") || !body.endsWith("}")) continue
       const candidate = source.slice(0,scope.start) + body + source.slice(scope.end)
       if (candidate === source || seen.has(candidate)) continue
@@ -99,4 +112,44 @@ export async function nativeBodyAlternatives(file: string, source: string, scope
     language.parser.delete()
     language.query.delete()
   }
+}
+
+// Read only operator-pinned, policy-readable siblings that implement a declaration
+// from a quoted header included by the approved target. Never expose a verifier's main.
+export async function nativePublicApi(file:string, source:string, pinned:Record<string,string>, read:(relative:string)=>Promise<string|undefined>) {
+  if (!/\.(?:cpp|cxx|cc)$/i.test(file)) return
+  const prefix = file.includes("/") ? file.slice(0,file.lastIndexOf("/")+1) : ""
+  const headers = [...source.matchAll(/^\s*#include\s*"([A-Za-z0-9_.-]+\.(?:h|hh|hpp|hxx))"/gm)]
+    .map(match => prefix + match[1]).filter(name => Object.hasOwn(pinned,name)).slice(0,4)
+  if (!headers.length) return
+  const declarations = (await Promise.all(headers.map(read))).filter((text): text is string => !!text && text.length<8000).join("\n")
+  if (!declarations) return
+  const language = (await loadRequiredLanguageParsers([file])).cpp
+  if (!language) return
+  const definitions:string[]=[]
+  let incomplete = false
+  try {
+    const original = language.parser.parse(source)
+    try {
+      const bodies = original?.rootNode.descendantsOfType("function_definition").map(fn => fn?.childForFieldName("body"))
+      incomplete = !!bodies?.length && bodies.every(body => {
+        const statements = body?.namedChildren.filter(node => node?.type!=="comment")
+        return statements?.length === 1 && statements[0]?.type === "throw_statement"
+      })
+    } finally { original?.delete() }
+    const siblings = Object.keys(pinned).filter(name => name.startsWith(prefix) && !name.slice(prefix.length).includes("/") && /\.(?:cc|cpp|cxx)$/i.test(name)).slice(0,6)
+    for (const name of siblings) {
+      const text = await read(name)
+      if (!text || text.length>24_000 || !headers.some(header => text.includes('"'+header.slice(prefix.length)+'"'))) continue
+      const tree = language.parser.parse(text)
+      try {
+        for (const fn of tree?.rootNode.descendantsOfType("function_definition") ?? []) {
+          const id = fn?.childForFieldName("declarator")?.descendantsOfType("identifier")[0]?.text
+          if (fn && id && id!=="main" && /^[A-Za-z_]\w*$/.test(id) && new RegExp("\\b"+id+"\\s*\\(").test(declarations) &&
+              fn.text.length<=2000 && definitions.join("\n").length+fn.text.length<5600) definitions.push(fn.text)
+        }
+      } finally { tree?.delete() }
+    }
+    return {declarations,definitions,incomplete}
+  } finally {language.parser.delete();language.query.delete()}
 }

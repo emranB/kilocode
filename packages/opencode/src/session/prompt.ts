@@ -1,4 +1,4 @@
-import { nativeFunctionScope, nativeBodyAlternatives, type NativeFunctionScope } from "@/kilocode/sovereign/module-fragment"
+import { nativePublicApi, nativeFunctionScope, nativeBodyAlternatives, type NativeFunctionScope } from "@/kilocode/sovereign/module-fragment"
 import { registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
 import { receipt } from "@/kilocode/session/local-read" // kilocode_change
 import { intent, readable, removal } from "@/kilocode/sovereign/filesystem" // kilocode_change
@@ -1724,6 +1724,7 @@ export const layer = Layer.effect(
       const failedProposals = new Map<string,string>()
       let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations} | undefined
       const tracedBranches = new Map<string,Set<number>>()
+      const nativeApis = new Map<string,Awaited<ReturnType<typeof nativePublicApi>>>()
       let nativeFailure: {tree:string;file:string;source:string;sites:ReadonlySet<number>;scope?:NativeFunctionScope} | undefined
       let privateCheck: {token:string;tree:string;file:string;sha:string;source:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
       const privateChecks = new Map<string,number>()
@@ -2839,7 +2840,18 @@ export const layer = Layer.effect(
           if (!localComparison && !localWrite && rewrite && focusedInput && repairContext?.source !== undefined && tools.write) {
             const current = yield* Effect.promise(() => captureFile(ctx.directory, path.relative(ctx.directory, rewrite), false).catch(() => undefined))
             if (current?.file && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
-              const completeCandidate = completeCandidatePending
+              if (/\.(?:cc|cpp|cxx)$/i.test(rewrite) && immutableInputs && !nativeApis.has(rewrite)) {
+                const relative = path.relative(ctx.directory,rewrite)
+                const api = yield* Effect.promise(() => nativePublicApi(relative,repairContext.original ?? current.content!,immutableInputs,async name => {
+                  if (!canReadDeclaration(path.resolve(ctx.directory,name))) return
+                  const file = await captureFile(ctx.directory,name,false)
+                  return file.file?.sha === immutableInputs[name] ? file.content ?? undefined : undefined
+                }).catch(() => undefined))
+                nativeApis.set(rewrite,api)
+              }
+              const nativeApi = nativeApis.get(rewrite)
+              const freshNative = !attempt && nativeApi?.incomplete && repairContext.original === repairContext.source
+              const completeCandidate = completeCandidatePending || freshNative
               const draft = !completeCandidate && rejectedDraft?.file === rewrite && rejectedDraft.hash === current.file.sha ? rejectedDraft : undefined
               rejectedDraft = undefined
               const draftLines = draft?.text.split(/\r?\n/) ?? []
@@ -2894,10 +2906,10 @@ export const layer = Layer.effect(
               const anchors = !completeCandidate && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus)) ? exactSourceAnchors(current.content!,trace ?? fault ?? (traced && branchExits ? branchExits : branchExits ? new Set([...branchExits,...(diagnosisFocus ?? [])]) : diagnosisFocus)) : undefined
               const comparison = !!(repeat && anchors?.length && proof && immutableInputs && allowedTest && comparisons < (versionDecision ? 6 : 4) && (privateChecks.get(proof.tree) ?? 0)<2)
               const bodyComparison = comparison ? nativeScope : undefined
-              const bodyInput = bodyComparison && JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                sourceFile:path.relative(ctx.directory,rewrite),currentSource:observedSource,executedExceptionLines:[...nativeSites!],
-                enclosingConditionalLines:bodyComparison.guards,latestPublicCheck:normalizedCheck,diagnosis,
-                instruction:"Produce up to three distinct complete replacement bodies for this one C++ function. Include the outer braces. Its signature, helpers and every other function stay fixed. For each branch trace when the documented calls succeed and when they must reject. Check loop progress, ordering and every output case against the public requirements. Supply actual implementation code; the host verifies each complete proposal separately."})
+              const bodyInput = bodyComparison && JSON.stringify({request:taskText,
+                sourceFile:path.relative(ctx.directory,rewrite),requiredSignature:bodyComparison.signature,publicRequirements:repairContext.documents,publicApi:nativeApi,
+                publicFailure:normalizedCheck?.split("\n").slice(0,4).join("\n"),
+                instruction:"Independently implement this function from the immutable requirements, declarations and helper definitions. Derive the input representation from each helper return and its field definitions. Derive the output representation separately from the output contract. Count exactly the events named in the contract. Give up to three distinct complete function bodies enclosed in braces, with no surrounding explanation. Preserve the declared signature."})
               const decisionInput = comparison && versionDecision && decisionGroups?.length && proof?.sqliteSchema ? JSON.stringify({
                 sourceFile:path.relative(ctx.directory,rewrite),executedCode:observedSource,publicFailure:normalizedCheck,
                 documentedBehavior:versionDecisionExamples(versionDecision,proof.sqliteSchema),
@@ -2911,11 +2923,14 @@ export const layer = Layer.effect(
                 file:path.relative(ctx.directory,rewrite),source:numbered,documentedInput:inputContract,requiredFailure:expectedFailure,universalValidation:validation,latestPublicCheck:normalizedCheck,diagnosis:inputContract && !expectedFailure ? {sourceLines:diagnosis?.lines} : diagnosis,reportedSourceLine:fault,
                 instruction:(!hasCandidate ? "Implement the incomplete source at its current location. Preserve the working functions and public entry points around it. " : "") + "Repair the first failing public case with the smallest change that corrects its cause. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
               const strongest = completeCandidate ? bestPublic.get(rewrite) : undefined
-              const completeInput = completeCandidate && JSON.stringify({request:taskText,publicReferences:repairContext.context,
+              const completeInput = completeCandidate && (nativeApi?.incomplete ? JSON.stringify({request:taskText,
+                publicRequirements:repairContext.documents,publicApi:nativeApi,originalInterface:repairContext.original,
+                publicFailure:freshNative ? undefined : normalizedCheck?.split("\n").slice(0,5).join("\n"),
+                instruction:"Implement the originally declared C++ functions from their requirements and the supplied API definitions. Derive input representations from helper return values, parameters and fields. Derive output representations separately. Determine which events count toward completion from the documented contract. Produce a complete source file containing the original includes and every original function. Keep the implementation concise."}) : JSON.stringify({request:taskText,publicReferences:repairContext.context,
                 file:path.relative(ctx.directory,rewrite),originalInterface:repairContext.original,documentedInput:inputContract,requiredFailure:expectedFailure,universalValidation:validation,currentImplementation:current.content,latestPublicCheck:normalizedCheck,
                 preserve:strongest && {originalPublicCommandPassed:strongest.baselinePassed,compiledToPublicAssertion:strongest.runtime,
                   verifiedSupplemental:strongest.supplemental,remainingUnitCases:strongest.cases},
-                previousProposal:rejectedSource || undefined,instruction:"The local patch attempts did not yield a working change. Return the complete corrected implementation as sourceCode. Use the original public declarations and the actual public calls. Preserve behavior that passed. Keep the implementation concise and complete; omit explanatory comments."})
+                previousProposal:rejectedSource || undefined,instruction:"The local patch attempts did not yield a working change. Return the complete corrected implementation as sourceCode. Use the original public declarations and the actual public calls. Preserve behavior that passed. Keep the implementation concise and complete; omit explanatory comments."}))
               completeCandidatePending = false
               checkedProposals.set(rewrite, attempt + 1)
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },

@@ -1,5 +1,5 @@
 import { tracedVersionDecision, versionDecisionGroups, proposedVersionDecisions, versionDecisionSchema, versionDecisionExamples, sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
-import { inspectCModule, nativeFunctionScope, nativeBodyAlternatives } from "@/kilocode/sovereign/module-fragment"
+import { inspectCModule, nativePublicApi, nativeFunctionScope, nativeBodyAlternatives } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
@@ -454,10 +454,22 @@ test("C++ replacements retain a selected stub's outer brace and bind alternative
   expect(scope?.guards).toEqual([3])
   expect(scope?.lines.has(1)).toBe(false)
   const fixed = "{\n  if (flag) throw std::runtime_error(\"Bad value\");\n  return 4;\n}"
+  expect(await nativeBodyAlternatives("unit.cpp",text,scope!,JSON.stringify({bodies:["int convert(bool flag) "+fixed,"int unrelated() {}"]}),new Set()))
+    .toEqual(["void previous() {}\nint convert(bool flag) "+fixed+"\nvoid later() {}\n"])
+
   expect(await nativeBodyAlternatives("unit.cpp",text,scope!,JSON.stringify({bodies:[fixed,fixed,"{} void extra() {}"]}),new Set()))
     .toEqual(["void previous() {}\nint convert(bool flag) "+fixed+"\nvoid later() {}\n"])
   const stub = 'void run() {\n  throw std::runtime_error("implement me");\n}\n'
   const edit = (body:string) => JSON.stringify({regions:[{startLine:2,endLine:3,sourceCode:body}]})
   expect(checkedRegionContent(stub,edit("  if (ok) {\n    work();\n  }"),"unit.cpp")).toBe('void run() {\n  if (ok) {\n    work();\n  }\n}\n')
   expect(checkedRegionContent(stub,edit("  work();\n}"),"unit.cpp")).toBe('void run() {\n  work();\n}\n')
+})
+
+test("native recovery sees only pinned project implementations of the included public API", async () => {
+  const files:Record<string,string> = {"api.hpp":"int read_value();", "helper.cpp":'#include "api.hpp"\nint read_value() { return 7; }\nint main(){return 3;}',
+    "private.cpp":'#include "api.hpp"\nint read_value() { return 8; }'}
+  const api=await nativePublicApi("unit.cpp",'#include "api.hpp"\nvoid run(){ throw std::logic_error("TODO"); }',
+    {"api.hpp":"h","helper.cpp":"c"},async name=>files[name])
+  expect(api?.incomplete).toBe(true)
+  expect(api?.definitions).toEqual(["int read_value() { return 7; }"])
 })
