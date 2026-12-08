@@ -7,7 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1720,6 +1720,7 @@ export const layer = Layer.effect(
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
+      const sourceDiagnoses = new Map<string, ReturnType<typeof checkedDiagnosis>>()
       const checkedProposals = new Map<string, number>()
       let rewriteFile: string | undefined
       let rewriteTries = 0
@@ -2787,15 +2788,41 @@ export const layer = Layer.effect(
               const draftLines = draft?.text.split(/\r?\n/) ?? []
               const draftInput = draft && "The language parser rejected your proposed source before it was saved. Repair the syntax in this draft. Return replacement source lines at their original line numbers. Preserve all other lines.\n" +
                 JSON.stringify({ error: draft.error, lines: draftLines.map((source, index) => ({ line: index + 1, source })).filter(row => Math.abs(row.line - draft.line) <= 8) })
+              const lines = current.content!.split(/\r?\n/)
+              const diagnosisKey = [rewrite, current.file.sha, checkDiagnostic].join("\n")
+              const hasCandidate = !!lastEdit && attempt > 0
+              const fault = checkedRuntimeLine(ctx.directory, rewrite, checkDiagnostic ?? "")
+              const numbered = lines.map((source, index) => [index + 1, source])
+              const normalizedCheck = checkDiagnostic?.replaceAll(ctx.directory + "/", "")
+              if (!draft && hasCandidate && !sourceDiagnoses.has(diagnosisKey) && sourceDiagnoses.size < 10) {
+                const result = yield* handle.process({ recoveryThinking, checkedSourceResponse:true,
+                  agent:{...agent,temperature:agent.temperature ?? 0},sessionID,model,user:{...lastUser,model:selection},
+                  permission: KiloSessionPrompt.guardPermissions({agent,session}),system:[...system,
+                    "Diagnose the reported public check against the source. Identify the specific failing invocation, the intended public behavior, and the source statements that must change. Preserve successful calls. Constrain the diagnosis to available requirements and evidence."],
+                  tools:{},messages:[{role:"user",content:JSON.stringify({request:taskText,project:repairContext.context,
+                    sourceFile:path.relative(ctx.directory,rewrite),currentSource:numbered,publicFailure:normalizedCheck,reportedSourceLine:fault})}],
+                  scopedEditSchema:checkedDiagnosisSchema(lines.length),
+                })
+                if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
+                const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service,database))
+                sourceDiagnoses.set(diagnosisKey, result !== "compact" && handle.message.finish === "stop" ? checkedDiagnosis(visibleText(parts),lines.length) : undefined)
+                actionRetry = "Use the public diagnosis to repair the current source and rerun its public check."
+                return "continue" as const
+              }
+              const diagnosis = sourceDiagnoses.get(diagnosisKey)
+              const localRegions = !draft && hasCandidate && (diagnosis || fault) && attempt % 5 !== 4
+              const regionInput = localRegions ? JSON.stringify({request:taskText,publicReferences:repairContext.context,
+                file:path.relative(ctx.directory,rewrite),source:numbered,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
+                instruction:"Repair the cause using the current implementation. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
               checkedProposals.set(rewrite, attempt + 1)
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...system, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program."], tools: {},
-                messages: [{ role: "user", content: (draftInput ?? focusedInput) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
-                scopedEditSchema: draft ? draftCorrectionSchema(draft.line, draftLines.length) : checkedProposalSchema(patchCurrent),
+                messages: [{ role: "user", content: (draftInput ?? regionInput ?? focusedInput) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                scopedEditSchema: draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(patchCurrent),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
-              const content = draft ? correctDraft(draft.text, visibleText(parts), draft.line) : checkedProposalContent(visibleText(parts), current.content!, patchCurrent)
+              const content = draft ? correctDraft(draft.text, visibleText(parts), draft.line) : localRegions ? checkedRegionContent(current.content!,visibleText(parts)) : checkedProposalContent(visibleText(parts), current.content!, patchCurrent)
               if (answer !== "compact" && handle.message.finish === "stop" && content) {
                 checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
                 return "continue" as const

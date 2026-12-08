@@ -3,7 +3,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -222,4 +222,13 @@ test("a rejected draft correction can only change specific lines near its parser
   const source = "def value():\n    return max(2, 3\n"
   expect(correctDraft(source, JSON.stringify({replacements:[{line:2,source:"    return max(2, 3)"}]}),2)).toBe("def value():\n    return max(2, 3)\n")
   expect(correctDraft(source, JSON.stringify({replacements:[{line:20,source:"pass"}]}),2)).toBeUndefined()
+})
+
+test("public fault locations and diagnosed source regions stay bound to the editable file", () => {
+  const source = "one\ntwo\nthree\n"
+  const input = (regions: unknown[]) => JSON.stringify({regions})
+  expect(checkedRuntimeLine(cwd,path.join(cwd,"table.py"),'File "caller.py", line 8\nFile "table.py", line 2')).toBe(2)
+  expect(checkedDiagnosis('{"cause":"wrong guard","intended":"idempotence","lines":[5]}', 3)).toBeUndefined()
+  expect(checkedRegionContent(source,input([{startLine:2,endLine:2,sourceCode:"changed"}]))).toBe("one\nchanged\nthree\n")
+  expect(checkedRegionContent(source,input([{startLine:1,endLine:2,sourceCode:"x"},{startLine:2,endLine:3,sourceCode:"y"}]))).toBeUndefined()
 })

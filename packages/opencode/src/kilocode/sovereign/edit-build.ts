@@ -188,3 +188,54 @@ export function draftCorrectionSchema(line: number, length: number): JSONSchema7
       properties: { line: { type: "integer", minimum: Math.max(1,line-8), maximum: Math.min(length,line+8) }, source: { type: "string" } } } },
   } }
 }
+
+export function checkedRuntimeLine(root: string, target: string, diagnostic: string) {
+  let line: number | undefined
+  for (const match of diagnostic.matchAll(/File "([^"\n]+)", line (\d+)|(?:^|\s)([^\s:]+):(\d+):\d+: (?:runtime error|(?:fatal )?error):/gm)) {
+    if (path.resolve(root, match[1] ?? match[3]) === target) line = Number(match[2] ?? match[4])
+  }
+  return line
+}
+
+type PublicDiagnosis = { cause: string; lines: number[]; intended: string }
+export function checkedDiagnosisSchema(lines: number): JSONSchema7 {
+  return { type:"object", additionalProperties:false, required:["intended","cause","lines"], properties:{
+    intended:{type:"string"}, cause:{type:"string"}, lines:{type:"array", minItems:1, maxItems:4,
+      items:{type:"integer",minimum:1,maximum:lines}},
+  } }
+}
+
+export function checkedDiagnosis(response: string, count: number): PublicDiagnosis | undefined {
+  let value
+  try { value = JSON.parse(response) } catch { return }
+  if (typeof value?.cause !== "string" || typeof value.intended !== "string" || !Array.isArray(value.lines) ||
+      !value.lines.length || value.lines.length > 4 || !value.lines.every((line: unknown) => typeof line === "number" && Number.isInteger(line) && line >= 1 && line <= count)) return
+  return { intended:value.intended.slice(0,600), cause:value.cause.slice(0,900), lines:value.lines }
+}
+
+export function checkedRegionsSchema(count: number): JSONSchema7 {
+  const line = { type:"integer" as const, minimum:1, maximum:count }
+  return {type:"object",required:["regions"],additionalProperties:false,properties:{regions:{type:"array",minItems:1,maxItems:4,items:{
+    type:"object",required:["startLine","endLine","sourceCode"],additionalProperties:false,
+    properties:{startLine:line,endLine:line,sourceCode:{type:"string"}},
+  }}}}
+}
+
+export function checkedRegionContent(source: string, response: string) {
+  let value
+  try { value = JSON.parse(response) } catch { return }
+  if (!Array.isArray(value?.regions) || !value.regions.length || value.regions.length > 4) return
+  const sep = source.includes("\r\n") ? "\r\n" : "\n"
+  const lines = source.split(sep)
+  let upper = lines.length + 1
+  for (const region of value.regions.slice().sort((a: any,b: any) => (b?.startLine ?? 0) - (a?.startLine ?? 0))) {
+    if (!region || !Number.isInteger(region.startLine) || !Number.isInteger(region.endLine) || region.startLine < 1 ||
+        region.endLine >= upper || region.endLine < region.startLine || region.endLine-region.startLine > 48 ||
+        typeof region.sourceCode !== "string" || region.sourceCode.length > 32000) return
+    upper = region.startLine
+    const replacement = region.sourceCode.replace(/\r?\n$/, "")
+    lines.splice(region.startLine-1,region.endLine-region.startLine+1,...(replacement ? replacement.split(/\r?\n/) : []))
+  }
+  const next = lines.join(sep)
+  if (next !== source && next.trim() && next.length <= 256000) return next
+}
