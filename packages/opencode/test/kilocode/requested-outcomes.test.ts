@@ -3,7 +3,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { checkedProposalContent, checkedRepairContext, publicSourcePaths, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -192,7 +192,7 @@ test("a source-bound checked correction is atomic, exact and may preserve the re
   expect(patch([{before:"false",after:"true"},{before:"absent",after:""}])).toBeUndefined()
   expect(checkedProposalContent('{"edits":[{"before":"x","after":"y"}]}', "xx", true)).toBeUndefined()
   expect(checkedProposalContent("invalid", source, false)).toBeUndefined()
-  expect(checkedProposalContent(JSON.stringify({sourceLines:["def value():","    return 2"]}), "old\n", false)).toBe("def value():\n    return 2\n")
+  expect(checkedProposalContent(JSON.stringify({sourceCode:"def value():\n    return 2\n"}), "old\n", false)).toBe("def value():\n    return 2\n")
   expect(checkedProposalContent(JSON.stringify({sourceLines:["one\ntwo"]}), "", false)).toBeUndefined()
 })
 
@@ -203,4 +203,23 @@ test("initial checked repair follows only project source paths and matching nati
   const material = "Read guide.md. " + cwd + "/checks/public.c:9. Outside /etc/private.py"
   expect(publicSourcePaths(cwd, material, [doc], {"guide.md":"doc"})).toEqual(["guide.md","checks/public.c","units.c","units.h"])
   expect(publicSourcePaths(cwd, material, [doc], {"guide.md":"changed"})).toEqual(["guide.md","checks/public.c"])
+})
+
+test("overflow verification requires a pinned public compiler caller and an observed C source", () => {
+  const caller = read("public.js","")
+  const doc = read("README.md","")
+  if (caller.state.status !== "completed" || doc.state.status !== "completed") throw new Error("fixture")
+  caller.state.metadata = {display:{sourceHash:"check", text:'spawnSync("cc", args)'}}
+  doc.state.metadata = {display:{sourceHash:"doc", text:"Avoid signed overflow for extreme inputs."}}
+  const parts = [caller,doc,read("logic.c","")]
+  const pins = {"public.js":"check","README.md":"doc"}
+  expect(requiresUndefinedBehaviorCheck(cwd,"node public.js","",parts,pins)).toBe(true)
+  expect(requiresUndefinedBehaviorCheck(cwd,"node public.js","",parts,{...pins,"public.js":"changed"})).toBe(false)
+  expect(requiresUndefinedBehaviorCheck(cwd,"node public.js","",parts.filter(x=>x!==doc),pins)).toBe(false)
+})
+
+test("a rejected draft correction can only change specific lines near its parser diagnostic", () => {
+  const source = "def value():\n    return max(2, 3\n"
+  expect(correctDraft(source, JSON.stringify({replacements:[{line:2,source:"    return max(2, 3)"}]}),2)).toBe("def value():\n    return max(2, 3)\n")
+  expect(correctDraft(source, JSON.stringify({replacements:[{line:20,source:"pass"}]}),2)).toBeUndefined()
 })

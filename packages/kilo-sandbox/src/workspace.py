@@ -675,7 +675,8 @@ def serve(sock, verify_only=False):
         if isinstance(req, dict) and req.get("op") == "verify":
             args = req.get("args")
             require(
-                req.keys() == {"op", "args", "projectedCwd"}
+                req.keys() in ({"op", "args", "projectedCwd"}, {"op", "args", "projectedCwd", "instrumentation"})
+                and ("instrumentation" not in req or req["instrumentation"] == "undefined-behavior")
                 and isinstance(args, list)
                 and 1 <= len(args) <= 32
                 and all(isinstance(x, str) and re.fullmatch(r"[a-zA-Z0-9@._/=+-]{1,240}", x) for x in args),
@@ -713,12 +714,21 @@ def serve(sock, verify_only=False):
             # cc resolves through /etc/alternatives, outside the tool projection.
             # Preserve this single system compiler name and its read-only headers.
             cc = Path("/usr/bin/cc").resolve()
-            if cc.parent == Path("/usr/bin") and cc.is_file() and Path("/usr/include").is_dir():
-                runtime.extend([
-                    "--ro-bind", "/usr/include", "/usr/include",
-                    "--symlink", str(cc), "/run/compiler/cc",
-                    "--setenv", "PATH", "/run/compiler:/run/toolchain/bin:/usr/bin:/bin",
-                ])
+            compiler_ready = cc.parent == Path("/usr/bin") and cc.is_file() and Path("/usr/include").is_dir()
+            instrument = req.get("instrumentation") == "undefined-behavior"
+            require(not instrument or compiler_ready, "The system C compiler is unavailable for undefined-behavior verification")
+            if compiler_ready:
+                runtime.extend(["--ro-bind", "/usr/include", "/usr/include"])
+                if instrument:
+                    # The wrapper is created outside the projected source, names a
+                    # trusted compiler, and forwards its arguments without parsing them.
+                    wrapper = Path(tmp) / "checked-cc"
+                    wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(str(cc)) + ' -fsanitize=undefined -fno-sanitize-recover=undefined "$@"\n')
+                    wrapper.chmod(0o555)
+                    runtime.extend(["--ro-bind", wrapper, "/run/compiler/cc"])
+                else:
+                    runtime.extend(["--symlink", str(cc), "/run/compiler/cc"])
+                runtime.extend(["--setenv", "PATH", "/run/compiler:/run/toolchain/bin:/usr/bin:/bin"])
             if chrome and (HERE / "playwright").is_dir():
                 runtime.extend([
                     "--ro-bind",

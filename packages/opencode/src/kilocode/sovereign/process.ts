@@ -37,7 +37,7 @@ export type CheckObserver = (
 
 type Request =
   | PackageRequest
-  | { op: "verify"; args: string[] }
+  | { op: "verify"; args: string[]; instrumentation?: "undefined-behavior" }
   | { op: "bash"; command: string }
   | {
       op: "glob" | "grep"
@@ -207,7 +207,7 @@ export async function run(
   return { ...result, ...saved }
 }
 
-type BashParams = { command: string; workdir?: string; timeout?: number; checkOnly?: boolean }
+type BashParams = { command: string; workdir?: string; timeout?: number; checkOnly?: boolean; instrumentation?: "undefined-behavior" }
 
 async function registeredSequence(root: string, params: BashParams, ctx: Tool.Context) {
   const maySeparate = ctx.extra?.canSeparateVerification
@@ -341,8 +341,9 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         /^node +(?:(?:--test|--check) +)?(?![-/])(?:[\w.-]+\/)*[\w.-]+\.(?:cjs|mjs|js)(?: +[\w@./=+-]+)*$/.test(
           params.command.trim(),
         )
-          ? { op: "verify" as const, args: params.command.trim().split(/ +/).slice(1) }
+          ? { op: "verify" as const, args: params.command.trim().split(/ +/).slice(1), ...(params.instrumentation && { instrumentation: params.instrumentation }) }
           : undefined
+      if (params.instrumentation && !verification) throw new Error("Compiler instrumentation requires a confined Node project test")
       const cwd = development?.cwd ?? initial
       const dir = yield* Effect.acquireRelease(
         Effect.promise(() => directory(root, cwd)),
@@ -405,6 +406,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         metadata: {
           command: development?.command ?? params.command,
           workdir: dir.target,
+          ...(params.instrumentation && { instrumentation: params.instrumentation }),
           confinement: grant?.checkOnly
             ? "isolated npm build with disposable output"
             : development
@@ -430,8 +432,8 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         ),
       )
       return {
-        title: params.command,
-        metadata: result,
+        title: params.instrumentation ? params.command + " (UndefinedBehaviorSanitizer)" : params.command,
+        metadata: { ...result, ...(params.instrumentation && { instrumentation: params.instrumentation }) },
         output: result.output + (result.exit === 0 ? "" : `\nCommand exited with ${result.exit}`),
       }
     }),

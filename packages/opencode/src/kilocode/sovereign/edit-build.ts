@@ -97,9 +97,8 @@ export function checkedProposalSchema(patch: boolean): JSONSchema7 {
       type: "object", properties: { before: text, after: text }, required: ["before", "after"], additionalProperties: false,
     } } }, required: ["edits"], additionalProperties: false,
   } : {
-    type: "object", properties: { sourceLines: { type: "array", minItems: 1, items: { type: "string", pattern: "^[^\\r\\n]*$" },
-      description: "Literal source code, one line per item, preserving indentation and blank lines." } },
-    required: ["sourceLines"], additionalProperties: false,
+    type: "object", properties: { sourceCode: { type: "string", minLength: 1,
+      description: "Complete compilable source code for the approved implementation file." } }, required: ["sourceCode"], additionalProperties: false,
   }
 }
 
@@ -108,11 +107,9 @@ export function checkedProposalContent(response: string, source: string, patch: 
   try { value = JSON.parse(response) } catch { return }
   if (!value || typeof value !== "object") return
   if (!patch) {
-    if (!Array.isArray(value.sourceLines) || !value.sourceLines.length || value.sourceLines.length > 8000 ||
-        !value.sourceLines.every((line: unknown) => typeof line === "string" && !/[\r\n]/.test(line))) return
-    const content = value.sourceLines.join(source.includes("\r\n") ? "\r\n" : "\n")
-    if (content.trim() && content.length <= 256000) return content + (source.endsWith("\n") && !content.endsWith("\n") ? (source.endsWith("\r\n") ? "\r\n" : "\n") : "")
-    return
+    if (typeof value.sourceCode !== "string" || !value.sourceCode.trim() || value.sourceCode.length > 256000) return
+    const framed = /^\s*`{3}[a-z0-9+#.-]*[ \t]*\r?\n([\s\S]+?)\r?\n`{3}\s*$/i.exec(value.sourceCode)
+    return framed && !/^\s*`{3}/m.test(framed[1]) ? framed[1] + "\n" : value.sourceCode
   }
   if (!Array.isArray(value.edits) || !value.edits.length || value.edits.length > 4) return
   let next = source
@@ -146,4 +143,48 @@ export function publicSourcePaths(root: string, material: string, parts: Message
     scan(display.text.slice(0, 16000))
   }
   return [...sources]
+}
+
+// The additional run uses the exact registered command and only the system
+// compiler inside its disposable worker. A pinned public caller and a stated
+// C arithmetic requirement must both be present on the current turn.
+export function requiresUndefinedBehaviorCheck(root: string, command: string, request: string, parts: MessageV2.ToolPart[], pinned: Record<string, string>) {
+  const match = /^node +([\w./-]+\.[cm]?js)$/.exec(command)
+  if (!match) return false
+  let compiler = false
+  let requirement = /\b(?:overflow|undefined behavio[u]?r)\b/i.test(request)
+  let source = false
+  for (const part of parts) {
+    if (part.tool !== "read" || part.state.status !== "completed" || typeof part.state.input.filePath !== "string") continue
+    const file = path.relative(root, path.resolve(root, part.state.input.filePath))
+    const display = part.state.metadata.display
+    if (/\.c$/i.test(file) && !pinned[file]) source = true
+    if (!pinned[file] || display?.sourceHash !== pinned[file] || typeof display.text !== "string") continue
+    if (file === match[1] && /["']cc["']/.test(display.text)) compiler = true
+    if (/\.(?:md|txt|rst)$/i.test(file) && /\b(?:overflow|undefined behavio[u]?r)\b/i.test(display.text)) requirement = true
+  }
+  return source && requirement && compiler
+}
+
+export function correctDraft(source: string, response: string, line: number) {
+  let value
+  try { value = JSON.parse(response) } catch { return }
+  if (!Array.isArray(value?.replacements) || !value.replacements.length || value.replacements.length > 4) return
+  const lines = source.split(/\r?\n/)
+  const seen = new Set<number>()
+  for (const item of value.replacements) {
+    if (!item || !Number.isSafeInteger(item.line) || item.line < 1 || item.line > lines.length || Math.abs(item.line - line) > 8 ||
+        seen.has(item.line) || typeof item.source !== "string" || /[\r\n]/.test(item.source)) return
+    seen.add(item.line)
+    lines[item.line - 1] = item.source
+  }
+  const next = lines.join(source.includes("\r\n") ? "\r\n" : "\n")
+  if (next !== source) return next
+}
+
+export function draftCorrectionSchema(line: number, length: number): JSONSchema7 {
+  return { type: "object", required: ["replacements"], additionalProperties: false, properties: {
+    replacements: { type: "array", minItems: 1, maxItems: 4, items: { type: "object", additionalProperties: false, required: ["line","source"],
+      properties: { line: { type: "integer", minimum: Math.max(1,line-8), maximum: Math.min(length,line+8) }, source: { type: "string" } } } },
+  } }
 }

@@ -7,7 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1713,11 +1713,13 @@ export const layer = Layer.effect(
       let publicTest: string | null | undefined
       let lastCheckEdit: string | undefined
       let checkedTree: string | undefined
+      let lastInstrumentedEdit: string | undefined
       let checkedExit: number | undefined
       let checkDiagnostic: string | undefined
       let testAttempts = 0
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
+      let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
       const checkedProposals = new Map<string, number>()
       let rewriteFile: string | undefined
       let rewriteTries = 0
@@ -2663,10 +2665,12 @@ export const layer = Layer.effect(
             Permission.evaluate("bash", publicTest, agent.permission, session.permission ?? []).action === "allow" ? publicTest : undefined
           const lastEdit = allowedTest && turnTools.findLast(part => mutationFiles([part]).length > 0)?.id
           const testKey = lastEdit || "initial"
-          const shouldTest = allowedTest && testKey !== lastCheckEdit && testAttempts < 16 &&
+          const instrument = !!allowedTest && !!lastEdit && checkedExit === 0 && lastCheckEdit === testKey &&
+            lastInstrumentedEdit !== testKey && !!immutableInputs && requiresUndefinedBehaviorCheck(ctx.directory, allowedTest, taskText, turnTools, immutableInputs)
+          const shouldTest = allowedTest && (instrument || (testKey !== lastCheckEdit && testAttempts < 16)) &&
             (lastEdit || turnTools.some(part => part.tool === "read" && part.state.status === "completed"))
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
-          const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: "." } } : undefined
+          const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}) } } : undefined
           const localBuild = localTest ?? (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
             pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined)
           const readback = tools.read && !localBuild && !reread && outcomeReadback(findings, turnTools, ctx.directory, requestedReads, immutableInputs)
@@ -2719,7 +2723,7 @@ export const layer = Layer.effect(
               (repairContext.original !== undefined ? "Originally observed source and public interface for " : "Current source for ") + rewrite + "\n" + initialSource,
             "Latest public test of the current failed implementation:\n" + checkDiagnostic,
             patchCurrent ? "Correct the reported behavior with one to four small exact edits of the current source. Copy each before string literally and supply its replacement after string." :
-              "Implement the documented contract from the original interface and public examples. Write a concise complete implementation. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Put the entire compilable source file into sourceLines as individual source lines.",
+              "Implement the documented contract from the original interface and public examples. Write a concise complete implementation. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Return the entire source file in the sourceCode field. Use the actual public API calls and inputs shown in the reference files.",
           ].filter(Boolean).join("\n\n")
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
@@ -2778,15 +2782,20 @@ export const layer = Layer.effect(
           if (!localWrite && rewrite && focusedInput && repairContext?.source !== undefined && tools.write) {
             const current = yield* Effect.promise(() => captureFile(ctx.directory, path.relative(ctx.directory, rewrite), false).catch(() => undefined))
             if (current?.file && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
+              const draft = rejectedDraft?.file === rewrite && rejectedDraft.hash === current.file.sha ? rejectedDraft : undefined
+              rejectedDraft = undefined
+              const draftLines = draft?.text.split(/\r?\n/) ?? []
+              const draftInput = draft && "The language parser rejected your proposed source before it was saved. Repair the syntax in this draft. Return replacement source lines at their original line numbers. Preserve all other lines.\n" +
+                JSON.stringify({ error: draft.error, lines: draftLines.map((source, index) => ({ line: index + 1, source })).filter(row => Math.abs(row.line - draft.line) <= 8) })
               checkedProposals.set(rewrite, attempt + 1)
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...system, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program."], tools: {},
-                messages: [{ role: "user", content: focusedInput + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
-                scopedEditSchema: checkedProposalSchema(patchCurrent),
+                messages: [{ role: "user", content: (draftInput ?? focusedInput) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                scopedEditSchema: draft ? draftCorrectionSchema(draft.line, draftLines.length) : checkedProposalSchema(patchCurrent),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
-              const content = checkedProposalContent(visibleText(parts), current.content!, patchCurrent)
+              const content = draft ? correctDraft(draft.text, visibleText(parts), draft.line) : checkedProposalContent(visibleText(parts), current.content!, patchCurrent)
               if (answer !== "compact" && handle.message.finish === "stop" && content) {
                 checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
                 return "continue" as const
@@ -2903,6 +2912,7 @@ export const layer = Layer.effect(
           }
           if (localTest && testTree && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
             lastCheckEdit = testKey
+            if (instrument) lastInstrumentedEdit = testKey
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const testPart = parts.find(p => p.type === "tool" && p.tool === "bash" && p.callID === localTest.id)
             if (testPart?.type === "tool" && testPart.state.status === "completed" && typeof testPart.state.metadata.exit === "number") {
@@ -2919,7 +2929,7 @@ export const layer = Layer.effect(
                 checkDiagnostic = undefined
                 actionRetry = "The supplied public check passed on the current files. Review the original requirements and report the result, or finish any remaining implementation requirement."
               } else {
-                checkDiagnostic = testPart.state.output.slice(-3600)
+                checkDiagnostic = (instrument ? "The unchanged public command failed with UndefinedBehaviorSanitizer enabled.\n" : "") + testPart.state.output.slice(-3600)
                 actionRetry = (checkedExit === 0 ? "The starter already passed its public check. Complete the requested implementation." :
                   "The supplied public check failed. Keep its original tests intact. Use the current implementation and the public task description to repair the cause, then verify again.") +
                   "\nCommand: " + allowedTest + "\n" + checkDiagnostic
@@ -2980,7 +2990,7 @@ export const layer = Layer.effect(
               }
               const rejected = parts.findLast(p => p.type === "tool" && ["edit", "edit_lines", "write"].includes(p.tool) &&
                 p.state.status === "error" && !p.state.metadata?.permissionDecision &&
-                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed write contains only)/i.test(p.state.error))
+                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed complete Python source contains only|Proposed write contains only)/i.test(p.state.error))
               if (rejected?.type === "tool" && rejected.state.status === "error" && typeof rejected.state.input.filePath === "string") {
                 const target = path.resolve(ctx.directory, rejected.state.input.filePath)
                 const relative = path.relative(ctx.directory, target)
@@ -2988,7 +2998,12 @@ export const layer = Layer.effect(
                     !immutableInputs?.[relative] && canReadDeclaration(target) &&
                     Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
                   const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
-                  const step = route.fail("rejected source edit at " + checkedTree)
+                  const syntax = localWrite && rejected.callID === localWrite.id && /Python syntax error.*? at line (\d+)/i.exec(rejected.state.error)
+                  if (syntax && localWrite && Number(syntax[1]) > 0 && Number(syntax[1]) <= localWrite.input.content.split("\n").length) {
+                    rejectedDraft = { file: target, hash: localWrite.input.expectedSourceHash, text: localWrite.input.content,
+                      line: Number(syntax[1]), error: rejected.state.error.slice(0, 800) }
+                  }
+                  const step = route.fail("rejected source edit at " + checkedTree + (syntax ? ": " + rejected.state.error.slice(0, 250) : ""))
                   rewriteTries++
                   if (step !== "stalled" && rewriteTries <= 8) {
                     rewriteFile = target

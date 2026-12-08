@@ -32,6 +32,7 @@ import * as FS from "./filesystem"
 export { sovereign }
 const shellParams = Schema.Struct({
   ...shell.fields,
+  instrumentation: Schema.optional(Schema.Literal("undefined-behavior")).annotate({ description: "Run the same confined Node test with the system C compiler’s undefined-behavior checks enabled." }),
   checkOnly: Schema.optional(Schema.Boolean).annotate({
     description: "For npm run build, verify in a disposable project copy and discard generated outputs.",
   }),

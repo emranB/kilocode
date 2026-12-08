@@ -6,7 +6,7 @@ const diagnostic = `
 import ast, json, sys
 before, after = json.load(sys.stdin)
 try:
-    ast.parse(after)
+    candidate = ast.parse(after)
 except SyntaxError as error:
     try:
         ast.parse(before)
@@ -14,6 +14,17 @@ except SyntaxError as error:
         pass
     else:
         print(f"{error.msg} at line {error.lineno}", end="")
+else:
+    try:
+        previous = ast.parse(before)
+    except SyntaxError:
+        pass
+    else:
+        if any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for node in previous.body) and all(
+            isinstance(node, (ast.Import, ast.ImportFrom)) or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+            for node in candidate.body
+        ):
+            print("module-fragment", end="")
 `
 
 // For an explicitly verified repair, preserve a previously parseable Python
@@ -36,6 +47,8 @@ export async function checkPythonRepair(file: string, before: string, after: str
       // Installing a Python interpreter is optional. Native project checks remain authoritative.
     }
   })()
+  if (result === "module-fragment" && user.parts.some(part => part.type === "text" && /\b(?:remove|delete|extract)\b/i.test(part.text))) return
+  if (result === "module-fragment") throw new Error("Proposed complete Python source contains only imports or a docstring and drops all existing definitions. Supply the complete implementation.")
   if (result) throw new Error("Proposed change introduces a Python syntax error in " + file + ": " + result +
     ". The current file is unchanged. Read the enclosing block and preserve its indentation and structure.")
 }
