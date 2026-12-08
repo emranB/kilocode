@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, documentedConversions, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, documentedConversions, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -431,4 +431,19 @@ test("an executed return guard comparing a stored version permits only model-sel
   expect(proposedVersionDecisions('{"operators":["<","=="]}',src,guard,remaining)).toContain(src.replace(">=","=="))
   expect(tracedVersionDecision(src,new Set([2,3]),failure,plan)).toBeUndefined()
   expect(tracedVersionDecision(src.replace("PRAGMA user_version","SELECT count(*) FROM items"),new Set([2,3,4]),failure,plan)).toBeUndefined()
+})
+
+test("native exceptions identify executed throw sites only with a pinned public caller", () => {
+  const source = 'void handle() {\n  if (bad) {\n    throw std::runtime_error("Unexpected state");\n  }\n}'
+  const failure = 'child: Unexpected state\n  File "/w/check.py", line 12, in main\n    run(command)'
+  const pinned = {"check.py": "hash"}
+  const sites = nativeExceptionLines("/w","/w/unit.cpp",failure,pinned,source)
+  expect(sites).toEqual(new Set([3]))
+  expect(nativePublicPhase("/w","/w/unit.cpp",failure,pinned,sites)).toBe("runtime")
+  expect(nativeExceptionLines("/w","/w/unit.cpp",failure,{},source)).toBeUndefined()
+  expect(nativeExceptionLines("/w","/w/unit.cpp",failure,pinned,source.replace("Unexpected", "Different"))).toBeUndefined()
+  expect(nativeExceptionLines("/w","/w/unit.cpp",failure.replace("Unexpected state","Unexpected state later"),pinned,source)).toBeUndefined()
+  const mixed = failure + "\nCheck failed at /w/check.py:12: expected\n/w/unit.cpp:6:9: error: undeclared"
+  expect(nativeExceptionLines("/w","/w/unit.cpp",mixed,pinned,source)).toBeUndefined()
+  expect(nativePublicPhase("/w","/w/unit.cpp",mixed,pinned,sites)).toBe("compiler")
 })

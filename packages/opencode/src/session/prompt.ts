@@ -9,7 +9,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, tracedVersionDecision, versionDecisionGroups, versionDecisionSchema, versionDecisionExamples, proposedVersionDecisions, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, changedPublicStatements, documentedConversions, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativePublicPhase, advancedPublicUnit, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, documentedConversions, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1723,6 +1723,7 @@ export const layer = Layer.effect(
       const failedProposals = new Map<string,string>()
       let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations} | undefined
       const tracedBranches = new Map<string,Set<number>>()
+      let nativeFailure: {tree:string;file:string;source:string;sites:ReadonlySet<number>} | undefined
       let privateCheck: {token:string;tree:string;file:string;sha:string;source:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
       const privateChecks = new Map<string,number>()
       const privateSources = new Map<string,Set<string>>()
@@ -2849,14 +2850,18 @@ export const layer = Layer.effect(
               const fault = checkedRuntimeLine(ctx.directory, rewrite, checkDiagnostic ?? "")
               const numbered = lines.map((source, index) => [index + 1, source])
               const normalizedCheck = checkDiagnostic && publicCheckText(ctx.directory,checkDiagnostic)
-              const trace = publicTraceLines(rewrite,checkDiagnostic ?? "",cliFunctions)
-              const cases = trace ? publicVersionCases(schemaPlan) : undefined
+              const nativeSites = nativeFailure && nativeFailure.tree === checkedTree && nativeFailure.file === rewrite && nativeFailure.source === current.content
+                ? nativeFailure.sites : undefined
+              const trace = publicTraceLines(rewrite,checkDiagnostic ?? "",cliFunctions) ?? nativeSites
+              const cases = trace && !nativeSites ? publicVersionCases(schemaPlan) : undefined
               const missingException = hasCandidate && checkDiagnostic?.includes("not raised") && rewrite.endsWith(".py")
                 ? unmetPublicExceptions(ctx.directory,checkDiagnostic,immutableInputs ?? {}) : undefined
               const expectedFailure = missingException && {cases:missingException,
                 instruction:"These exact assertions in the original public caller expected an exception. The observed call completed normally. Identify the distinct branches taken by each failing input. Preserve the previously passing inputs. Include a candidate that fixes every implicated branch together; a normal return, skipping an item, or swallowing an exception leaves this assertion failing."}
               const validation = universalValidation(repairContext.context)
-              const conversions = documentedConversions(repairContext.documents,immutableInputs)
+              const conversionContext = rewrite.endsWith(".py") && allowedTest && immutableInputs
+                ? sqliteRequirements(ctx.directory,allowedTest,turnTools,immutableInputs) : undefined
+              const conversions = conversionContext && documentedConversions(conversionContext.docs,immutableInputs)
               const inputContract = conversions && {accepted:conversions,
                 instruction:"The original documentation explicitly accepts these input forms and gives their converted values. Follow the stated conversion before applying rules that require the resulting type. Preserve the accepted record and all documented rejection cases."}
               const focus = trace ?? fault
@@ -3162,7 +3167,10 @@ export const layer = Layer.effect(
                         !immutableInputs?.[relative] && canReadDeclaration(file) &&
                         Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
                       rewriteFile = file
-                      const phase = nativePublicPhase(ctx.directory, file, testPart.state.output, immutableInputs ?? {})
+                      const written = latestMutation?.tool === "write" && latestMutation.state.status === "completed" ? latestMutation.state.input.content : undefined
+                      const sites = typeof written === "string" && immutableInputs
+                        ? nativeExceptionLines(ctx.directory,file,testPart.state.output,immutableInputs,written) : undefined
+                      const phase = nativePublicPhase(ctx.directory,file,testPart.state.output,immutableInputs ?? {},sites)
                       const baselinePassed = !!instrument || !!sqlCheck
                       const supplemental = sqlCheck ? completedSqliteChecks(testPart.state.output,sqlCheck) : undefined
                       if ((failedCases || phase || baselinePassed || bestPublic.get(file)?.baselinePassed) && latestMutation?.tool === "write" && latestMutation.state.status === "completed") {
@@ -3170,6 +3178,10 @@ export const layer = Layer.effect(
                         const candidate = yield* Effect.promise(() => captureFile(ctx.directory, relative, false).catch(() => undefined))
                         if (candidate?.file && candidate.content && candidate.content === content && candidate.content.length <= 64000 &&
                             typeof expectedSourceHash === "string") {
+                          if (sites && phase === "runtime") {
+                            nativeFailure = {tree:after,file,source:candidate.content,sites}
+                            supplementalProof = {tree:after,passed:[]}
+                          }
                           const last = checkedSourceLineage.get(file)
                           if (last && last !== expectedSourceHash) bestPublic.delete(file)
                           checkedSourceLineage.set(file,candidate.file.sha)

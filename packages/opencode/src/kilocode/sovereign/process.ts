@@ -1,4 +1,4 @@
-import { tracedPublicLines, unmetPublicExceptions } from "./edit-build"
+import { nativeExceptionLines, tracedPublicLines, unmetPublicExceptions } from "./edit-build"
 import { claimCandidateCheck, evaluateCandidateCheck } from "./candidate-check"
 import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
@@ -354,8 +354,20 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
           throw new Error("The current pinned public inputs differ from the registered comparison")
         const module = sqliteModule(params.command)
         const node = /^node +([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.[cm]?js)$/.exec(params.command)
-        if (!(module && !plan.instrumentation || node && plan.instrumentation==="undefined-behavior" && !plan.sqliteSchema))
+        const nativeOriginal = node && !plan.sqliteSchema && !plan.instrumentation && !plan.traceMissingException &&
+          !!immutable[node[1]] && /\.(?:cc|cpp|cxx|mm)$/i.test(plan.file)
+        if (!(module && !plan.instrumentation || node && plan.instrumentation==="undefined-behavior" && !plan.sqliteSchema || nativeOriginal))
           throw new Error("Candidate checks require the preceding scoped public verifier")
+        if (nativeOriginal) {
+          const prior = ctx.messages.filter(m => m.info.role === "assistant" && m.info.parentID === user.info.id).flatMap(m => m.parts)
+            .findLast(p => p.type === "tool" && p.tool === "bash" && p.state.status === "completed" &&
+              p.state.input.command === params.command && !p.state.input.candidateCheck && !p.state.input.instrumentation)
+          const current = yield* Effect.promise(() => captureFile(root,plan.file,false))
+          if (prior?.type !== "tool" || prior.state.status !== "completed" || prior.state.metadata?.exit === 0 ||
+              !current.content || current.file?.sha !== plan.baseHash ||
+              !nativeExceptionLines(root,path.resolve(root,plan.file),prior.state.output,immutable,current.content))
+            throw new Error("A scoped native comparison requires the matching public runtime failure")
+        }
         if (plan.traceMissingException) {
           const prior = ctx.messages.filter(m=>m.info.role==="assistant" && m.info.parentID===user.info.id).flatMap(m=>m.parts)
             .findLast(p=>p.type==="tool" && p.tool==="bash" && p.state.status==="completed" &&

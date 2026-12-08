@@ -380,14 +380,32 @@ export function exactSourceAnchors(source: string, focus?: number | ReadonlySet<
 // A runtime assertion in an operator-pinned public source is evidence that
 // this C candidate compiled. Only a later compiler diagnostic for the same
 // implementation is used to establish a loss of that property.
-export function nativePublicPhase(root: string, target: string, output: string, pinned: Record<string,string>) {
-  if (!/\.[cm](?:pp|xx)?$/.test(target)) return
+/** A pinned public caller reported a literal C++ exception from the checked source. */
+export function nativeExceptionLines(root: string, target: string, output: string, pinned: Record<string,string>, source: string) {
+  if (!/\.(?:cc|cpp|cxx|mm)$/i.test(target) || source.length > 64_000 || output.length > 64_000) return
+  if (/^.+?:\d+(?::\d+)?: (?:fatal )?error:/im.test(output)) return
+  const publicCaller = [...output.matchAll(/^\s*File "([^"\n]+)", line \d+, in /gm)].some(match =>
+    Object.hasOwn(pinned, path.relative(root, path.resolve(root, match[1]))))
+  if (!publicCaller) return
+  const diagnostics = new Set(output.split(/\r?\n/).map(row => row.trim().replace(/^[\w .()[\]-]{1,72}: /, "")))
+  const sites = new Set<number>()
+  for (const [index, row] of source.split(/\r?\n/).entries()) {
+    const literal = /^\s*(?:if\s*\([^;]+\)\s*)?throw\s+std::(?:runtime_error|logic_error|invalid_argument|out_of_range|domain_error|length_error|range_error|overflow_error|underflow_error)\s*\(\s*"([^"\\\n]{4,160})"\s*\)\s*;/.exec(row)
+    if (literal && diagnostics.has(literal[1])) sites.add(index + 1)
+  }
+  return sites.size ? sites : undefined
+}
+
+export function nativePublicPhase(root: string, target: string, output: string, pinned: Record<string,string>, exceptionLines?: ReadonlySet<number>) {
+  if (!/\.(?:c|cc|cpp|cxx|m|mm)$/i.test(target)) return
+  let assertion = false
   for (const row of output.split(/\r?\n/)) {
-    const fail = /\b(?:check|assertion) failed at (.+?):\d+:/i.exec(row)
-    if (fail && pinned[path.relative(root,path.resolve(root,fail[1]))]) return "runtime"
     const error = /^(.+?):\d+(?::\d+)?: (?:fatal )?error:/i.exec(row)
     if (error && path.resolve(root,error[1]) === target) return "compiler"
+    const fail = /\b(?:check|assertion) failed at (.+?):\d+:/i.exec(row)
+    if (fail && Object.hasOwn(pinned, path.relative(root,path.resolve(root,fail[1])))) assertion = true
   }
+  if (assertion || exceptionLines?.size) return "runtime"
 }
 
 export function publicTraceLines(file: string, diagnostic: string, preferred: readonly string[] = []) {
