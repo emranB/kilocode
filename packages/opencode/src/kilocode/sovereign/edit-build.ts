@@ -1,4 +1,5 @@
 import path from "node:path"
+import type { JSONSchema7 } from "ai"
 import type { MessageV2 } from "@/session/message-v2"
 import { mutationFiles } from "./verification-progress"
 
@@ -53,8 +54,14 @@ export function registeredPublicTest(manifest: string) {
 // edit invalidates the corresponding read even if the path occurs again.
 export function checkedRepairContext(root: string, target: string, parts: MessageV2.ToolPart[], maximum: number) {
   const sources = new Map<string, string>()
+  let original: string | undefined
+  let changed = false
   for (const part of parts) {
-    for (const file of mutationFiles([part])) sources.delete(path.resolve(root, file))
+    for (const file of mutationFiles([part])) {
+      const absolute = path.resolve(root, file)
+      sources.delete(absolute)
+      if (absolute === target) changed = true
+    }
     if (part.tool !== "read" || part.state.status !== "completed" || typeof part.state.input.filePath !== "string") continue
     const file = path.resolve(root, part.state.input.filePath)
     const relative = path.relative(root, file)
@@ -65,13 +72,14 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
     const lines = contents[1].split("\n")
     if (lines.length !== Number(contents[2]) || !lines.every((line, i) => line.startsWith((i + 1) + ": "))) continue
     const value = lines.map(line => line.slice(line.indexOf(": ") + 2)).join("\n")
+    if (file === target && !changed && original === undefined) original = value
     sources.set(file, value)
   }
   const source = sources.get(target)
   if (source === undefined) return { observed: false } as const
   if (source.length > maximum / 2) return { observed: true } as const
-  const sections = ["Current file " + path.relative(root, target) + "\n" + source]
-  let remaining = maximum - sections[0].length
+  const sections: string[] = []
+  let remaining = maximum - Math.max(source.length, original?.length ?? 0)
   for (const [file, content] of sources) {
     if (file === target) continue
     const section = "Observed project file " + path.relative(root, file) + "\n" + content
@@ -79,5 +87,30 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
     remaining -= section.length
     sections.push(section)
   }
-  return { observed: true, source, content: sections.join("\n\n") } as const
+  return { observed: true, source, original, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
+}
+
+export function checkedProposalSchema(patch: boolean): JSONSchema7 {
+  const text = { type: "string" as const }
+  return patch ? {
+    type: "object", properties: { edits: { type: "array", minItems: 1, maxItems: 4, items: {
+      type: "object", properties: { before: text, after: text }, required: ["before", "after"], additionalProperties: false,
+    } } }, required: ["edits"], additionalProperties: false,
+  } : { type: "object", properties: { content: { type: "string", minLength: 1 } }, required: ["content"], additionalProperties: false }
+}
+
+export function checkedProposalContent(response: string, source: string, patch: boolean) {
+  let value
+  try { value = JSON.parse(response) } catch { return }
+  if (!value || typeof value !== "object") return
+  if (!patch) return typeof value.content === "string" && value.content.trim() && value.content.length <= 256000 ? value.content : undefined
+  if (!Array.isArray(value.edits) || !value.edits.length || value.edits.length > 4) return
+  let next = source
+  for (const edit of value.edits) {
+    if (!edit || typeof edit.before !== "string" || !edit.before || typeof edit.after !== "string" || edit.before === edit.after) return
+    const start = next.indexOf(edit.before)
+    if (start < 0 || next.indexOf(edit.before, start + 1) >= 0) return
+    next = next.slice(0, start) + edit.after + next.slice(start + edit.before.length)
+  }
+  if (next !== source && next.trim() && next.length <= 256000) return next
 }

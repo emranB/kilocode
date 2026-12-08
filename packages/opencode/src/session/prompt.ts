@@ -7,7 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { checkedRepairContext, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { checkedProposalContent, checkedProposalSchema, checkedRepairContext, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1717,6 +1717,7 @@ export const layer = Layer.effect(
       let checkDiagnostic: string | undefined
       let testAttempts = 0
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
+      const checkedProposals = new Map<string, number>()
       let rewriteFile: string | undefined
       let rewriteTries = 0
       let confinedBuild: ReturnType<typeof registeredBuild> | null
@@ -2685,12 +2686,17 @@ export const layer = Layer.effect(
           const rewrite = retryWrite && !requiresSource ? retryWrite : undefined
           const rewriteGuidance = rewrite && "Use the native write tool to replace the ENTIRE file " + rewrite +
             ". Provide complete source including imports, entry points and unchanged definitions. Implement all requested behavior and preserve the public interface. Review your solution against each requirement and test before submitting."
+          const attempt = rewrite ? checkedProposals.get(rewrite) ?? 0 : 0
+          const patchCurrent = attempt % 3 === 1
+          const initialSource = repairContext?.original ?? repairContext?.source
           const focusedInput = rewrite && repairContext?.content && [
             "Original user request:\n" + taskText,
-            repairContext.content,
-            "Result of the latest public check:\n" + checkDiagnostic,
-            actionRetry,
-            "Supply the ENTIRE corrected source file for " + rewrite + ". Preserve the public interface and implement all documented behavior, including failure cases. Use the provided sources and public checks to verify the design.",
+            repairContext.context,
+            patchCurrent ? "Current source " + rewrite + "\n" + repairContext.source :
+              "Originally observed source and public interface for " + rewrite + "\n" + initialSource,
+            "Latest public test of the current failed implementation:\n" + checkDiagnostic,
+            patchCurrent ? "Correct the reported behavior with one to four small exact edits of the current source. Copy each before string literally and supply its replacement after string." :
+              "Implement the documented contract from the original interface and public examples. Write a concise complete implementation. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Return complete source in the content field.",
           ].filter(Boolean).join("\n\n")
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
@@ -2749,16 +2755,16 @@ export const layer = Layer.effect(
           if (!localWrite && rewrite && focusedInput && repairContext?.source !== undefined && tools.write) {
             const current = yield* Effect.promise(() => captureFile(ctx.directory, path.relative(ctx.directory, rewrite), false).catch(() => undefined))
             if (current?.file && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
+              checkedProposals.set(rewrite, attempt + 1)
               const answer = yield* handle.process({ recoveryThinking, agent, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system, tools: {},
-                messages: [{ role: "user", content: focusedInput + "\nReturn exactly a JSON object with a content string containing the complete corrected file. The host will request approval before applying the proposal." }],
-                scopedEditSchema: { type: "object", properties: { content: { type: "string", minLength: 1 } }, required: ["content"], additionalProperties: false },
+                messages: [{ role: "user", content: focusedInput + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                scopedEditSchema: checkedProposalSchema(patchCurrent),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
-              let content: unknown
-              try { content = JSON.parse(visibleText(parts)).content } catch { /* An incomplete proposal cannot be applied. */ }
-              if (answer !== "compact" && handle.message.finish === "stop" && typeof content === "string" && content.trim() && content.length <= 256000) {
+              const content = checkedProposalContent(visibleText(parts), current.content!, patchCurrent)
+              if (answer !== "compact" && handle.message.finish === "stop" && content) {
                 checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
                 return "continue" as const
               }
@@ -2968,6 +2974,9 @@ export const layer = Layer.effect(
                       rejected.state.error.slice(0, 900) + "\n" + checkDiagnostic
                     return "continue" as const
                   }
+                  terminal = "repeated-failure"
+                  reason = "The source proposals for the failing public check were repeatedly rejected. " + rejected.state.error.slice(0, 900)
+                  return "break" as const
                 }
               }
             }

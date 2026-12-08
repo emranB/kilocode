@@ -3,7 +3,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { checkedRepairContext, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { checkedProposalContent, checkedRepairContext, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -183,4 +183,13 @@ test("a checked proposal sees current complete native reads without rejected or 
   expect(content).toContain("Return an integer.")
   expect(content).not.toContain("external")
   expect(content).not.toContain("stale")
+})
+
+test("a source-bound checked correction is atomic, exact and may preserve the remaining module", () => {
+  const source = "function result() { return false }"
+  const patch = (edits: unknown[]) => checkedProposalContent(JSON.stringify({edits}), source, true)
+  expect(patch([{before:"false",after:"true"}])).toBe("function result() { return true }")
+  expect(patch([{before:"false",after:"true"},{before:"absent",after:""}])).toBeUndefined()
+  expect(checkedProposalContent('{"edits":[{"before":"x","after":"y"}]}', "xx", true)).toBeUndefined()
+  expect(checkedProposalContent("invalid", source, false)).toBeUndefined()
 })

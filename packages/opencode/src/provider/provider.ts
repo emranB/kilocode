@@ -1864,7 +1864,7 @@ const layer = Layer.effect(
         // Ollama's OpenAI-compatible endpoint accepts structured chat output.
         // Individual consumers still opt in by supplying a request schema.
         if (model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" &&
-          process.env.SOVEREIGN_REPAIR_STRUCTURED === "1" && options.supportsStructuredOutputs === undefined) {
+          options.supportsStructuredOutputs === undefined) {
           options.supportsStructuredOutputs = true
         }
 
