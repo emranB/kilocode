@@ -144,3 +144,59 @@ export function publicVersionCases(plan: SqliteSchemaPlan | null | undefined) {
     })),
   ]
 }
+
+
+const integerComparisons = ["==", "!=", "<", "<=", ">", ">="] as const
+type IntComparison = typeof integerComparisons[number]
+type VersionDecision = {line:number;variable:string;operator:IntComparison;threshold:number;prefix:string;suffix:string}
+
+export function tracedVersionDecision(source:string, trace:ReadonlySet<number> | undefined, diagnostic:string|undefined, plan?:SqliteSchemaPlan|null):VersionDecision | undefined {
+  if (!trace || !plan?.unsupportedCli?.repeatNoop ||
+      !/Expected rejection of database version \d+, CLI status was 0/.test(diagnostic ?? "")) return
+  const lines=source.split(/\r?\n/)
+  for (const line of trace) {
+    const guard=/^(\s*if\s+([A-Za-z_]\w*)\s*)(==|!=|<=|>=|<|>)(\s*(\d+)\s*:\s*(?:#.*)?)$/.exec(lines[line-1]??"")
+    if (!guard || !trace.has(line+1) || !/^\s+return\s*(?:#.*)?$/.test(lines[line]??"")) continue
+    const assignment=new RegExp("^\\s*"+guard[2]+"\\s*=(?!=)(.*)$")
+    for (let i=line-2;i>=0;i--) {
+      if (/^\s*(?:async\s+)?def\s/.test(lines[i])) break
+      const earlier=assignment.exec(lines[i])
+      if (!earlier) continue
+      if (/\bexecute\(\s*["']PRAGMA\s+(?:main\.)?user_version\s*;?["']\s*\)\.fetchone\(\)\s*\[\s*0\s*\]/i.test(earlier[1]) &&
+          Number.isSafeInteger(Number(guard[5])))
+        return {line,variable:guard[2],operator:guard[3] as IntComparison,threshold:Number(guard[5]),prefix:guard[1],suffix:guard[4]}
+      break
+    }
+  }
+}
+
+export function versionDecisionSchema(decision:VersionDecision):JSONSchema7 {
+  return {type:"object",required:["operators"],additionalProperties:false,properties:{operators:{
+    type:"array",minItems:1,maxItems:3,items:{type:"string",enum:integerComparisons.filter(op=>op!==decision.operator)},
+  }}}
+}
+
+export function versionDecisionExamples(decision:VersionDecision, plan:SqliteSchemaPlan) {
+  const matches=(n:number,op:IntComparison)=>({"==":n===decision.threshold,"!=":n!==decision.threshold,
+    "<":n<decision.threshold,"<=":n<=decision.threshold,">":n>decision.threshold,">=":n>=decision.threshold}[op])
+  return {sourceLine:decision.line,testedValue:decision.variable,threshold:decision.threshold,current:decision.operator,body:"return",
+    cases:publicVersionCases(plan)?.map(row=>({...row,branches:Object.fromEntries(integerComparisons.map(op=>[op,matches(row.user_version,op)?"return":"continue past this guard"]))})),
+    instruction:"Choose up to three distinct replacement comparison operators for this executed guard. Select the operator that returns normally for the documented no-op and lets unsupported versions reach the following rejection. The original migration must continue for older supported versions. The host tests each choice; no other statement changes."}
+}
+
+export function proposedVersionDecisions(response:string,source:string,decision:VersionDecision,seen:Set<string>) {
+  let value
+  try{value=JSON.parse(response)}catch{return []}
+  if (!Array.isArray(value?.operators) || !value.operators.length || value.operators.length>3) return []
+  const separator=source.includes("\r\n")?"\r\n":"\n"
+  const result=new Set<string>()
+  for (const op of value.operators) {
+    if (!integerComparisons.includes(op) || op===decision.operator) continue
+    const lines=source.split(separator)
+    if (lines[decision.line-1]!==decision.prefix+decision.operator+decision.suffix) return []
+    lines[decision.line-1]=decision.prefix+op+decision.suffix
+    const next=lines.join(separator)
+    if (!seen.has(next)) result.add(next)
+  }
+  return [...result]
+}

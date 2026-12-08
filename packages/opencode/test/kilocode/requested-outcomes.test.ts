@@ -1,4 +1,4 @@
-import { sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
+import { tracedVersionDecision, proposedVersionDecisions, versionDecisionSchema, versionDecisionExamples, sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
@@ -408,4 +408,18 @@ test("numeric constraints must apply to the cited field inside a sentence contai
   expect(validatedSqlitePlan(json("priority",2),docs)?.constraints[0].column).toBe("priority")
   expect(validatedSqlitePlan(json("cost_units",3),docs)?.constraints[0].column).toBe("cost_units")
   expect(validatedSqlitePlan(json("priority",3),docs)).toBeUndefined()
+})
+
+test("an executed return guard comparing a stored version permits only model-selected relational operators", () => {
+  const src="def revise(conn):\n    revision = conn.execute('PRAGMA user_version').fetchone()[0]\n    if revision >= 8:\n        return\n    if revision != 7:\n        raise ValueError('unsupported')\n"
+  const plan={version:8,constraints:[],unsupportedCli:{file:"example.py",version:9,repeatNoop:true as const}}
+  const failure="Expected rejection of database version 9, CLI status was 0."
+  const guard=tracedVersionDecision(src,new Set([2,3,4]),failure,plan)!
+  expect(guard.line).toBe(3)
+  expect(versionDecisionExamples(guard,plan).cases?.[1].branches["=="]).toBe("continue past this guard")
+  expect(JSON.stringify(versionDecisionSchema(guard))).toContain("operators")
+  expect(proposedVersionDecisions('{"operators":[">=","==","=="]}',src,guard,new Set())).toEqual([src.replace(">=","==")])
+  expect(proposedVersionDecisions('{"operators":["raise RuntimeError()"]}',src,guard,new Set())).toEqual([])
+  expect(tracedVersionDecision(src,new Set([2,3]),failure,plan)).toBeUndefined()
+  expect(tracedVersionDecision(src.replace("PRAGMA user_version","SELECT count(*) FROM items"),new Set([2,3,4]),failure,plan)).toBeUndefined()
 })
