@@ -20,7 +20,7 @@ import { observedPage, replaceObservedLines } from "./observed-lines"
 import { cFunctionFragment } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
 import { checkPythonRepair } from "./python-edit"
-import { checkJsxEdit } from "./jsx-edit"
+import { checkSyntax } from "./source-syntax"
 import { editSchema } from "./edit-contract"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
@@ -38,6 +38,7 @@ const shellParams = Schema.Struct({
 })
 const checkedWrite = Schema.Struct({
   ...write.fields,
+  expectedSourceHash: Schema.optional(Schema.String).annotate({ description: "Optional SHA-256 precondition from an observed source." }),
   content: Schema.optional(Schema.String),
   restoreChecked: Schema.optional(Schema.String),
 })
@@ -221,7 +222,7 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
       }
       if (!restored && binding.exists && inputs?.["sovereign.verify.json"])
         yield* Effect.promise(() => checkPythonRepair(binding.target, before, after, ctx.messages))
-      if (!restored) checkJsxEdit(binding.target, before, after)
+      if (!restored) checkSyntax(binding.target, before, after)
       const diff = trimDiff(createTwoFilesPatch(binding.target, binding.target, before, after))
       const filediff = buildFileDiff(binding.target, before, after)
       const metadata = {

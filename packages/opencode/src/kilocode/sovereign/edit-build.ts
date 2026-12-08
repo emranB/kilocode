@@ -48,3 +48,36 @@ export function registeredPublicTest(manifest: string) {
   if (!checks || data.parallel || Object.keys(checks).length !== 1 || typeof checks.test !== "string") return
   return checks.test.trim() || undefined
 }
+
+// Only native read receipts from the current turn may supply context. A later
+// edit invalidates the corresponding read even if the path occurs again.
+export function checkedRepairContext(root: string, target: string, parts: MessageV2.ToolPart[], maximum: number) {
+  const sources = new Map<string, string>()
+  for (const part of parts) {
+    for (const file of mutationFiles([part])) sources.delete(path.resolve(root, file))
+    if (part.tool !== "read" || part.state.status !== "completed" || typeof part.state.input.filePath !== "string") continue
+    const file = path.resolve(root, part.state.input.filePath)
+    const relative = path.relative(root, file)
+    if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) continue
+    const output = part.state.output
+    const contents = /<type>file<\/type>\s*<content>\n([\s\S]*?)\n<\/content>\s*\n\s*\(End of file - total (\d+) lines?\)\s*$/.exec(output)
+    if (!contents) continue
+    const lines = contents[1].split("\n")
+    if (lines.length !== Number(contents[2]) || !lines.every((line, i) => line.startsWith((i + 1) + ": "))) continue
+    const value = lines.map(line => line.slice(line.indexOf(": ") + 2)).join("\n")
+    sources.set(file, value)
+  }
+  const source = sources.get(target)
+  if (source === undefined) return { observed: false } as const
+  if (source.length > maximum / 2) return { observed: true } as const
+  const sections = ["Current file " + path.relative(root, target) + "\n" + source]
+  let remaining = maximum - sections[0].length
+  for (const [file, content] of sources) {
+    if (file === target) continue
+    const section = "Observed project file " + path.relative(root, file) + "\n" + content
+    if (section.length > remaining) continue
+    remaining -= section.length
+    sections.push(section)
+  }
+  return { observed: true, source, content: sections.join("\n\n") } as const
+}

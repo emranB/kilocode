@@ -3,7 +3,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { checkedRepairContext, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -170,4 +170,17 @@ test("a proposed standalone C function is identified against the previous module
   expect(await cFunctionFragment("units.c", original, proposed)).toEqual({name:"value", start:3, end:3})
   expect(await cFunctionFragment("units.c", original, original.replace("return input;", "return input + 1;"))).toBeUndefined()
   expect(await cFunctionFragment("units.c", original, "int new_value(void) { return 0; }")).toBeUndefined()
+})
+
+test("a checked proposal sees current complete native reads without rejected or stale candidates", () => {
+  const file = path.join(cwd, "module.ts")
+  const page = (value: string) => "<type>file</type>\n<content>\n1: " + value + "\n</content>\n\n(End of file - total 1 lines)"
+  const write = {type:"tool",tool:"write",state:{status:"completed",input:{filePath:file},metadata:{}}} as unknown as MessageV2.ToolPart
+  const history = [read("README.md", page("Return an integer.")), read(file, page("stale")), write, read("../outside", page("external"))]
+  expect(checkedRepairContext(cwd, file, history, 800)).toEqual({observed:false})
+  const { content } = checkedRepairContext(cwd, file, [...history, read(file, page("current"))], 800)
+  expect(content).toContain("current")
+  expect(content).toContain("Return an integer.")
+  expect(content).not.toContain("external")
+  expect(content).not.toContain("stale")
 })

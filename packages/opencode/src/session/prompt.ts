@@ -7,7 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { checkedRepairContext, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1716,6 +1716,7 @@ export const layer = Layer.effect(
       let checkedExit: number | undefined
       let checkDiagnostic: string | undefined
       let testAttempts = 0
+      let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       let rewriteFile: string | undefined
       let rewriteTries = 0
       let confinedBuild: ReturnType<typeof registeredBuild> | null
@@ -2676,11 +2677,21 @@ export const layer = Layer.effect(
             "\nUse the source location or locate the responsible artifact, compare the whole requested value, and correct each pending outcome before finishing." : undefined
           const retryWrite = allowedTest && checkedExit !== 0 && rewriteFile && tools.write && !localBuild &&
             !KiloSessionPromptQueue.hasFollowup(sessionID) ? rewriteFile : undefined
-          const requiresSource = retryWrite && !turnTools.some(part => part.tool === "read" && part.state.status === "completed" &&
-            typeof part.state.input.filePath === "string" && path.resolve(ctx.directory, part.state.input.filePath) === retryWrite)
+          const repairContext = retryWrite ? checkedRepairContext(ctx.directory, retryWrite, turnTools,
+            Math.min(16000, Math.floor(model.limit.context / 2))) : undefined
+          const requiresSource = retryWrite && !repairContext?.observed && !turnTools.some(part =>
+            part.tool === "read" && part.state.status === "completed" && typeof part.state.input.filePath === "string" &&
+            path.resolve(ctx.directory, part.state.input.filePath) === retryWrite && part === turnTools.at(-1))
           const rewrite = retryWrite && !requiresSource ? retryWrite : undefined
-          const rewriteGuidance = rewrite && "Previous edits did not yield a working implementation. Use the native write tool to supply the ENTIRE file " + rewrite +
-            ", including its imports, public entry points and all required definitions. Read the original task and existing source receipts. The write replaces every byte of the file. Supply filePath and content. Preserve all unchanged requirements and other files."
+          const rewriteGuidance = rewrite && "Use the native write tool to replace the ENTIRE file " + rewrite +
+            ". Provide complete source including imports, entry points and unchanged definitions. Implement all requested behavior and preserve the public interface. Review your solution against each requirement and test before submitting."
+          const focusedInput = rewrite && repairContext?.content && [
+            "Original user request:\n" + taskText,
+            repairContext.content,
+            "Result of the latest public check:\n" + checkDiagnostic,
+            actionRetry,
+            "Supply the ENTIRE corrected source file for " + rewrite + ". Preserve the public interface and implement all documented behavior, including failure cases. Use the provided sources and public checks to verify the design.",
+          ].filter(Boolean).join("\n\n")
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, rewriteGuidance, outcomeStatus,
@@ -2733,6 +2744,34 @@ export const layer = Layer.effect(
             !readRepairSites.has(repairReadKey)
             ? {id: ulid(), input: {filePath: repairSite.file, offset: Math.max(1, repairSite.line - 6), limit: 48}} : undefined
           if (repairRead && repairReadKey) readRepairSites.add(repairReadKey)
+          const localWrite = rewrite && checkedWrite?.filePath === rewrite ? { id: ulid(), input: checkedWrite } : undefined
+          checkedWrite = undefined
+          if (!localWrite && rewrite && focusedInput && repairContext?.source !== undefined && tools.write) {
+            const current = yield* Effect.promise(() => captureFile(ctx.directory, path.relative(ctx.directory, rewrite), false).catch(() => undefined))
+            if (current?.file && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
+              const answer = yield* handle.process({ recoveryThinking, agent, sessionID, model, user: { ...lastUser, model: selection },
+                permission: KiloSessionPrompt.guardPermissions({ agent, session }), system, tools: {},
+                messages: [{ role: "user", content: focusedInput + "\nReturn exactly a JSON object with a content string containing the complete corrected file. The host will request approval before applying the proposal." }],
+                scopedEditSchema: { type: "object", properties: { content: { type: "string", minLength: 1 } }, required: ["content"], additionalProperties: false },
+              })
+              if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
+              const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+              let content: unknown
+              try { content = JSON.parse(visibleText(parts)).content } catch { /* An incomplete proposal cannot be applied. */ }
+              if (answer !== "compact" && handle.message.finish === "stop" && typeof content === "string" && content.trim() && content.length <= 256000) {
+                checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
+                return "continue" as const
+              }
+              const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
+              if (route.fail("incomplete checked source proposal at " + checkedTree) === "stalled") {
+                terminal = "repeated-failure"
+                reason = "The available models did not return a complete source proposal for the failing public check."
+                return "break" as const
+              }
+              actionRetry = "The proposed response was incomplete. Supply one JSON object containing the complete corrected source."
+              return "continue" as const
+            }
+          }
           const result = yield* handle.process({
             recoveryThinking,
             recoverInvalidTool: (recovery || standaloneToolRecovery) && !spec && agent.name === "code" && selection.providerID === "ollama" && format.type === "text"
@@ -2773,6 +2812,7 @@ export const layer = Layer.effect(
                 { label: APPLY_DIAGNOSIS, description: "Authorize the displayed repair and its permitted verification." },
                 { label: DECLINE_DIAGNOSIS, description: "End this investigation without applying the proposed repair." },
               ] }] } } : undefined,
+            localWrite,
             localMutation: local, // kilocode_change
             localParallel,
             localBuild,
@@ -2785,7 +2825,7 @@ export const layer = Layer.effect(
               (inspectNoChange && !declared.size ? { id: ulid(), input: { filePath: path.dirname(noChange.file) } } : undefined), // kilocode_change
             holdEditReport: !!previousInvalidTool || (!!noChange && !noChange.verified) || !!ownedStop || !!pending || packageFailures.length > 0 || serviceFailures.length > 0 || unresolved.some(row => row.artifact === "webpage"), // kilocode_change
             system,
-            messages: [
+            messages: focusedInput ? [{ role: "user", content: focusedInput }] : [
               ...(offerParallelPlan ? [{ role: "user" as const, content: "Project context from sovereign.verify.json. These branches describe work available for a matching request:\n" + parallelScope(availablePlan) }] : []),
               ...modelMsgs,
               ...KiloSessionContinuation.context(!!input.resume && step === 1), // kilocode_change
@@ -2855,6 +2895,15 @@ export const layer = Layer.effect(
                   "The supplied public check failed. Keep its original tests intact. Use the current implementation and the public task description to repair the cause, then verify again.") +
                   "\nCommand: " + allowedTest + "\n" + checkDiagnostic
                 if (lastEdit && testAttempts >= 2) {
+                  const latestMutation = turnTools.findLast(part => mutationFiles([part]).length > 0)
+                  const paths = latestMutation ? mutationFiles([latestMutation]) : []
+                  if (paths.length === 1) {
+                    const file = path.resolve(ctx.directory, paths[0])
+                    const relative = path.relative(ctx.directory, file)
+                    if (relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) &&
+                        !immutableInputs?.[relative] && canReadDeclaration(file) &&
+                        Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") rewriteFile = file
+                  }
                   const files = [...new Set(mutationFiles(turnTools))].slice(-3).join(", ")
                   actionRetry += "\nRecent edited implementation: " + files +
                     ". Read the current source and compare its complete public interface and behavior with the task. For a small module with broken structure or repeated failed replacements, a complete native write can preserve the interface and replace the faulty implementation in one change."

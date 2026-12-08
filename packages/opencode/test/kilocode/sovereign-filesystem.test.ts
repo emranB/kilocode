@@ -31,7 +31,7 @@ import {
 } from "@/kilocode/sovereign/filesystem"
 import { mutation } from "@/kilocode/sovereign/authorization"
 import { sourceDigest } from "@/kilocode/sovereign/source-edit"
-import { checkJsxEdit } from "@/kilocode/sovereign/jsx-edit"
+import { checkSyntax } from "@/kilocode/sovereign/source-syntax"
 import { run } from "@/kilocode/sovereign/process"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import type { Tool } from "@/tool/tool"
@@ -182,10 +182,37 @@ test.if(process.platform === "linux")(
 test("JSX checks handle typed components, existing parse failures and other file formats", () => {
   const source = "export const Field = (value: number) => <label>{value}</label>"
   const broken = source.replace("</label>", "</input>")
-  expect(() => checkJsxEdit("field.tsx", source, broken)).toThrow(/corresponding JSX closing tag/)
-  expect(() => checkJsxEdit("field.tsx", broken, source)).not.toThrow()
-  expect(() => checkJsxEdit("field.tsx", broken, broken.replace("value", "count"))).not.toThrow()
-  expect(() => checkJsxEdit("sample.md", source, broken)).not.toThrow()
+  expect(() => checkSyntax("field.tsx", source, broken)).toThrow(/corresponding JSX closing tag/)
+  expect(() => checkSyntax("field.tsx", broken, source)).not.toThrow()
+  expect(() => checkSyntax("field.tsx", broken, broken.replace("value", "count"))).not.toThrow()
+  expect(() => checkSyntax("sample.md", source, broken)).not.toThrow()
+})
+
+test.if(process.platform === "linux")(
+  "a rejected module edit leaves the last parseable version available for retry",
+  async () => {
+    await using box = await fixture()
+    const target = path.join(box.root, "handler.mjs")
+    const source = "export function handle() {\n  return serve()\n}\n"
+    await writeFile(target, source)
+    const edit = (newString: string) =>
+      invoke(box.root, "Edit file handler.mjs", target, {}, "edit", { oldString: source, newString })
+    await rejects(edit("return serve()\n}\n"), /would break JavaScript.*'return' outside of function/)
+    expect(await readFile(target, "utf8")).toBe(source)
+    const corrected = source.replace("serve()", "serve(42)")
+    await edit(corrected)
+    expect(await readFile(target, "utf8")).toBe(corrected)
+  },
+)
+
+test("JavaScript checks respect CommonJS wrappers, existing incomplete source and project syntax", () => {
+  for (const ext of ["js", "cjs"]) expect(() => checkSyntax("entry." + ext, "", "if (disabled) return")).not.toThrow()
+  expect(() => checkSyntax("entry.js", "export {}", "export {}; return 1")).toThrow(/outside of function/)
+  expect(() => checkSyntax("entry.mjs", "export {}", "export function run() {")).toThrow(/Unexpected token/)
+  expect(() =>
+    checkSyntax("entry.mjs", "export function run() {", "export function run() {\nif (ready) {"),
+  ).not.toThrow()
+  expect(() => checkSyntax("entry.js", "", "@decorate class View {}")).not.toThrow()
 })
 
 test.if(process.platform === "linux")(

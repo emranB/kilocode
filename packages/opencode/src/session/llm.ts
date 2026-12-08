@@ -78,6 +78,7 @@ export type StreamInput = {
   localQuestion?: { id: string; input: { questions: { header: string; question: string; options: { label: string; description: string }[]; custom: boolean }[] } }
   localParallel?: { id: string; resume: boolean }
   localBuild?: { id: string; input: { command: string; workdir: string } } // kilocode_change
+  localWrite?: { id: string; input: { filePath: string; content: string; expectedSourceHash: string } }
   localRestore?: {id:string; input:{filePath:string;restoreChecked:string}} // kilocode_change
   localEditRetry?: { id: string; input: { filePath: string; oldString: string; newString: string; expectedSourceHash: string } } // kilocode_change
   localGrep?: { id: string; input: { path: string; pattern: string; limit: number } }
@@ -386,7 +387,7 @@ const live: Layer.Layer<
         (item.options.supportsStructuredOutputs === true ||
           input.model.providerID === "ollama" && item.options.supportsStructuredOutputs !== false)
         ? input.scopedEditSchema : undefined
-      if (flags.experimentalNativeLlm && !scopedEditSchema && !input.localMutation && !input.localRestore) { // kilocode_change
+      if (flags.experimentalNativeLlm && !scopedEditSchema && !input.localMutation && !input.localWrite && !input.localRestore) { // kilocode_change
         const native = LLMNativeRuntime.stream({
           model: input.model,
           provider: item,
@@ -522,6 +523,8 @@ const live: Layer.Layer<
                     throw new Error(`Filesystem tool ${call.tool} is disabled for this turn`)
                   return localToolCall(call.id, call.tool, call.input)
                 }
+                if (input.localWrite && params.tools?.some(tool => tool.type === "function" && tool.name === "write"))
+                  return localToolCall(input.localWrite.id, "write", input.localWrite.input)
                 if (input.localRestore && params.tools?.some(tool => tool.type === "function" && tool.name === "write"))
                   return localToolCall(input.localRestore.id,"write",input.localRestore.input) // kilocode_change
                 if (input.localRead && params.tools?.some(tool => tool.type === "function" && tool.name === "read"))
