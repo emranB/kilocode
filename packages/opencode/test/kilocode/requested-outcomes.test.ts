@@ -1,10 +1,10 @@
-import { publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
+import { sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -328,4 +328,24 @@ test("the repair input presents actual public version cases and a bounded window
 test("a universal public validation clause is also considered for a singleton collection", () => {
   expect(universalValidation("If any record is invalid, leave the input intact.")?.examples).toContain("a single invalid item")
   expect(universalValidation("Skip entries that cannot be converted.")).toBeUndefined()
+})
+
+test("SQLite schema constraints cite enumerated statements from the observed public requirements", () => {
+  const docs = {"guide.md":"Version 3 has books. Require a nonnegative count.\nDo not change the interface."}
+  const refs = sqliteEvidence(docs)
+  expect(refs.map(x=>[x.id,x.line,x.text])).toEqual([[1,1,"Version 3 has books."],[2,1,"Require a nonnegative count."],[3,2,"Do not change the interface."]])
+  expect(JSON.stringify(sqlitePlanSchema(refs))).toContain('"enum":[1,2,3]')
+  const candidate=(sourceRef:number)=>JSON.stringify({version:3,constraints:[{table:"books",column:"count",kind:"nonnegative",sourceRef}]})
+  expect(validatedSqlitePlan(candidate(2),docs)?.constraints).toHaveLength(1)
+  expect(validatedSqlitePlan(candidate(3),docs)).toBeUndefined()
+  expect(validatedSqlitePlan(candidate(4),docs)).toBeUndefined()
+})
+
+test("private comparisons select only distinct checked replacements at the observed anchors", () => {
+  const source="x = 1\ny = 4\n"
+  const make=(before:string,after:string)=>({edits:[{before,after}]})
+  const alt=JSON.stringify({alternatives:[make("x = 1","x = 3"),make("x = 1","x = 3"),make("y = 4","y = 2")]})
+  expect(distinctPatches(alt,source,["x = 1"],new Set())).toEqual(["x = 3\ny = 4\n"])
+  expect(distinctPatches(alt,source,["x = 1"],new Set(["x = 3\ny = 4\n"]))).toEqual([])
+  expect(JSON.stringify(alternativePatchSchema(["x = 1"]))).toContain('"maxItems":3')
 })

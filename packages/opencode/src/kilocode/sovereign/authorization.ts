@@ -32,6 +32,7 @@ import * as FS from "./filesystem"
 export { sovereign }
 const shellParams = Schema.Struct({
   ...shell.fields,
+  candidateCheck: Schema.optional(Schema.String).annotate({description:"Use a current controller-issued token for a bounded private comparison of proposed source edits."}),
   sqliteSchema: Schema.optional(Schema.Struct({version:Schema.Int, unsupportedCli:Schema.optional(Schema.Struct({file:Schema.String,version:Schema.Int,repeatNoop:Schema.optional(Schema.Literal(true))})), constraints:Schema.Array(Schema.Struct({
     table:Schema.String,column:Schema.String,kind:Schema.Literals(["not_null","unique","nonnegative","foreign_key"]),
     refTable:Schema.optional(Schema.String),refColumn:Schema.optional(Schema.String),

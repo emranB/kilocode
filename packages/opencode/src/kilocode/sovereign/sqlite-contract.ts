@@ -26,12 +26,26 @@ export function sqliteRequirements(root: string, command: string, parts: Message
   if (caller && docs.size) return { module, caller, docs:Object.fromEntries(docs) }
 }
 
-export function sqlitePlanSchema(): JSONSchema7 {
+export function sqliteEvidence(documents: Record<string,string>) {
+  const evidence: {id:number;file:string;line:number;text:string}[] = []
+  for (const [file,content] of Object.entries(documents).sort(([a],[b])=>a.localeCompare(b))) {
+    for (const [index,line] of content.split(/\r?\n/).entries()) {
+      for (const piece of line.split(/(?<=[.!?])\s+(?=\S)/)) {
+        const text = piece.trim()
+        if (text.length >= 3 && text.length <= 700 && evidence.length < 128)
+          evidence.push({id:evidence.length+1,file,line:index+1,text})
+      }
+    }
+  }
+  return evidence
+}
+
+export function sqlitePlanSchema(references: ReturnType<typeof sqliteEvidence>): JSONSchema7 {
   const id = { type:"string" as const, pattern:"^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
   return {type:"object",required:["version","constraints"],additionalProperties:false,properties:{
     version:{type:"integer",minimum:0,maximum:2147483647},constraints:{type:"array",minItems:1,maxItems:32,items:{
-      type:"object",additionalProperties:false,required:["table","column","kind","quote"],properties:{
-        table:id,column:id,kind:{type:"string",enum:[...kinds]},quote:{type:"string"},
+      type:"object",additionalProperties:false,required:["table","column","kind","sourceRef"],properties:{
+        table:id,column:id,kind:{type:"string",enum:[...kinds]},sourceRef:{type:"integer",enum:references.map(row=>row.id)},
         refTable:id,refColumn:id,
       }}}
   }}
@@ -46,11 +60,13 @@ export function validatedSqlitePlan(output: string, documents: Record<string,str
       !Array.isArray(value.constraints) || value.constraints.length>32) return
   const identifier=(x: unknown) => typeof x==="string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(x) && new RegExp("\\b"+x+"\\b","i").test(docs)
   const evidence={not_null:/not null|non-null|required/i,unique:/uniqu|duplicat/i,nonnegative:/non[- ]?negative|negative|>=\s*0/i,foreign_key:/references|foreign key/i}
+  const references = sqliteEvidence(documents)
   const result: SqliteSchemaPlan["constraints"][number][] =[]
   for (const c of value.constraints) {
-    if (!c || !identifier(c.table) || !identifier(c.column) || !kinds.includes(c.kind) || typeof c.quote!=="string" ||
-        c.quote.length<3 || c.quote.length>700 || !docs.toLowerCase().includes(c.quote.toLowerCase()) ||
-        !evidence[c.kind as keyof typeof evidence].test(c.quote)) continue
+    if (!c || !identifier(c.table) || !identifier(c.column) || !kinds.includes(c.kind)) continue
+    const quote = c.sourceRef === undefined ? c.quote : references.find(row=>row.id===c.sourceRef)?.text
+    if (typeof quote!=="string" || quote.length<3 || quote.length>700 || !docs.toLowerCase().includes(quote.toLowerCase()) ||
+        !evidence[c.kind as keyof typeof evidence].test(quote)) continue
     const row: SqliteSchemaPlan["constraints"][number]={table:c.table,column:c.column,kind:c.kind}
     if (c.kind==="foreign_key") {
       if (!identifier(c.refTable) || !identifier(c.refColumn)) continue

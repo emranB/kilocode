@@ -1,0 +1,213 @@
+import { createHash, randomUUID } from "node:crypto"
+import { chmod, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { directory, openReadable, protectedName, relative } from "./filesystem"
+import type { SqliteSchemaPlan } from "./sqlite-contract"
+import { workerFile } from "./worker-scope"
+
+export type CandidateCheckScope = { session: string; user: string; root: string; command: string }
+export type CandidateCheckPlan = CandidateCheckScope & {
+  file: string
+  baseHash: string
+  immutable: Readonly<Record<string, string>>
+  contents: readonly string[]
+  sqliteSchema?: SqliteSchemaPlan
+  instrumentation?: "undefined-behavior"
+}
+export type CandidateCheckOutcome = { exit: number | null; output: string }
+export type CandidateCheckResult = {
+  index: number
+  original: CandidateCheckOutcome
+  supplemental?: CandidateCheckOutcome
+}
+export type CandidateCheckRun = (check: { supplemental: boolean }) => Promise<CandidateCheckOutcome>
+
+const registry = new Map<string, { plan: CandidateCheckPlan; expires: number }>()
+const active = new Set<string>()
+const sha = (text: string) => createHash("sha256").update(text).digest("hex")
+const digest = /^[a-f0-9]{64}$/
+
+function validate(plan: CandidateCheckPlan) {
+  if (
+    !plan.session ||
+    !plan.user ||
+    plan.session.length > 256 ||
+    plan.user.length > 256 ||
+    !plan.command ||
+    plan.command !== plan.command.trim() ||
+    /[\r\n\0]/.test(plan.command) ||
+    plan.command.length > 2048 ||
+    !path.isAbsolute(plan.root) ||
+    path.resolve(plan.root) !== plan.root ||
+    plan.root === path.parse(plan.root).root ||
+    !digest.test(plan.baseHash) ||
+    (plan.instrumentation && plan.instrumentation !== "undefined-behavior") ||
+    (plan.sqliteSchema && plan.instrumentation)
+  )
+    throw new Error("Invalid candidate check scope")
+  workerFile(plan.file)
+  const pins = Object.entries(plan.immutable)
+  if (!pins.length || pins.length > 256 || Object.hasOwn(plan.immutable, plan.file))
+    throw new Error("Invalid candidate oracle scope")
+  for (const [name, hash] of pins) {
+    if (
+      !name ||
+      name.length > 512 ||
+      relative(plan.root, name) !== name ||
+      name.split("/").some(protectedName) ||
+      !digest.test(hash)
+    )
+      throw new Error("Invalid pinned candidate input")
+  }
+  if (!Array.isArray(plan.contents) || !plan.contents.length || plan.contents.length > 3)
+    throw new Error("Supply one to three candidates")
+  const distinct = new Set([plan.baseHash])
+  for (const value of plan.contents) {
+    if (
+      typeof value !== "string" ||
+      Buffer.byteLength(value) > 65536 ||
+      value.includes("\0") ||
+      Buffer.from(value).toString("utf8") !== value
+    )
+      throw new Error("Invalid candidate source text")
+    const hash = sha(value)
+    if (distinct.has(hash)) throw new Error("Duplicate or unchanged candidate")
+    distinct.add(hash)
+  }
+}
+
+export function registerCandidateCheck(plan: CandidateCheckPlan): string {
+  validate(plan)
+  const now = performance.now()
+  for (const [id, record] of registry) if (record.expires <= now) registry.delete(id)
+  if (registry.size >= 64) throw new Error("Too many pending candidate checks")
+  const token = randomUUID()
+  registry.set(token, { plan: structuredClone(plan), expires: now + 300_000 })
+  return token
+}
+
+export function claimCandidateCheck(token: string, scope: CandidateCheckScope): CandidateCheckPlan {
+  const record = registry.get(token)
+  if (record && record.expires <= performance.now()) registry.delete(token)
+  if (
+    !record ||
+    !registry.has(token) ||
+    record.plan.session !== scope.session ||
+    record.plan.user !== scope.user ||
+    record.plan.root !== scope.root ||
+    record.plan.command !== scope.command
+  )
+    throw new Error("No matching candidate check")
+  registry.delete(token)
+  return record.plan
+}
+
+// Open only ordinary, singly linked files in the granted projection. Stream the
+// entire file so an oracle outside the displayed read window is still checked.
+async function verifyFile(stage: string, name: string, expected: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  await using file = await openReadable(stage, path.join(stage, name))
+  const before = await file.stat({ bigint: true })
+  const hash = createHash("sha256")
+  const buffer = Buffer.allocUnsafe(64 * 1024)
+  for (;;) {
+    signal.throwIfAborted()
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, null)
+    if (!bytesRead) break
+    hash.update(buffer.subarray(0, bytesRead))
+  }
+  const after = await file.stat({ bigint: true })
+  if (before.ctimeNs !== after.ctimeNs || after.nlink !== 1n || hash.digest("hex") !== expected)
+    throw new Error("Candidate checkpoint changed: " + name)
+  return after
+}
+
+function bounded(result: CandidateCheckOutcome): CandidateCheckOutcome {
+  const bytes = Buffer.from(result.output)
+  if (bytes.length <= 4000) return { exit: result.exit, output: result.output }
+  return {
+    exit: result.exit,
+    output: bytes.toString("utf8", 0, 1000) + "\n…\n" + bytes.toString("utf8", bytes.length - 2980),
+  }
+}
+
+export async function evaluateCandidateCheck(
+  plan: CandidateCheckPlan,
+  stageFD: number,
+  run: CandidateCheckRun,
+  signal: AbortSignal,
+): Promise<CandidateCheckResult[]> {
+  validate(plan)
+  signal.throwIfAborted()
+  if (!Number.isSafeInteger(stageFD) || stageFD < 0) throw new Error("Invalid candidate projection descriptor")
+  const descriptor = "/proc/self/fd/" + stageFD
+  const stage = await realpath(descriptor)
+  const root = await realpath(plan.root)
+  const scratch = await realpath(tmpdir())
+  if (
+    path.dirname(stage) !== scratch ||
+    !/^sovereign-process-[a-zA-Z0-9]+$/.test(path.basename(stage)) ||
+    stage === root ||
+    stage.startsWith(root + path.sep) ||
+    root.startsWith(stage + path.sep) ||
+    active.has(stage)
+  )
+    throw new Error("Candidate check requires an exclusive disposable projection")
+  active.add(stage)
+  try {
+    const pins = Object.entries(plan.immutable)
+    const checkpoint = async (hash: string) => {
+      if ((await realpath(descriptor)) !== stage) throw new Error("Candidate projection changed")
+      for (const [file, digest] of pins) await verifyFile(stage, file, digest, signal)
+      return verifyFile(stage, plan.file, hash, signal)
+    }
+    const source = await checkpoint(plan.baseHash)
+    await using parent = await directory(stage, path.dirname(plan.file))
+    const leaf = path.join("/proc/self/fd/" + parent.handle.fd, path.basename(plan.file))
+    const backup = await mkdtemp(path.join(scratch, "sovereign-candidates-"))
+    const saved = path.join(backup, "original")
+    const next = path.join(backup, "next")
+    const results: CandidateCheckResult[] = []
+    try {
+      signal.throwIfAborted()
+      await rename(leaf, saved)
+      try {
+        const actual = await stat(saved, { bigint: true })
+        if (
+          actual.dev !== source.dev ||
+          actual.ino !== source.ino ||
+          actual.nlink !== 1n ||
+          actual.size !== source.size ||
+          actual.mtimeNs !== source.mtimeNs
+        )
+          throw new Error("Candidate target changed")
+        for (const [index, content] of plan.contents.entries()) {
+          signal.throwIfAborted()
+          await writeFile(next, content, { flag: "wx", mode: 0o600 })
+          await chmod(next, Number(source.mode & 0o777n))
+          await rename(next, leaf)
+          const hash = sha(content)
+          await checkpoint(hash)
+          const original = bounded(await run({ supplemental: false }))
+          await checkpoint(hash)
+          const row: CandidateCheckResult = { index, original }
+          results.push(row)
+          if (original.exit !== 0) continue
+          if (!plan.sqliteSchema && !plan.instrumentation) break
+          row.supplemental = bounded(await run({ supplemental: true }))
+          await checkpoint(hash)
+          if (row.supplemental.exit === 0) break
+        }
+      } finally {
+        await rename(saved, leaf)
+      }
+    } finally {
+      await rm(backup, { recursive: true, force: true })
+    }
+    signal.throwIfAborted()
+    return results
+  } finally {
+    active.delete(stage)
+  }
+}

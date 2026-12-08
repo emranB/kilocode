@@ -332,3 +332,22 @@ export function universalValidation(reference: string | undefined) {
   const quote = reference?.match(/\bif any [^.\n]{1,100}?\b(?:is|are) invalid\b[^.\n]{0,160}/i)?.[0]
   if (quote) return {requirement:quote,examples:["a single invalid item","an invalid item among valid items","all items invalid"]}
 }
+
+export function alternativePatchSchema(anchors: string[]): JSONSchema7 {
+  return {type:"object",required:["alternatives"],additionalProperties:false,properties:{alternatives:{
+    type:"array",minItems:2,maxItems:3,items:checkedProposalSchema(true,anchors),
+  }}}
+}
+
+export function distinctPatches(response: string, source: string, anchors: string[], seen: Set<string>) {
+  let value
+  try {value=JSON.parse(response)} catch {return []}
+  if (!Array.isArray(value?.alternatives) || value.alternatives.length>3) return []
+  const result = new Set<string>()
+  for (const item of value.alternatives) {
+    if (!Array.isArray(item?.edits) || !item.edits.every((edit: {before?:unknown})=>typeof edit?.before==="string" && anchors.includes(edit.before))) continue
+    const content = checkedProposalContent(JSON.stringify(item),source,true)
+    if (content && Buffer.byteLength(content)<=65536 && !seen.has(content)) result.add(content)
+  }
+  return [...result]
+}

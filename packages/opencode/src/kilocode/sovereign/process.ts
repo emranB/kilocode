@@ -1,3 +1,4 @@
+import { claimCandidateCheck, evaluateCandidateCheck } from "./candidate-check"
 import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
@@ -91,6 +92,7 @@ export async function run(
   grant?: Grant,
   observe?: CheckObserver,
   checkpoint?: ReturnType<typeof sourceCheckpoint>,
+  privateStage?: Stage,
 ) {
   const launch = workspaceCommand(
     request.op === "bash" || request.op === "package" || request.op === "verify"
@@ -98,8 +100,8 @@ export async function run(
       : request,
   )
   signal.throwIfAborted()
-  await using owned = grant ? undefined : await projection(dir, signal, allowed)
-  const stage = grant?.stage ?? owned!
+  await using owned = grant || privateStage ? undefined : await projection(dir, signal, allowed)
+  const stage = privateStage ?? grant?.stage ?? owned!
   await using outputDir = request.op === "package" ? await packageOutput() : undefined
   if (request.op === "package") {
     if (!grant) throw new Error("No development command authority")
@@ -208,7 +210,7 @@ export async function run(
   return { ...result, ...saved }
 }
 
-type BashParams = { command: string; workdir?: string; timeout?: number; checkOnly?: boolean; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
+type BashParams = { command: string; candidateCheck?:string; workdir?: string; timeout?: number; checkOnly?: boolean; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
 
 async function registeredSequence(root: string, params: BashParams, ctx: Tool.Context) {
   const maySeparate = ctx.extra?.canSeparateVerification
@@ -337,6 +339,44 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
   return Effect.scoped(
     Effect.gen(function* () {
       const initial = path.resolve(root, params.workdir ?? ".")
+      if (params.candidateCheck) {
+        const user = ctx.messages.findLast(message=>message.info.role==="user")
+        if (!user || initial!==root || params.instrumentation || params.sqliteSchema || params.checkOnly)
+          throw new Error("Invalid private candidate check scope")
+        const plan = claimCandidateCheck(params.candidateCheck,{session:ctx.sessionID,user:user.info.id,root,command:params.command})
+        const allowed = ctx.filesystem?.read
+        if (!allowed || ctx.filesystem?.root!==root || !allowed(path.join(root,plan.file)))
+          throw new Error("The current read policy excludes this candidate")
+        const immutable = ctx.extra?.immutableInputs as ImmutableInputs | undefined
+        if (!immutable || Object.entries(plan.immutable).some(([file,sha])=>immutable[file]!==sha) ||
+            Object.keys(immutable).length!==Object.keys(plan.immutable).length || immutable[plan.file])
+          throw new Error("The current pinned public inputs differ from the registered comparison")
+        const module = sqliteModule(params.command)
+        const node = /^node +([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.[cm]?js)$/.exec(params.command)
+        if (!(module && !plan.instrumentation || node && plan.instrumentation==="undefined-behavior" && !plan.sqliteSchema))
+          throw new Error("Candidate checks require the preceding scoped public verifier")
+        const dir = yield* Effect.acquireRelease(Effect.promise(()=>directory(root,initial)),d=>Effect.promise(()=>d.handle.close()))
+        yield* ctx.ask({permission:"bash",patterns:[params.command],always:[],metadata:{command:params.command,workdir:dir.target,
+          confinement:"private source copies and registered public checks",candidateCheck:params.candidateCheck,
+          alternatives:{file:plan.file,baseHash:plan.baseHash,count:plan.contents.length},sqliteSchema:plan.sqliteSchema,
+          instrumentation:plan.instrumentation,originalOnly:!plan.sqliteSchema && !plan.instrumentation,disableAlways:true}})
+        const results = yield* Effect.promise(async signal => {
+          const active=AbortSignal.any([signal,ctx.abort,AbortSignal.timeout(CommandTimeout.clamp(params.timeout ?? 120000).timeout)])
+          await using stage=await projection(dir,active,allowed)
+          let outputPath=""
+          const rows=await evaluateCandidateCheck(plan,stage.handle.fd,async({supplemental})=>{
+            const req:Request = module ? supplemental ? {op:"verify",args:[module],sqliteSchema:plan.sqliteSchema} :
+              {op:"bash",command:params.command} : {op:"verify",args:[node![1]],...(supplemental && {instrumentation:"undefined-behavior" as const})}
+            const result=await run(dir,req,active,ctx.sessionID,allowed,MAX_LINES,undefined,undefined,undefined,stage)
+            outputPath=result.outputPath
+            return {exit:result.exit,output:result.output}
+          },active)
+          return {rows,outputPath}
+        })
+        return {title:"Compare proposed source using "+params.command,metadata:{exit:null,outputPath:results.outputPath,
+          candidateCheck:params.candidateCheck,candidateResults:results.rows},output:results.rows.map(row=>
+          "Candidate "+(row.index+1)+": original exit "+row.original.exit+(row.supplemental ? ", supplemental exit "+row.supplemental.exit : "")).join("\n")}
+      }
       const development = packageCommand(params.command, initial)
       const module = params.sqliteSchema && sqliteModule(params.command.trim())
       if (params.sqliteSchema && (!module || params.instrumentation || params.checkOnly)) throw new Error("SQLite schema verification requires one registered Python unittest command")
