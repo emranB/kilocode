@@ -9,7 +9,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativePublicPhase, advancedPublicUnit, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, documentedConversions, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativePublicPhase, advancedPublicUnit, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1722,7 +1722,7 @@ export const layer = Layer.effect(
       let lastInstrumentedEdit: string | undefined
       const failedProposals = new Map<string,string>()
       let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations} | undefined
-      let privateCheck: {token:string;tree:string;file:string;sha:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
+      let privateCheck: {token:string;tree:string;file:string;sha:string;source:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
       const privateChecks = new Map<string,number>()
       const privateSources = new Map<string,Set<string>>()
       let comparisons = 0
@@ -1730,6 +1730,7 @@ export const layer = Layer.effect(
       let checkedExit: number | undefined
       let checkDiagnostic: string | undefined
       let testAttempts = 0
+      let finalRestore = false
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
@@ -2695,7 +2696,7 @@ export const layer = Layer.effect(
           const sqlEvidence = allowedTest && lastEdit && checkedExit === 0 && lastCheckEdit === testKey && immutableInputs
             ? sqliteRequirements(ctx.directory, allowedTest, turnTools, immutableInputs) : undefined
           const sqlCheck = sqlEvidence && schemaPlan && lastSchemaEdit !== testKey ? schemaPlan : undefined
-          const shouldTest = allowedTest && (instrument || sqlCheck || (testKey !== lastCheckEdit && testAttempts < 16))
+          const shouldTest = allowedTest && (instrument || sqlCheck || (testKey !== lastCheckEdit && (testAttempts < 16 || finalRestore)))
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
           const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localComparison = privateCheck && allowedTest && {id:ulid(),input:{command:allowedTest,workdir:".",candidateCheck:privateCheck.token}}
@@ -2734,7 +2735,7 @@ export const layer = Layer.effect(
           const retryWrite = allowedTest && !publicRead && checkedExit !== 0 && rewriteFile && tools.write && !localBuild &&
             !KiloSessionPromptQueue.hasFollowup(sessionID) ? rewriteFile : undefined
           const repairContext = retryWrite ? checkedRepairContext(ctx.directory, retryWrite, turnTools,
-            Math.min(16000, Math.floor(model.limit.context / 2))) : undefined
+            Math.min(16000, Math.floor(model.limit.context / 2)),immutableInputs) : undefined
           const requiresSource = retryWrite && !repairContext?.observed && !turnTools.some(part =>
             part.tool === "read" && part.state.status === "completed" && typeof part.state.input.filePath === "string" &&
             path.resolve(ctx.directory, part.state.input.filePath) === retryWrite && part === turnTools.at(-1))
@@ -2850,6 +2851,9 @@ export const layer = Layer.effect(
               const trace = publicTraceLines(rewrite,checkDiagnostic ?? "",cliFunctions)
               const cases = trace ? publicVersionCases(schemaPlan) : undefined
               const validation = universalValidation(repairContext.context)
+              const conversions = documentedConversions(repairContext.documents,immutableInputs)
+              const inputContract = conversions && {accepted:conversions,
+                instruction:"The original documentation explicitly accepts these input forms and gives their converted values. Follow the stated conversion before applying rules that require the resulting type. Preserve the accepted record and all documented rejection cases."}
               const focus = trace ?? fault
               const observedSource = checkedSourceWindow(lines,focus)
               if (!completeCandidate && !draft && !sourceDiagnoses.has(diagnosisKey) && sourceDiagnoses.size < 10) {
@@ -2858,7 +2862,7 @@ export const layer = Layer.effect(
                   permission: KiloSessionPrompt.guardPermissions({agent,session}),system:[...repairSystem,
                     "Diagnose the reported public check against the source. Identify the specific failing invocation, the intended public behavior, and the source statements that must change. Preserve successful calls. Constrain the diagnosis to available requirements and evidence."],
                   tools:{},messages:[{role:"user",content:JSON.stringify({request:taskText,project:repairContext.context,
-                    sourceFile:path.relative(ctx.directory,rewrite),currentSource:hasCandidate && focus ? observedSource : numbered,universalValidation:validation,publicFailure:normalizedCheck,reportedSourceLine:fault,documentedCases:cases})}],
+                    sourceFile:path.relative(ctx.directory,rewrite),currentSource:hasCandidate && focus ? observedSource : numbered,documentedInput:inputContract,universalValidation:validation,publicFailure:normalizedCheck,reportedSourceLine:fault,documentedCases:cases})}],
                   scopedEditSchema:checkedDiagnosisSchema(lines.length),
                 })
                 if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -2874,15 +2878,15 @@ export const layer = Layer.effect(
               const anchors = !completeCandidate && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus)) ? exactSourceAnchors(current.content!,trace ?? fault ?? diagnosisFocus) : undefined
               const comparison = !!(repeat && anchors?.length && proof && immutableInputs && allowedTest && comparisons < 4 && (privateChecks.get(proof.tree) ?? 0)<2)
               const anchorInput = anchors && JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                file:path.relative(ctx.directory,rewrite),currentSource:observedSource,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,documentedCases:cases,
+                file:path.relative(ctx.directory,rewrite),currentSource:observedSource,latestPublicCheck:normalizedCheck,diagnosis:inputContract ? {sourceLines:diagnosis?.lines} : diagnosis,documentedInput:inputContract,reportedSourceLine:fault,documentedCases:cases,
                 lastRejected:rejectedSource || undefined,comparison:comparison ? "Supply two or three distinct candidate repairs for this same observed source. Each alternative is a complete independent set of exact before/after edits. Each must satisfy every documented example. The host tests each on a disposable copy. Include a genuinely different strategy if the preceding edit failed." : undefined,instruction:(cases ? "Compare which branch each documented case takes in the existing source. Select a correction whose condition distinguishes the successful case from the rejected cases. Verify all cases against the proposed change. " : "") + "Select the exact existing statement that causes this observed failure. Its before text must be one of the supplied source anchors. Replace it with the smallest working change. Keep indentation and retain any needed neighboring context."})
               const localRegions = !completeCandidate && !draft && !anchors && !rejectedSource && (diagnosis || fault) && (hasCandidate || !attempt)
               const regionInput = localRegions ? JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                file:path.relative(ctx.directory,rewrite),source:numbered,universalValidation:validation,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
+                file:path.relative(ctx.directory,rewrite),source:numbered,documentedInput:inputContract,universalValidation:validation,latestPublicCheck:normalizedCheck,diagnosis:inputContract ? {sourceLines:diagnosis?.lines} : diagnosis,reportedSourceLine:fault,
                 instruction:(!hasCandidate ? "Implement the incomplete source at its current location. Preserve the working functions and public entry points around it. " : "") + "Repair the first failing public case with the smallest change that corrects its cause. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
               const strongest = completeCandidate ? bestPublic.get(rewrite) : undefined
               const completeInput = completeCandidate && JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                file:path.relative(ctx.directory,rewrite),originalInterface:repairContext.original,universalValidation:validation,currentImplementation:current.content,latestPublicCheck:normalizedCheck,
+                file:path.relative(ctx.directory,rewrite),originalInterface:repairContext.original,documentedInput:inputContract,universalValidation:validation,currentImplementation:current.content,latestPublicCheck:normalizedCheck,
                 preserve:strongest && {originalPublicCommandPassed:strongest.baselinePassed,compiledToPublicAssertion:strongest.runtime,
                   verifiedSupplemental:strongest.supplemental,remainingUnitCases:strongest.cases},
                 previousProposal:rejectedSource || undefined,instruction:"The local patch attempts did not yield a working change. Return the complete corrected implementation as sourceCode. Use the original public declarations and the actual public calls. Preserve behavior that passed. Keep the implementation concise and complete; omit explanatory comments."})
@@ -2907,7 +2911,7 @@ export const layer = Layer.effect(
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
                   const token=registerCandidateCheck({session:sessionID,user:lastUser.id,root:ctx.directory,file:relative,baseHash:current.file.sha,
                     command:allowedTest,immutable:immutableInputs,contents,sqliteSchema:proof.sqliteSchema,instrumentation:proof.instrumentation})
-                  privateCheck={token,tree:proof.tree,file:rewrite,sha:current.file.sha,contents,proof}
+                  privateCheck={token,tree:proof.tree,file:rewrite,sha:current.file.sha,source:current.content!,contents,proof}
                   actionRetry="Evaluate the scoped source alternatives on copies before publishing a change."
                 } else {
                   rejectedSources.set(proof.tree+rewrite,"The last proposed alternatives included no new applicable change. Select different source replacements.")
@@ -3092,7 +3096,7 @@ export const layer = Layer.effect(
                 const failed=row.original.exit===0 && row.supplemental ? row.supplemental : row.original
                 const diagnostic=publicCheckText(ctx.directory,failed.output).slice(-500)
                 failedProposals.set(JSON.stringify([offer.tree,offer.file,offer.contents[row.index]]),diagnostic)
-                return "Candidate "+(row.index+1)+": "+diagnostic
+                return JSON.stringify({candidate:row.index+1,change:changedPublicStatements(offer.source,offer.contents[row.index]),failedOriginal:publicUnitFailures(row.original.output),diagnostic})
               }).join("\n")
               rejectedSources.set(offer.tree+offer.file,evidence)
               const route=editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider,lastUser.model))
@@ -3168,6 +3172,16 @@ export const layer = Layer.effect(
                             }
                             if (key) previousContractFailure.set(file,{tree:after,key})
                           }
+                          if (prior?.cases && failedCases && prior.source !== candidate.content) {
+                            const acceptedHere=prior.cases.filter(name=>!failedCases.includes(name))
+                            const acceptedBefore=failedCases.filter(name=>!prior.cases!.includes(name))
+                            if (acceptedHere.length && acceptedBefore.length) {
+                              rejectedSources.set(after+file,JSON.stringify({
+                                currentPassed:acceptedHere,alternatePassed:acceptedBefore,
+                                changeFromCurrent:changedPublicStatements(candidate.content!,prior.source),
+                                instruction:"Two real source versions passed different original cases. Compare only the changed code and use the documented input conditions to preserve both sets. Repeating either version loses an observed case."}))
+                            }
+                          }
                           const lostSupplement = prior?.supplemental && supplemental && publicRegression(supplemental,prior.supplemental)
                           const lostAssertion = advancedPublicUnit(locations,prior?.locations)
                           const lost = prior && (lostAssertion || lostSupplement || (prior.baselinePassed && !baselinePassed) || (prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
@@ -3191,11 +3205,14 @@ export const layer = Layer.effect(
                   actionRetry += "\nRecent edited implementation: " + files +
                     ". Read the current source and compare its complete public interface and behavior with the task. For a small module with broken structure or repeated failed replacements, a complete native write can preserve the interface and replace the faulty implementation in one change."
                 }
-                if (checkedWrite && testAttempts < 15) return "continue" as const
+                if (checkedWrite && !finalRestore) {
+                  finalRestore = testAttempts >= 15
+                  return "continue" as const
+                }
                 if (lastEdit) {
                   const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
                   const next = route.fail("public test: " + checkDiagnostic)
-                  if (next === "stalled" || testAttempts >= 16) {
+                  if (next === "stalled" || testAttempts >= 16 || finalRestore) {
                     if (rewriteFile && useCompleteCandidate()) return "continue" as const
                     terminal = "repeated-failure"
                     reason = "The supplied public check is still failing. " + checkDiagnostic

@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, documentedConversions, changedPublicStatements, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -375,4 +375,15 @@ test("a private unittest candidate can replace an error with an original asserti
   expect(advancedPublicUnit(partial,initial)).toBe(false)
   expect(publicUnitLocations("/project",output("FAIL",15),{})).toBeUndefined()
   expect(locations(output("FAIL",15,"candidate_code()"))).toBeUndefined()
+})
+
+test("documented conversions retain exact published inputs and results from pinned requirements", () => {
+  const docs={"guide.txt":"Trim labels, convert pending dates to midnight, and reject bad IDs.\nTreat missing readings as zero and preserve the label.","draft.md":"Convert bad IDs to valid IDs."}
+  expect(documentedConversions(docs,{"guide.txt":"pin"})).toEqual([
+    {file:"guide.txt",line:1,requirement:"convert pending dates to midnight",input:"pending dates",result:"midnight"},
+    {file:"guide.txt",line:2,requirement:"Treat missing readings as zero",input:"missing readings",result:"zero"},
+  ])
+  expect(documentedConversions(docs,{})).toBeUndefined()
+  expect(changedPublicStatements("def f():\n    return 10\n","def f():\n    return 20\n")).toEqual({line:2,current:"    return 10",alternative:"    return 20"})
+  expect(changedPublicStatements("no change","no change")).toBeUndefined()
 })

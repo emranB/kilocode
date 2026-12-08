@@ -52,8 +52,9 @@ export function registeredPublicTest(manifest: string) {
 
 // Only native read receipts from the current turn may supply context. A later
 // edit invalidates the corresponding read even if the path occurs again.
-export function checkedRepairContext(root: string, target: string, parts: MessageV2.ToolPart[], maximum: number) {
+export function checkedRepairContext(root: string, target: string, parts: MessageV2.ToolPart[], maximum: number, immutable?: Record<string,string>) {
   const sources = new Map<string, string>()
+  const verified = new Set<string>()
   let original: string | undefined
   let changed = false
   for (const part of parts) {
@@ -74,11 +75,15 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
     const value = lines.map(line => line.slice(line.indexOf(": ") + 2)).join("\n")
     if (file === target && !changed && original === undefined) original = value
     sources.set(file, value)
+    const display = part.state.metadata?.display
+    if (immutable?.[relative] && display?.sourceHash === immutable[relative] && !display.truncated) verified.add(file)
+    else verified.delete(file)
   }
   const source = sources.get(target)
   if (source === undefined) return { observed: false } as const
   if (source.length > maximum / 2) return { observed: true } as const
   const sections: string[] = []
+  const documents: Record<string,string> = {}
   let remaining = maximum - Math.max(source.length, original?.length ?? 0)
   for (const [file, content] of sources) {
     if (file === target) continue
@@ -86,8 +91,9 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
     if (section.length > remaining) continue
     remaining -= section.length
     sections.push(section)
+    if (verified.has(file) && /\.(?:md|txt|rst)$/i.test(file)) documents[path.relative(root,file)] = content
   }
-  return { observed: true, source, original, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
+  return { observed: true, source, original, documents, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
 }
 
 export function checkedProposalSchema(patch: boolean, anchors?: string[]): JSONSchema7 {
@@ -373,6 +379,30 @@ export function checkedSourceWindow(lines: string[], focus?: number | ReadonlySe
   const selected = typeof focus === "number" ? [focus] : focus && [...focus]
   return lines.map((source,i) => ({line:i+1,source})).filter(row =>
     !selected?.length || selected.some(line => Math.abs(line-row.line)<=5))
+}
+
+export function documentedConversions(documents?: Record<string,string>, immutable: Record<string,string> = {}) {
+  const results: {file:string;line:number;requirement:string;input:string;result:string}[] = []
+  for (const [file, content] of Object.entries(documents ?? {})) {
+    if (!Object.hasOwn(immutable,file)) continue
+    for (const [index,line] of content.split(/\r?\n/).entries()) {
+      for (const match of line.matchAll(/\b(?:convert|coerce|map|replace|treat|interpret)\s+([^,;.!?\n]{1,75}?)\s+(?:to|as|with)\s+([^,;.!?\n]{1,75}?)(?=\s+and\s+(?:reject|require|preserve|convert|return|set)\b|[,;.!?]|$)/gi)) {
+        results.push({file,line:index+1,requirement:match[0].trim(),input:match[1].trim(),result:match[2].trim()})
+        if (results.length === 8) return results
+      }
+    }
+  }
+  return results.length ? results : undefined
+}
+
+export function changedPublicStatements(current: string, alternative: string) {
+  const old = current.split(/\r?\n/)
+  const next = alternative.split(/\r?\n/)
+  let start = 0, a = old.length, b = next.length
+  while (start < a && start < b && old[start] === next[start]) start++
+  while (a > start && b > start && old[a-1] === next[b-1]) { a--; b-- }
+  if (a === start && b === start) return
+  return {line:start+1,current:old.slice(start,a).join("\n").slice(0,1200),alternative:next.slice(start,b).join("\n").slice(0,1200)}
 }
 
 export function universalValidation(reference: string | undefined) {
