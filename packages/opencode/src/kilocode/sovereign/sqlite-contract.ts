@@ -51,6 +51,21 @@ export function sqlitePlanSchema(references: ReturnType<typeof sqliteEvidence>):
   }}
 }
 
+// A sentence may name multiple fields with different constraints. Require
+// the numeric property to be attached to this column, including SQL CHECK
+// syntax and ordinary singular/plural spellings in the published prose.
+function nonnegativeColumn(quote:string, column:string) {
+  const last = column.split("_").at(-1)!
+  const plural = /[^aeiou]y$/i.test(last) ? column.slice(0,-1)+"ies" : /(?:s|x|z|ch|sh)$/i.test(last) ? column+"es" : column+"s"
+  const name = "(?:"+[column,plural].map(word=>word.replaceAll("_","[_ ]")).join("|")+")"
+  const bound = new RegExp("\\b"+name+"\\b\\s*>=\\s*0\\b|\\b0\\s*<=\\s*"+name+"\\b","i")
+  if (bound.test(quote)) return true
+  const attribute = (term:string) => new RegExp("\\b"+term+"\\s+(?:(?:values?|numbers?)\\s+(?:of|for|in)\\s+)?"+name+"\\b|\\b"+name+"\\b\\s+(?:(?:values?|must|shall|may|can|is|are|be|not|never|remain|stay)\\s+){0,5}"+term+"\\b","i")
+  if (attribute("non[- ]?negative").test(quote)) return true
+  return /\b(?:reject(?:s|ed)?|invalid|forbid(?:den)?|prohibit(?:ed)?|disallow(?:ed)?|cannot|never|no|not)\b/i.test(quote) &&
+    attribute("negative").test(quote)
+}
+
 export function validatedSqlitePlan(output: string, documents: Record<string,string>): SqliteSchemaPlan | undefined {
   let value
   try {value=JSON.parse(output)} catch {return}
@@ -67,6 +82,7 @@ export function validatedSqlitePlan(output: string, documents: Record<string,str
     const quote = c.sourceRef === undefined ? c.quote : references.find(row=>row.id===c.sourceRef)?.text
     if (typeof quote!=="string" || quote.length<3 || quote.length>700 || !docs.toLowerCase().includes(quote.toLowerCase()) ||
         !evidence[c.kind as keyof typeof evidence].test(quote)) continue
+    if (c.kind==="nonnegative" && !nonnegativeColumn(quote,c.column)) continue
     const row: SqliteSchemaPlan["constraints"][number]={table:c.table,column:c.column,kind:c.kind}
     if (c.kind==="foreign_key") {
       if (!identifier(c.refTable) || !identifier(c.refColumn)) continue

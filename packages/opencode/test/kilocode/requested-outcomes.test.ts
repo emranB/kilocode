@@ -400,3 +400,12 @@ test("published assertRaises cases focus conditional exits inside their diagnose
   expect(tracedPublicLines('{"file":"field.py","lines":[1,-2]}',"field.py")).toBeUndefined()
   expect(tracedPublicLines('untrusted log\n{"file":"field.py","lines":[4]}',"field.py")).toBeUndefined()
 })
+
+test("numeric constraints must apply to the cited field inside a sentence containing several fields", () => {
+  const docs={"g.md":"Version 4 has contacts(code TEXT, priority INTEGER, cost_units INTEGER). Reject repeated codes and negative priorities. A CHECK(cost_units >= 0) is required."}
+  const json=(column:string,sourceRef:number)=>JSON.stringify({version:4,constraints:[{table:"contacts",column,kind:"nonnegative",sourceRef}]})
+  expect(validatedSqlitePlan(json("code",2),docs)).toBeUndefined()
+  expect(validatedSqlitePlan(json("priority",2),docs)?.constraints[0].column).toBe("priority")
+  expect(validatedSqlitePlan(json("cost_units",3),docs)?.constraints[0].column).toBe("cost_units")
+  expect(validatedSqlitePlan(json("priority",3),docs)).toBeUndefined()
+})
