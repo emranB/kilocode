@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -264,4 +264,13 @@ test("a truncated generated C module keeps its previous parseable source", async
   expect(await inspectCModule("units.c",src,'#include "units.h"\nint unit(int x) {\n if (x) {\n // unfinished')).toEqual({kind:"incomplete"})
   expect(await inspectCModule("units.c",src,src.replace("return x;","/* { */ return x;"))).toBeUndefined()
   expect(await inspectCModule("units.c",src,src + "#if ENABLED\nint extra() {\n#endif")).toBeUndefined()
+})
+
+test("exact patch anchors preserve whitespace and distinguish repeated statements", () => {
+  const text = "if invalid:\n    stop()\nif stale:\n    stop()\n"
+  expect(exactSourceAnchors(text)).toContain("if stale:\n    stop()")
+  expect(exactSourceAnchors(text)).not.toContain("    stop()")
+  expect(nativePublicPhase("/w","/w/unit.c","Check failed at /w/public.c:19: x == 4",{"public.c":"hash"})).toBe("runtime")
+  expect(nativePublicPhase("/w","/w/unit.c","Check failed at /w/ignored.c:19: x == 4",{"public.c":"hash"})).toBeUndefined()
+  expect(nativePublicPhase("/w","/w/unit.c","/w/unit.c:4:5: error: undeclared",{})).toBe("compiler")
 })

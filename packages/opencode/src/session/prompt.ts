@@ -8,7 +8,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1724,7 +1724,8 @@ export const layer = Layer.effect(
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
-      const bestPublic = new Map<string, {cases:string[]; source:string}>()
+      const bestPublic = new Map<string, {cases?:string[]; runtime:boolean; source:string; tree:string}>()
+      const checkedSourceLineage = new Map<string,string>()
       const rejectedSources = new Map<string, string>()
       const sourceDiagnoses = new Map<string, ReturnType<typeof checkedDiagnosis>>()
       const checkedProposals = new Map<string, number>()
@@ -2818,7 +2819,7 @@ export const layer = Layer.effect(
               const fault = checkedRuntimeLine(ctx.directory, rewrite, checkDiagnostic ?? "")
               const numbered = lines.map((source, index) => [index + 1, source])
               const normalizedCheck = checkDiagnostic?.replaceAll(ctx.directory + "/", "")
-              if (!draft && hasCandidate && !sourceDiagnoses.has(diagnosisKey) && sourceDiagnoses.size < 10) {
+              if (!draft && !sourceDiagnoses.has(diagnosisKey) && sourceDiagnoses.size < 10) {
                 const result = yield* handle.process({ recoveryThinking, checkedSourceResponse:true,
                   agent:{...agent,temperature:agent.temperature ?? 0},sessionID,model,user:{...lastUser,model:selection},
                   permission: KiloSessionPrompt.guardPermissions({agent,session}),system:[...system,
@@ -2834,15 +2835,15 @@ export const layer = Layer.effect(
                 return "continue" as const
               }
               const diagnosis = sourceDiagnoses.get(diagnosisKey)
-              const localRegions = !draft && !rejectedSource && hasCandidate && (diagnosis || fault) && attempt % 5 !== 4
+              const localRegions = !draft && !rejectedSource && (diagnosis || fault) && (hasCandidate || !attempt)
               const regionInput = localRegions ? JSON.stringify({request:taskText,publicReferences:repairContext.context,
                 file:path.relative(ctx.directory,rewrite),source:numbered,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
-                instruction:"Repair the first failing public case with the smallest change that corrects its cause. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
+                instruction:(!hasCandidate ? "Implement the incomplete source at its current location. Preserve the working functions and public entry points around it. " : "") + "Repair the first failing public case with the smallest change that corrects its cause. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
               checkedProposals.set(rewrite, attempt + 1)
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...system, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program."], tools: {},
-                messages: [{ role: "user", content: (draftInput ?? regionInput ?? focusedInput) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
-                scopedEditSchema: draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(patchCurrent),
+                messages: [{ role: "user", content: (draftInput ?? regionInput ?? focusedInput + (rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : "")) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                scopedEditSchema: draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(patchCurrent, rejectedSource ? exactSourceAnchors(current.content!) : undefined),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
@@ -2997,17 +2998,29 @@ export const layer = Layer.effect(
                         !immutableInputs?.[relative] && canReadDeclaration(file) &&
                         Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
                       rewriteFile = file
-                      if (failedCases) {
+                      const phase = nativePublicPhase(ctx.directory, file, testPart.state.output, immutableInputs ?? {})
+                      if ((failedCases || phase) && latestMutation?.tool === "write" && latestMutation.state.status === "completed") {
+                        const {content,expectedSourceHash} = latestMutation.state.input
                         const candidate = yield* Effect.promise(() => captureFile(ctx.directory, relative, false).catch(() => undefined))
-                        if (candidate?.file && candidate.content && candidate.content.length <= 64000) {
+                        if (candidate?.file && candidate.content && candidate.content === content && candidate.content.length <= 64000 &&
+                            typeof expectedSourceHash === "string") {
+                          const last = checkedSourceLineage.get(file)
+                          if (last && last !== expectedSourceHash) bestPublic.delete(file)
+                          checkedSourceLineage.set(file,candidate.file.sha)
                           const prior = bestPublic.get(file)
-                          if (prior && publicRegression(prior.cases, failedCases) && candidate.content !== prior.source) {
+                          const lost = prior && ((prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
+                          const difference = prior && lost ? yield* snapshots.diffFull(prior.tree,after) : []
+                          const isolated = difference.length === 1 && path.resolve(ctx.worktree,difference[0].file) === file
+                          if (prior && lost && isolated && candidate.content !== prior.source) {
+                            const regression = failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
+                              "The previous implementation reached a public runtime assertion. This change failed to compile."
+                            rejectedSources.set(prior.tree + file, regression + "\\nRejected change diagnostic: " + checkDiagnostic.slice(-1200))
                             checkedWrite = {filePath:file,content:prior.source,expectedSourceHash:candidate.file.sha}
-                            actionRetry = "Restore the previously checked implementation that passed more of these same public cases."
-                          } else if (!prior || failedCases.every(name => prior.cases.includes(name))) {
-                            bestPublic.set(file,{cases:failedCases,source:candidate.content})
+                            actionRetry = "Restore the checked source before applying another repair. " + regression
+                          } else if (phase === "runtime" || (failedCases && (!prior?.cases || failedCases.every(name => prior.cases!.includes(name))))) {
+                            bestPublic.set(file,{cases:failedCases,runtime:phase === "runtime",source:candidate.content,tree:after})
                           }
-                        }
+                        } else bestPublic.delete(file)
                       }
                     }
                   }

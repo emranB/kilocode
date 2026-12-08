@@ -94,7 +94,7 @@ export function checkedProposalSchema(patch: boolean): JSONSchema7 {
   const text = { type: "string" as const }
   return patch ? {
     type: "object", properties: { edits: { type: "array", minItems: 1, maxItems: 4, items: {
-      type: "object", properties: { before: text, after: text }, required: ["before", "after"], additionalProperties: false,
+      type: "object", properties: { before: anchors?.length ? {type:"string",enum:anchors} : text, after: text }, required: ["before", "after"], additionalProperties: false,
     } } }, required: ["edits"], additionalProperties: false,
   } : {
     type: "object", properties: { sourceCode: { type: "string", minLength: 1,
@@ -255,4 +255,36 @@ export function publicUnitFailures(output: string): string[] | undefined {
 
 export function publicRegression(best: string[], current: string[]) {
   return best.length < current.length && best.every(name => current.includes(name))
+}
+
+export function exactSourceAnchors(source: string) {
+  const lines = source.split(/\r?\n/)
+  const sep = source.includes("\r\n") ? "\r\n" : "\n"
+  if (lines.length > 300) return
+  const found = new Set<string>()
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim() || /^\s*(?:\/\/|#|\/\*|\*)/.test(lines[i])) continue
+    for (let back = 0; back <= Math.min(i,3); back++) {
+      const text = lines.slice(i-back,i+1).join(sep)
+      const at = source.indexOf(text)
+      if (at >= 0 && text.length <= 420 && source.indexOf(text,at+1) < 0) {
+        found.add(text)
+        break
+      }
+    }
+  }
+  if (found.size && [...found].join("").length <= 18000) return [...found]
+}
+
+// A runtime assertion in an operator-pinned public source is evidence that
+// this C candidate compiled. Only a later compiler diagnostic for the same
+// implementation is used to establish a loss of that property.
+export function nativePublicPhase(root: string, target: string, output: string, pinned: Record<string,string>) {
+  if (!/\.[cm](?:pp|xx)?$/.test(target)) return
+  for (const row of output.split(/\r?\n/)) {
+    const fail = /\b(?:check|assertion) failed at (.+?):\d+:/i.exec(row)
+    if (fail && pinned[path.relative(root,path.resolve(root,fail[1]))]) return "runtime"
+    const error = /^(.+?):\d+(?::\d+)?: (?:fatal )?error:/i.exec(row)
+    if (error && path.resolve(root,error[1]) === target) return "compiler"
+  }
 }
