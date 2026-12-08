@@ -321,3 +321,14 @@ export function publicCheckText(root: string, output: string) {
 export function checkedEnvironment(entries: string[]) {
   return entries.map(entry => entry.replace(/^[ \t]*Global config: [^\n]*\n?/gm,""))
 }
+
+export function checkedSourceWindow(lines: string[], focus?: number | ReadonlySet<number>) {
+  const selected = typeof focus === "number" ? [focus] : focus && [...focus]
+  return lines.map((source,i) => ({line:i+1,source})).filter(row =>
+    !selected?.length || selected.some(line => Math.abs(line-row.line)<=5))
+}
+
+export function universalValidation(reference: string | undefined) {
+  const quote = reference?.match(/\bif any [^.\n]{1,100}?\b(?:is|are) invalid\b[^.\n]{0,160}/i)?.[0]
+  if (quote) return {requirement:quote,examples:["a single invalid item","an invalid item among valid items","all items invalid"]}
+}

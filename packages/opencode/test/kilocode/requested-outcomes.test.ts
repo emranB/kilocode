@@ -1,10 +1,10 @@
-import { completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
+import { publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -314,4 +314,18 @@ test("CLI repairs use the public entrypoint reached and preserve previously veri
   const schema = "Verified 1 SQLite constraints in 1 public snapshot(s)"
   expect(completedSqliteChecks(schema,plan)).toEqual(["schema"])
   expect(completedSqliteChecks(schema+"\nPublic Python CLI preserved the target-version 2 database on a second run",plan)).toEqual(["schema","repeat at version 2"])
+})
+
+test("the repair input presents actual public version cases and a bounded window of observed source", () => {
+  const plan = {version:6,constraints:[],unsupportedCli:{file:"items.py",version:7,repeatNoop:true as const}}
+  expect(publicVersionCases(plan)?.map(row=>row.user_version)).toEqual([6,7,8])
+  expect(publicVersionCases({...plan,unsupportedCli:undefined})).toBeUndefined()
+  const rows = checkedSourceWindow(Array.from({length:40},(_,i)=>"line "+(i+1)),new Set([18,19]))
+  expect(rows[0].line).toBe(13)
+  expect(rows.at(-1)?.line).toBe(24)
+})
+
+test("a universal public validation clause is also considered for a singleton collection", () => {
+  expect(universalValidation("If any record is invalid, leave the input intact.")?.examples).toContain("a single invalid item")
+  expect(universalValidation("Skip entries that cannot be converted.")).toBeUndefined()
 })

@@ -102,3 +102,13 @@ export function completedSqliteChecks(output: string, plan: SqliteSchemaPlan) {
   }
   return result
 }
+
+export function publicVersionCases(plan: SqliteSchemaPlan | null | undefined) {
+  if (!plan?.unsupportedCli?.repeatNoop) return
+  return [
+    {user_version:plan.version,expected:"Successful no-op. Keep the existing data."},
+    ...[plan.version+1,plan.version+2].filter(version => version<=2147483647).map(version => ({
+      user_version:version,expected:"Reject an unsupported version. Exit with an error and preserve data.",
+    })),
+  ]
+}
