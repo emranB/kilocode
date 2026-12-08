@@ -1,4 +1,4 @@
-import { sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
+import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
 import { spawn } from "node:child_process"
@@ -340,6 +340,16 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
       const development = packageCommand(params.command, initial)
       const module = params.sqliteSchema && sqliteModule(params.command.trim())
       if (params.sqliteSchema && (!module || params.instrumentation || params.checkOnly)) throw new Error("SQLite schema verification requires one registered Python unittest command")
+      if (params.sqliteSchema?.unsupportedCli) {
+        const task = ctx.messages.findLast(message => message.info.role === "user")
+        const tools = ctx.messages.filter(message => message.info.role === "assistant" && message.info.parentID === task?.info.id)
+          .flatMap(message => message.parts.filter(part => part.type === "tool"))
+        const immutable = ctx.extra?.immutableInputs as ImmutableInputs | undefined
+        const evidence = immutable && sqliteRequirements(initial,params.command,tools,immutable)
+        const cli = evidence && documentedUnsupportedCli(evidence.docs,evidence.caller,params.sqliteSchema.version)
+        if (!cli || cli.file !== params.sqliteSchema.unsupportedCli.file || cli.version !== params.sqliteSchema.unsupportedCli.version)
+          throw new Error("The current public documentation and unittest must name the CLI and its unsupported-version error contract.")
+      }
       const verification = module && params.sqliteSchema ? {op:"verify" as const,args:[module],sqliteSchema:params.sqliteSchema} :
         /^node +(?:(?:--test|--check) +)?(?![-/])(?:[\w.-]+\/)*[\w.-]+\.(?:cjs|mjs|js)(?: +[\w@./=+-]+)*$/.test(
           params.command.trim(),
@@ -436,7 +446,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         ),
       )
       return {
-        title: params.sqliteSchema ? params.command + " (SQLite schema requirements)" : params.instrumentation ? params.command + " (UndefinedBehaviorSanitizer)" : params.command,
+        title: params.sqliteSchema ? params.command + (params.sqliteSchema.unsupportedCli ? " (schema and documented CLI rejection: " + params.sqliteSchema.unsupportedCli.file + ", database version " + params.sqliteSchema.unsupportedCli.version + ")" : " (SQLite schema requirements)") : params.instrumentation ? params.command + " (UndefinedBehaviorSanitizer)" : params.command,
         metadata: { ...result, ...(params.instrumentation && { instrumentation: params.instrumentation }), ...(params.sqliteSchema && {sqliteSchema:params.sqliteSchema}) },
         output: result.output + (result.exit === 0 ? "" : `\nCommand exited with ${result.exit}`),
       }

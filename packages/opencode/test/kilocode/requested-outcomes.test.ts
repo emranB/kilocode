@@ -1,10 +1,10 @@
-import { sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
+import { documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -273,4 +273,13 @@ test("exact patch anchors preserve whitespace and distinguish repeated statement
   expect(nativePublicPhase("/w","/w/unit.c","Check failed at /w/public.c:19: x == 4",{"public.c":"hash"})).toBe("runtime")
   expect(nativePublicPhase("/w","/w/unit.c","Check failed at /w/ignored.c:19: x == 4",{"public.c":"hash"})).toBeUndefined()
   expect(nativePublicPhase("/w","/w/unit.c","/w/unit.c:4:5: error: undeclared",{})).toBe("compiler")
+})
+
+test("only a documented CLI imported by the public test can exercise an unsupported database version", () => {
+  const doc = {spec:"Version 3 to version 4. Reject unsupported versions. CLI python item.py DATABASE prints an error and exits nonzero."}
+  expect(documentedUnsupportedCli(doc,"from item import convert",4)).toEqual({file:"item.py",version:5})
+  expect(documentedUnsupportedCli(doc,"from private import convert",4)).toBeUndefined()
+  expect(documentedUnsupportedCli(doc,"from item import convert",3)).toBeUndefined()
+  expect(documentedUnsupportedCli({spec:doc.spec.replace("Reject unsupported versions.","")},"from item import convert",4)).toBeUndefined()
+  expect(JSON.stringify(checkedProposalSchema(true,["    return 1"]))).toContain('"enum":["    return 1"]')
 })

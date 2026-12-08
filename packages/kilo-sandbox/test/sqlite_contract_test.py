@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -115,6 +116,50 @@ class Contract(unittest.TestCase):
         (self.slots / "extra.sqlite").touch()
         self.plan.write_text(json.dumps({"version": 12, "constraints": [self.spec["constraints"][1]]}))
         self.assertIn("Unexpected SQLite receipt slot", self.call("verify", passed=False))
+
+
+@unittest.skipUnless(os.name == "posix", "CLI probe uses the Unix workspace worker")
+class PublicCLI(unittest.TestCase):
+    def check(self, body, passed=False, script="inventory.py", version="47"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inventory.py").write_text("import sqlite3,sys\n" + body)
+            (root / "version_message.py").write_text("def error(v): return f'Unsupported version {v}'\n")
+            result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "unsupported", script, version],
+                                    cwd=root, capture_output=True, text=True, timeout=9)
+            self.assertEqual(result.returncode == 0, passed, result.stderr)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["inventory.py", "version_message.py"])
+            return result.stdout + result.stderr
+
+    def test_rejection_uses_real_entry_arguments_and_allows_sibling_imports(self):
+        self.assertIn("preserved", self.check(
+            "from version_message import error\n"
+            "assert sys.flags.isolated and sys.dont_write_bytecode and len(sys.argv)==2\n"
+            "with sqlite3.connect(sys.argv[1]) as db:\n"
+            "    version = db.execute('pragma user_version').fetchone()[0]\n"
+            "print(error(version))\nsys.exit(1)\n", passed=True))
+
+    def test_rejection_requires_nonzero_status_and_a_diagnostic(self):
+        self.assertIn("status was 0", self.check("print('Unsupported')"))
+        self.assertIn("without a diagnostic", self.check("sys.exit(1)"))
+        self.assertIn("could not load", self.check("import nonexistent_cli_dependency"))
+        self.assertIn("absent schema object", self.check("sqlite3.connect(sys.argv[1]).execute('select * from missing')"))
+
+    def test_state_is_checked_after_nonzero_exit_including_wal(self):
+        for sql, expected in [("pragma user_version=1", "version"), ("DROP INDEX contract_value", "schema"),
+                              ("UPDATE contract_sample SET value='changed' WHERE id=11", "rows")]:
+            with self.subTest(sql=sql):
+                self.assertIn("changed the database " + expected, self.check(
+                    "with sqlite3.connect(sys.argv[1]) as db:\n"
+                    "    db.execute('pragma journal_mode=wal')\n"
+                    f"    db.execute({sql!r})\n"
+                    "sys.exit('Unsupported')\n"))
+
+    def test_bounds_timeout_output_and_entry_selection(self):
+        self.assertIn("output limit", self.check("sys.stderr.write('x' * 80000); sys.exit(1)"))
+        self.assertIn("timed out", self.check("import time; time.sleep(15)"))
+        self.assertIn("Invalid public Python CLI filename", self.check("", script="../inventory.py"))
+        self.assertIn("Invalid database version", self.check("", version="5 + 7"))
 
 
 if __name__ == "__main__":

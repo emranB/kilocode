@@ -90,7 +90,7 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
   return { observed: true, source, original, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
 }
 
-export function checkedProposalSchema(patch: boolean): JSONSchema7 {
+export function checkedProposalSchema(patch: boolean, anchors?: string[]): JSONSchema7 {
   const text = { type: "string" as const }
   return patch ? {
     type: "object", properties: { edits: { type: "array", minItems: 1, maxItems: 4, items: {

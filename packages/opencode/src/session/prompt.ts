@@ -7,7 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
+import { documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
@@ -2799,6 +2799,10 @@ export const layer = Layer.effect(
             if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service,database))
             schemaPlan = answer !== "compact" && handle.message.finish === "stop" ? validatedSqlitePlan(visibleText(parts),sqlEvidence.docs) : undefined
+            if (schemaPlan) {
+              const unsupportedCli = documentedUnsupportedCli(sqlEvidence.docs,sqlEvidence.caller,schemaPlan.version)
+              if (unsupportedCli) schemaPlan = {...schemaPlan,unsupportedCli}
+            }
             if (!schemaPlan && ++schemaPlanAttempts >= 2) schemaPlan = null
             actionRetry = schemaPlan ? "Run the data-only public schema assertions on disposable snapshots." : "Review the documented schema properties against the available public source."
             return "continue" as const
@@ -3010,7 +3014,7 @@ export const layer = Layer.effect(
                           const prior = bestPublic.get(file)
                           const lost = prior && ((prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
                           const difference = prior && lost ? yield* snapshots.diffFull(prior.tree,after) : []
-                          const isolated = difference.length === 1 && path.resolve(ctx.worktree,difference[0].file) === file
+                          const isolated = difference.length === 1 && typeof difference[0].file === "string" && path.resolve(ctx.worktree,difference[0].file) === file
                           if (prior && lost && isolated && candidate.content !== prior.source) {
                             const regression = failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
                               "The previous implementation reached a public runtime assertion. This change failed to compile."

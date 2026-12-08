@@ -14,7 +14,7 @@ export async function inspectCModule(file: string, source: string, proposal: str
     if (after.rootNode.hasError) {
       if (/^\s*#\s*(?:if|else|elif)\b/m.test(proposal)) return
       const opening = after.rootNode.descendantsOfType("{").length
-      const closing = after.rootNode.descendantsOfType("}").filter(node => !node.isMissing).length
+      const closing = after.rootNode.descendantsOfType("}").filter(node => node && !node.isMissing).length
       if (opening > closing) return {kind:"incomplete" as const}
       return
     }

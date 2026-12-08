@@ -3,7 +3,7 @@ import type { JSONSchema7 } from "ai"
 import type { MessageV2 } from "@/session/message-v2"
 
 const kinds = ["not_null", "unique", "nonnegative", "foreign_key"] as const
-export type SqliteSchemaPlan = { version: number; constraints: readonly {table:string;column:string;kind:typeof kinds[number];refTable?:string;refColumn?:string}[] }
+export type SqliteSchemaPlan = { version: number; unsupportedCli?: {file:string; version:number}; constraints: readonly {table:string;column:string;kind:typeof kinds[number];refTable?:string;refColumn?:string}[] }
 
 export function sqliteModule(command: string) {
   return /^python3? -m unittest ([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)$/.exec(command)?.[1]
@@ -60,4 +60,17 @@ export function validatedSqlitePlan(output: string, documents: Record<string,str
     if (!result.some(x=>JSON.stringify(x)===JSON.stringify(row))) result.push(row)
   }
   if (result.length) return {version:value.version,constraints:result}
+}
+
+export function documentedUnsupportedCli(documents: Record<string,string>, caller: string, target: number) {
+  if (target < 1 || target >= 2147483647) return
+  for (const text of Object.values(documents)) {
+    if (!/\breject(?:s|ed)?\s+unsupported\s+(?:database\s+)?versions?\b/i.test(text) ||
+        !/\b(?:nonzero|non-zero|non zero)\b/i.test(text) || !/\b(?:error|diagnostic)\b/i.test(text)) continue
+    const match = /\bpython3?\s+([A-Za-z_][A-Za-z0-9_]{0,63})\.py\s+(?:DATABASE|DB_PATH|DBFILE)\b/i.exec(text)
+    const versions = [...text.matchAll(/\b(?:v(?:ersion)?\s*|user_version\s*=\s*)(\d+)\b/gi)].map(row => Number(row[1]))
+    if (match && new Set(versions).size >= 2 && Math.max(...versions) === target &&
+        new RegExp("^\\s*(?:from\\s+"+match[1]+"\\s+import\\b|import\\s+"+match[1]+"\\b)","m").test(caller))
+      return {file:match[1]+".py",version:target+1}
+  }
 }

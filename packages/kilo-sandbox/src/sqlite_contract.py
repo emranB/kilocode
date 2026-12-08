@@ -2,11 +2,13 @@
 
 import importlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -243,6 +245,86 @@ def verify(spec, directory):
     print(f"Verified {len(spec['constraints'])} SQLite constraints in {len(files)} public snapshot(s)")
 
 
+def unsupported(script, version):
+    import resource
+    import signal
+
+    require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}\.py", script), "Invalid public Python CLI filename")
+    require(re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", version) and int(version) <= 2147483647, "Invalid database version")
+    entry = Path.cwd() / script
+    require(entry.is_file() and not entry.is_symlink(), "Public Python CLI missing from projection")
+
+    # Isolated Python drops the script's directory. Restore that one directory
+    # behind the standard library so ordinary project sibling imports still work.
+    bootstrap = (
+        "import os,runpy,sys; sys.argv=sys.argv[1:]; sys.path.append(os.path.dirname(sys.argv[0])); "
+        "runpy.run_path(sys.argv[0], run_name='__main__')"
+    )
+    limit = 64 * 1024
+
+    def limits():
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        cap = min(x for x in (soft, hard, limit) if x != resource.RLIM_INFINITY)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
+
+    schema = "SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name"
+    records = "SELECT id,value FROM main.contract_sample ORDER BY id"
+    with tempfile.TemporaryDirectory() as tmp:
+        dbfile = Path(tmp) / "public.sqlite"
+        connection = sqlite3.connect(dbfile)
+        try:
+            connection.executescript(
+                "CREATE TABLE contract_sample(id INTEGER PRIMARY KEY,value TEXT);"
+                "CREATE INDEX contract_value ON contract_sample(value);"
+                "INSERT INTO contract_sample VALUES(3,'retained'),(11,NULL);"
+                f"PRAGMA user_version={int(version)};"
+            )
+            tables = connection.execute(schema).fetchall()
+            rows = connection.execute(records).fetchall()
+        finally:
+            connection.close()
+        with tempfile.TemporaryFile() as log:
+            with subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", bootstrap, str(entry), str(dbfile)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True, preexec_fn=limits,
+            ) as child:
+                try:
+                    status = child.wait(timeout=5)
+                except subprocess.TimeoutExpired as exc:
+                    raise ValueError("Public Python CLI timed out") from exc
+                finally:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            require(status > 0, f"Expected rejection of database version {version}, CLI status was {status}")
+            require(log.seek(0, 2) < limit, "Public Python CLI diagnostic exceeded the output limit")
+            log.seek(0)
+            diagnostic = log.read(limit).decode("utf-8", "replace").strip()
+            require(diagnostic, "Public Python CLI rejected the database without a diagnostic")
+            require(not re.search(r"(?:^|\n)(?:ModuleNotFoundError|ImportError|SyntaxError|IndentationError|TabError):", diagnostic),
+                    "Public Python CLI could not load its entry point")
+            require(not re.search(r"\bno such (?:table|column):", diagnostic, re.IGNORECASE),
+                    "Public Python CLI failed on an absent schema object before rejecting the version")
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = Path(str(dbfile) + suffix)
+            if suffix and not path.exists() and not path.is_symlink():
+                continue
+            info = path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit, "Invalid CLI database file")
+        # Keep normal WAL visibility. Check the catalog before selecting from the sentinel.
+        reader = sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True, timeout=1)
+        try:
+            reader.execute("PRAGMA trusted_schema=OFF")
+            require(reader.execute("PRAGMA user_version").fetchone()[0] == int(version), "CLI changed the database version")
+            require(reader.execute(schema).fetchmany(len(tables) + 1) == tables, "CLI changed the database schema")
+            require(reader.execute(records).fetchmany(len(rows) + 1) == rows, "CLI changed the database rows")
+        finally:
+            reader.close()
+    print(f"Public Python CLI rejected database version {version} with a diagnostic and preserved its contents")
+
+
 if __name__ == "__main__":
     try:
         require(sys.flags.isolated, "Run the SQLite checker using python3 -I")
@@ -251,7 +333,9 @@ if __name__ == "__main__":
             capture(args[1], plan(args[2]), Path(args[3]))
         elif len(args) == 3 and args[0] == "verify":
             verify(plan(args[1]), Path(args[2]))
+        elif len(args) == 3 and args[0] == "unsupported":
+            unsupported(args[1], args[2])
         else:
-            raise ValueError("Expected capture MODULE PLAN DIRECTORY or verify PLAN DIRECTORY")
+            raise ValueError("Expected capture MODULE PLAN DIRECTORY, verify PLAN DIRECTORY, or unsupported SCRIPT VERSION")
     except (ValueError, OSError, ImportError, sqlite3.Error) as exc:
         sys.exit(f"SQLite contract check failed: {exc}")

@@ -1,6 +1,7 @@
 """Sovereign workspace launcher. The socket accepts data, never host mount sources or mount options."""
 
 import contextlib
+import ast
 import array
 import ctypes
 import errno
@@ -672,7 +673,7 @@ def sqlite_verification(req, source, sock, tmp):
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", args[0]), "Invalid public unittest module")
     plan = req["sqliteSchema"]
     encoded = json.dumps(plan, allow_nan=False)
-    require(isinstance(plan, dict) and plan.keys() == {"version", "constraints"} and len(encoded) <= 16384 and
+    require(isinstance(plan, dict) and plan.keys() in ({"version", "constraints"}, {"version", "constraints", "unsupportedCli"}) and len(encoded) <= 16384 and
             type(plan["version"]) is int and 0 <= plan["version"] <= 2147483647 and isinstance(plan["constraints"], list)
             and 1 <= len(plan["constraints"]) <= 32, "Invalid SQLite schema plan")
     for item in plan["constraints"]:
@@ -684,8 +685,22 @@ def sqlite_verification(req, source, sock, tmp):
     root.mkdir()
     receive(source, root)
     require((root / (args[0].replace(".", "/") + ".py")).is_file(), "Public unittest missing or excluded")
+    unsupported = plan.get("unsupportedCli")
+    if "unsupportedCli" in plan:
+        require(isinstance(unsupported, dict) and unsupported.keys() == {"file", "version"}
+                and isinstance(unsupported["file"], str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}\.py", unsupported["file"])
+                and type(unsupported["version"]) is int and unsupported["version"] == plan["version"] + 1
+                and unsupported["version"] <= 2147483647, "Invalid public CLI version check")
+        script = root / unsupported["file"]
+        public = root / (args[0].replace(".", "/") + ".py")
+        require(script.is_file() and script != public and public.stat().st_size <= 65536, "Missing public CLI or unittest")
+        imports = ast.parse(public.read_bytes()).body
+        name = script.stem
+        require(any(isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == name or
+                    isinstance(node, ast.Import) and any(alias.name == name for alias in node.names)
+                    for node in imports), "The public unittest does not import this CLI module")
     plan_file = tmp / "plan.json"
-    plan_file.write_text(encoded)
+    plan_file.write_text(json.dumps({"version": plan["version"], "constraints": plan["constraints"]}))
     receipts = tmp / "sqlite-receipts"
     receipts.mkdir()
     static = ["--ro-bind", HERE / "sqlite_contract.py", "/run/sqlite-contract.py",
@@ -709,7 +724,12 @@ def sqlite_verification(req, source, sock, tmp):
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit, "Invalid SQLite capture slot")
     empty = tmp / "clean"
     empty.mkdir()
-    return run_confined(req, empty, [*helper, "verify", *names], sock, runtime=static, writable=False, file_limit=limit)
+    code = run_confined(req, empty, [*helper, "verify", *names], sock, runtime=static, writable=False, file_limit=limit)
+    if code or not unsupported:
+        return code
+    return run_confined(req, root, [*helper, "unsupported", unsupported["file"], str(unsupported["version"])], sock,
+                        runtime=["--ro-bind", HERE / "sqlite_contract.py", "/run/sqlite-contract.py"],
+                        writable=False, file_limit=limit)
 
 
 def serve(sock, verify_only=False):

@@ -32,7 +32,7 @@ import * as FS from "./filesystem"
 export { sovereign }
 const shellParams = Schema.Struct({
   ...shell.fields,
-  sqliteSchema: Schema.optional(Schema.Struct({version:Schema.Int, constraints:Schema.Array(Schema.Struct({
+  sqliteSchema: Schema.optional(Schema.Struct({version:Schema.Int, unsupportedCli:Schema.optional(Schema.Struct({file:Schema.String,version:Schema.Int})), constraints:Schema.Array(Schema.Struct({
     table:Schema.String,column:Schema.String,kind:Schema.Literals(["not_null","unique","nonnegative","foreign_key"]),
     refTable:Schema.optional(Schema.String),refColumn:Schema.optional(Schema.String),
   }))})).annotate({description:"Check cited SQLite schema requirements in disposable databases produced by the registered Python unittest."}),
