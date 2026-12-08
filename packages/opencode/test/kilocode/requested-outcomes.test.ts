@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, documentedConversions, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, documentedConversions, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -395,4 +395,8 @@ test("published assertRaises cases focus conditional exits inside their diagnose
   expect(unmetPublicExceptions("/p",log.replace("ValueError not raised","unexpected value"),{"cases.py":"pin"})).toBeUndefined()
   const code=["def parse(data):","    for x in data:","        if not x:","            continue","        if x < 0:","            continue","    return data","","def other():","    if True:","        pass"].join("\n")
   expect([...conditionalPythonExits(code,[4])!]).toEqual([3,4,5,6])
+  expect([...conditionalPythonExits(code,[4],new Set([2,3,4,5,7]))!]).toEqual([3,4])
+  expect(tracedPublicLines('{"file":"field.py","lines":[4,4,5]}',"field.py")).toEqual([4,5])
+  expect(tracedPublicLines('{"file":"field.py","lines":[1,-2]}',"field.py")).toBeUndefined()
+  expect(tracedPublicLines('untrusted log\n{"file":"field.py","lines":[4]}',"field.py")).toBeUndefined()
 })

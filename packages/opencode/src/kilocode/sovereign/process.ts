@@ -1,3 +1,4 @@
+import { tracedPublicLines, unmetPublicExceptions } from "./edit-build"
 import { claimCandidateCheck, evaluateCandidateCheck } from "./candidate-check"
 import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
@@ -39,7 +40,7 @@ export type CheckObserver = (
 
 type Request =
   | PackageRequest
-  | { op: "verify"; args: string[]; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
+  | { op: "verify"; args: string[]; traceMissingException?: string; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
   | { op: "bash"; command: string }
   | {
       op: "glob" | "grep"
@@ -355,11 +356,19 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         const node = /^node +([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.[cm]?js)$/.exec(params.command)
         if (!(module && !plan.instrumentation || node && plan.instrumentation==="undefined-behavior" && !plan.sqliteSchema))
           throw new Error("Candidate checks require the preceding scoped public verifier")
+        if (plan.traceMissingException) {
+          const prior = ctx.messages.filter(m=>m.info.role==="assistant" && m.info.parentID===user.info.id).flatMap(m=>m.parts)
+            .findLast(p=>p.type==="tool" && p.tool==="bash" && p.state.status==="completed" &&
+              p.state.input.command===params.command && !p.state.input.candidateCheck && !p.state.input.sqliteSchema)
+          if (!module || !immutable[module.replaceAll(".","/")+".py"] || prior?.type!=="tool" ||
+              prior.state.status!=="completed" || !unmetPublicExceptions(root,prior.state.output,immutable))
+            throw new Error("Tracing requires a missing exception in the preceding pinned public unittest")
+        }
         const dir = yield* Effect.acquireRelease(Effect.promise(()=>directory(root,initial)),d=>Effect.promise(()=>d.handle.close()))
         yield* ctx.ask({permission:"bash",patterns:[params.command],always:[],metadata:{command:params.command,workdir:dir.target,
           confinement:"private source copies and registered public checks",candidateCheck:params.candidateCheck,
           alternatives:{file:plan.file,baseHash:plan.baseHash,count:plan.contents.length},sqliteSchema:plan.sqliteSchema,
-          instrumentation:plan.instrumentation,originalOnly:!plan.sqliteSchema && !plan.instrumentation,disableAlways:true}})
+          instrumentation:plan.instrumentation,traceMissingException:plan.traceMissingException,originalOnly:!plan.sqliteSchema && !plan.instrumentation,disableAlways:true}})
         const results = yield* Effect.promise(async signal => {
           const active=AbortSignal.any([signal,ctx.abort,AbortSignal.timeout(CommandTimeout.clamp(params.timeout ?? 120000).timeout)])
           await using stage=await projection(dir,active,allowed)
@@ -371,10 +380,16 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
             outputPath=result.outputPath
             return {exit:result.exit,output:result.output}
           },active)
-          return {rows,outputPath}
+          let executed:number[]|undefined
+          if (plan.traceMissingException && module && rows.length && rows.every(row=>row.original.exit!==0)) {
+            const trace=await run(dir,{op:"verify",args:[module],traceMissingException:plan.file},active,
+              ctx.sessionID,allowed,MAX_LINES,undefined,undefined,undefined,stage).catch(() => {active.throwIfAborted();return undefined})
+            if (trace?.exit===0) executed=tracedPublicLines(trace.output,plan.file)
+          }
+          return {rows,outputPath,executed}
         })
         return {title:"Compare proposed source using "+params.command,metadata:{exit:null,outputPath:results.outputPath,
-          candidateCheck:params.candidateCheck,candidateResults:results.rows},output:results.rows.map(row=>
+          candidateCheck:params.candidateCheck,candidateResults:results.rows,executedSourceLines:results.executed},output:results.rows.map(row=>
           "Candidate "+(row.index+1)+": original exit "+row.original.exit+(row.supplemental ? ", supplemental exit "+row.supplemental.exit : "")).join("\n")}
       }
       const development = packageCommand(params.command, initial)

@@ -1722,6 +1722,7 @@ export const layer = Layer.effect(
       let lastInstrumentedEdit: string | undefined
       const failedProposals = new Map<string,string>()
       let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations} | undefined
+      const tracedBranches = new Map<string,Set<number>>()
       let privateCheck: {token:string;tree:string;file:string;sha:string;source:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
       const privateChecks = new Map<string,number>()
       const privateSources = new Map<string,Set<string>>()
@@ -2877,13 +2878,14 @@ export const layer = Layer.effect(
               }
               const diagnosis = sourceDiagnoses.get(diagnosisKey)
               const proof = supplementalProof?.tree === checkedTree ? supplementalProof : undefined
-              const branchExits = missingException && diagnosis?.lines.length ? conditionalPythonExits(current.content!,diagnosis.lines) : undefined
+              const traced = checkedTree && tracedBranches.get(checkedTree+rewrite) || undefined
+              const branchExits = missingException && diagnosis?.lines.length ? conditionalPythonExits(current.content!,diagnosis.lines,traced) : undefined
               const repeat = !!rejectedSource || attempt>=3 || !!branchExits
               const diagnosisFocus = proof?.failures && diagnosis?.lines.length ? new Set(diagnosis.lines.flatMap(line=>[line-1,line,line+1])) : undefined
-              const anchors = !completeCandidate && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus)) ? exactSourceAnchors(current.content!,trace ?? fault ?? (branchExits ? new Set([...branchExits,...(diagnosisFocus ?? [])]) : diagnosisFocus)) : undefined
+              const anchors = !completeCandidate && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus)) ? exactSourceAnchors(current.content!,trace ?? fault ?? (traced && branchExits ? branchExits : branchExits ? new Set([...branchExits,...(diagnosisFocus ?? [])]) : diagnosisFocus)) : undefined
               const comparison = !!(repeat && anchors?.length && proof && immutableInputs && allowedTest && comparisons < 4 && (privateChecks.get(proof.tree) ?? 0)<2)
               const anchorInput = anchors && JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                file:path.relative(ctx.directory,rewrite),currentSource:observedSource,latestPublicCheck:normalizedCheck,diagnosis:inputContract && !expectedFailure ? {sourceLines:diagnosis?.lines} : diagnosis,documentedInput:inputContract,requiredFailure:expectedFailure,reportedSourceLine:fault,documentedCases:cases,
+                file:path.relative(ctx.directory,rewrite),currentSource:traced && branchExits ? checkedSourceWindow(lines,branchExits) : observedSource,executedConditionalExits:traced && branchExits ? [...branchExits] : undefined,latestPublicCheck:normalizedCheck,diagnosis:inputContract && !expectedFailure ? {sourceLines:diagnosis?.lines} : diagnosis,documentedInput:inputContract,requiredFailure:expectedFailure,reportedSourceLine:fault,documentedCases:cases,
                 lastRejected:rejectedSource || undefined,comparison:comparison ? "Supply two or three distinct candidate repairs for this same observed source. Each alternative is a complete independent set of exact before/after edits. Each must satisfy every documented example. The host tests each on a disposable copy. Include a genuinely different strategy if the preceding edit failed. Retain any guard lines copied into the before text to distinguish repeated statements. Read input data from the caller; never insert literal test fixtures into the implementation." : undefined,instruction:(cases ? "Compare which branch each documented case takes in the existing source. Select a correction whose condition distinguishes the successful case from the rejected cases. Verify all cases against the proposed change. " : "") + "Select the exact existing statement that causes this observed failure. Its before text must be one of the supplied source anchors. Replace it with the smallest working change. Keep indentation and retain any needed neighboring context."})
               const localRegions = !completeCandidate && !draft && !anchors && !rejectedSource && (diagnosis || fault) && (hasCandidate || !attempt)
               const regionInput = localRegions ? JSON.stringify({request:taskText,publicReferences:repairContext.context,
@@ -2915,7 +2917,7 @@ export const layer = Layer.effect(
                 const relative = path.relative(ctx.directory,rewrite)
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
                   const token=registerCandidateCheck({session:sessionID,user:lastUser.id,root:ctx.directory,file:relative,baseHash:current.file.sha,
-                    command:allowedTest,immutable:immutableInputs,contents,sqliteSchema:proof.sqliteSchema,instrumentation:proof.instrumentation})
+                    command:allowedTest,immutable:immutableInputs,contents,traceMissingException:missingException && !traced && /^[A-Za-z_]\w{0,63}\.py$/.test(relative) ? true : undefined,sqliteSchema:proof.sqliteSchema,instrumentation:proof.instrumentation})
                   privateCheck={token,tree:proof.tree,file:rewrite,sha:current.file.sha,source:current.content!,contents,proof}
                   actionRetry="Evaluate the scoped source alternatives on copies before publishing a change."
                 } else {
@@ -3070,6 +3072,9 @@ export const layer = Layer.effect(
             }
             const rows=(receipt.state.metadata.candidateResults as CandidateCheckResult[]).filter(row=>
               Number.isInteger(row.index) && row.index>=0 && row.index<offer.contents.length)
+            const traceLines=receipt.state.metadata.executedSourceLines
+            if (Array.isArray(traceLines) && traceLines.length && traceLines.length<=256 && traceLines.every(line=>Number.isInteger(line) && line>0 && line<=16384))
+              tracedBranches.set(offer.tree+offer.file,new Set(traceLines))
             const needsSupplement=!!(offer.proof.sqliteSchema || offer.proof.instrumentation)
             let best=rows.find(row=>row.original.exit===0 && (!needsSupplement || row.supplemental?.exit===0))
             if (!best && offer.proof.failures) {

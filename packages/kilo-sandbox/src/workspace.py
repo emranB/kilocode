@@ -736,6 +736,29 @@ def sqlite_verification(req, source, sock, tmp):
                         writable=False, file_limit=limit)
 
 
+def trace_unmet_exception(req, source, sock, tmp):
+    require(req.keys() == {"op", "args", "projectedCwd", "traceMissingException"}, "Invalid unittest trace")
+    args, file = req["args"], req["traceMissingException"]
+    require(isinstance(args, list) and len(args) == 1 and isinstance(args[0], str) and len(args[0]) <= 160
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", args[0]), "Invalid unittest module")
+    require(isinstance(file, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}\.py", file), "Invalid trace target")
+    projected_cwd(req)
+    root = tmp / "project"
+    root.mkdir()
+    receive(source, root)
+    public = root / (args[0].replace(".", "/") + ".py")
+    script = root / file
+    require(public.is_file() and public.stat().st_size <= 65536 and script.is_file() and script != public,
+            "Missing original unittest or implementation")
+    imports = ast.parse(public.read_bytes()).body
+    require(any(isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == script.stem or
+                isinstance(node, ast.Import) and any(alias.name == script.stem for alias in node.names)
+                for node in imports), "Original unittest must import the diagnosed implementation")
+    return run_confined(req, root, ["/usr/bin/python3", "-I", "-B", "/run/unittest-trace.py", args[0], file],
+                        sock, runtime=["--ro-bind", HERE / "unittest_trace.py", "/run/unittest-trace.py"],
+                        writable=False, file_limit=8 * 1024 * 1024)
+
+
 def serve(sock, verify_only=False):
     peer(sock)
     sock.settimeout(120)
@@ -745,6 +768,10 @@ def serve(sock, verify_only=False):
             isinstance(req, dict) and (req.get("op") == "verify") == verify_only,
             "Wrong workspace operation endpoint",
         )
+        if req.get("op") == "verify" and "traceMissingException" in req:
+            code = trace_unmet_exception(req, source, sock, Path(tmp))
+            sock.sendall(WORD.pack(0) + WORD.pack(code))
+            return
         if req.get("op") == "verify" and "sqliteSchema" in req:
             code = sqlite_verification(req, source, sock, Path(tmp))
             sock.sendall(WORD.pack(0) + WORD.pack(code))

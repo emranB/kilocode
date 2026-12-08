@@ -39,7 +39,7 @@ previous="$name-before-$(date +%s)"
 install -d -m 700 "$state" "$state/state" "$state/data" "$state/releases"
 exec 9>"$state/deploy.lock"
 flock -n 9 || { echo "Another Sovereign backend deployment is running." >&2; exit 1; }
-payloads=(kilo workspace.py package_registry.py package_publish.py loopback_listener.py worker_merge.py sqlite_contract.py browser-check.cjs http-check.cjs bwrap)
+payloads=(kilo workspace.py package_registry.py package_publish.py loopback_listener.py worker_merge.py sqlite_contract.py unittest_trace.py browser-check.cjs http-check.cjs bwrap)
 for payload in "${payloads[@]}"; do
   [[ -f "$source/$payload" && -r "$source/$payload" ]] || {
     echo "Missing release file: $payload" >&2

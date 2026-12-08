@@ -317,7 +317,7 @@ export function unmetPublicExceptions(root: string, output: string, immutable: R
 // A public test observed a normal return where it expected a raised exception.
 // Offer the model existing exits from conditional branches in the diagnosed
 // function, including each distinct guarded occurrence of a repeated statement.
-export function conditionalPythonExits(source:string, diagnosis:readonly number[]) {
+export function conditionalPythonExits(source:string, diagnosis:readonly number[], executed?:ReadonlySet<number>) {
   const lines = source.split(/\r?\n/)
   const found = new Set<number>()
   for (const location of diagnosis) {
@@ -329,6 +329,7 @@ export function conditionalPythonExits(source:string, diagnosis:readonly number[
       if (!lines[i].trim() || /^\s*#/.test(lines[i])) continue
       const indent = lines[i].match(/^\s*/)![0].length
       if (indent<=base) break
+      if (executed && !executed.has(i+1)) continue
       if (!/^\s*(?:continue|pass|return(?:\s+[^#]+)?)\s*(?:#.*)?$/.test(lines[i])) continue
       for (let j=i-1;j>start;j--) {
         if (!lines[j].trim() || /^\s*#/.test(lines[j]) || lines[j].match(/^\s*/)![0].length>=indent) continue
@@ -466,4 +467,15 @@ export function distinctPatches(response: string, source: string, anchors: strin
     if (content && Buffer.byteLength(content)<=65536 && !seen.has(content)) result.add(content)
   }
   return [...result]
+}
+
+
+export function tracedPublicLines(output:string, file:string) {
+  if (output.length>4096) return
+  try {
+    const value=JSON.parse(output.trim())
+    if (!value || value.file!==file || !Array.isArray(value.lines) || value.lines.length>256 ||
+        !value.lines.every((line:unknown)=>Number.isInteger(line) && Number(line)>0 && Number(line)<=16384)) return
+    return [...new Set<number>(value.lines)]
+  } catch { return }
 }

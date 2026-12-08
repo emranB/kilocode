@@ -12,6 +12,7 @@ export type CandidateCheckPlan = CandidateCheckScope & {
   baseHash: string
   immutable: Readonly<Record<string, string>>
   contents: readonly string[]
+  traceMissingException?: true
   sqliteSchema?: SqliteSchemaPlan
   instrumentation?: "undefined-behavior"
 }
@@ -43,6 +44,7 @@ function validate(plan: CandidateCheckPlan) {
     plan.root === path.parse(plan.root).root ||
     !digest.test(plan.baseHash) ||
     (plan.instrumentation && plan.instrumentation !== "undefined-behavior") ||
+    (plan.traceMissingException && (plan.traceMissingException !== true || plan.sqliteSchema || plan.instrumentation || !/^[A-Za-z_]\w{0,63}\.py$/.test(plan.file))) ||
     (plan.sqliteSchema && plan.instrumentation)
   )
     throw new Error("Invalid candidate check scope")

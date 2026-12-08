@@ -23,7 +23,7 @@ export namespace KiloSandboxNetwork {
     const relayPath = path.join(dir, relay)
     await Bun.write(relayPath, worker)
 
-    for (const script of ["workspace.py", "package_registry.py", "package_publish.py", "loopback_listener.py", "worker_merge.py", "sqlite_contract.py", "browser-check.cjs", "http-check.cjs"]) {
+    for (const script of ["workspace.py", "package_registry.py", "package_publish.py", "loopback_listener.py", "worker_merge.py", "sqlite_contract.py", "unittest_trace.py", "browser-check.cjs", "http-check.cjs"]) {
       await fs.copyFile(path.resolve(import.meta.dirname, "../../../kilo-sandbox/src", script), path.join(dir, script))
     }
 
