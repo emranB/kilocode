@@ -401,14 +401,17 @@ def check_cli(script, version, snapshot=None, noop=False):
             log.seek(0)
             diagnostic = log.read(limit).decode("utf-8", "replace").strip()
             fault = re.search(r"(?:^|\n)(ModuleNotFoundError|ImportError|SyntaxError|IndentationError|TabError|NameError|UnboundLocalError):", diagnostic)
+            missing = re.search(r"(?:^|\n)NameError: name '([A-Za-z_][A-Za-z0-9_]{0,63})' is not defined", diagnostic)
+            detail = f" ({fault.group(1)})" if fault else ""
+            if missing:
+                detail = f" (NameError: undefined {missing.group(1)})"
             if noop and status != 0:
-                detail = f" ({fault.group(1)})" if fault else ""
                 raise ValueError(f"Expected CLI no-op for database version {version}, CLI status was {status}{detail}" + failure_trace(invoke, entry, seed))
             if not noop:
                 require(status > 0, f"Expected rejection of database version {version}, CLI status was {status}")
                 require(diagnostic, "Public Python CLI rejected the database without a diagnostic")
                 if fault:
-                    raise ValueError(f"Public Python CLI could not load or run its entry point ({fault.group(1)})" + failure_trace(invoke, entry, seed))
+                    raise ValueError("Public Python CLI could not load or run its entry point" + detail + failure_trace(invoke, entry, seed))
                 require(not re.search(r"\bno such (?:table|column):", diagnostic, re.IGNORECASE),
                         "Public Python CLI failed on an absent schema object before rejecting the version")
         dbstate(dbfile, state)

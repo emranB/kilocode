@@ -2193,7 +2193,7 @@ export const layer = Layer.effect(
         // kilocode_change end
 
         if (
-          !strategy && !guidance && !actionRetry && !checkedWrite && // kilocode_change - the verifier can continue a completed turn
+          !strategy && !guidance && !actionRetry && !checkedWrite && !completeCandidatePending && // kilocode_change - the verifier can continue a completed turn
           lastAssistant?.finish &&
           !["tool-calls"].includes(lastAssistant.finish) &&
           lastAssistant.id !== input.resume && // kilocode_change
