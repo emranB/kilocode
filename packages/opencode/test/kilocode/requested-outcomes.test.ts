@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -285,6 +285,7 @@ test("exact patch anchors preserve whitespace and distinguish repeated statement
 test("only a documented CLI imported by the public test can exercise an unsupported database version", () => {
   const doc = {spec:"Version 3 to version 4. Reject unsupported versions. CLI python item.py DATABASE prints an error and exits nonzero."}
   expect(documentedUnsupportedCli(doc,"from item import convert",4)).toEqual({file:"item.py",version:5})
+  expect(documentedUnsupportedCli({spec:doc.spec+" A second run is a no-op."},"from item import convert",4)).toEqual({file:"item.py",version:5,repeatNoop:true})
   expect(documentedUnsupportedCli(doc,"from private import convert",4)).toBeUndefined()
   expect(documentedUnsupportedCli(doc,"from item import convert",3)).toBeUndefined()
   expect(documentedUnsupportedCli({spec:doc.spec.replace("Reject unsupported versions.","")},"from item import convert",4)).toBeUndefined()
@@ -296,4 +297,11 @@ test("failure replay anchors only observed lines of the named public CLI", () =>
   expect([...publicTraceLines("/work/check.py",trace)!]).toEqual([11,3,4])
   expect(publicTraceLines("/work/other.py",trace)).toBeUndefined()
   expect(exactSourceAnchors("first()\n    second()\nthird()",new Set([2]))).toEqual(["    second()"])
+})
+
+test("structured public repairs preserve case details while removing transient runtime locations and duration", () => {
+  expect(publicCheckText("/scratch/run","File /scratch/run/units.py\nRan 2 tests in 0.091s\nexpected 0.091s"))
+    .toBe("File units.py\nRan 2 tests\nexpected 0.091s")
+  expect(checkedEnvironment(["<env>\n  Platform: linux\n  Global config: /run1/config (same structure)\n</env>"]))
+    .toEqual(["<env>\n  Platform: linux\n</env>"])
 })

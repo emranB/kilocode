@@ -1,6 +1,7 @@
 """Capture public unittest databases, then check their schema in a separate sandbox."""
 
 import importlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -291,7 +292,51 @@ def failure_trace(invoke, entry, seed):
         return ""
 
 
-def unsupported(script, version):
+def dbstate(path, expected=None):
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        item = Path(str(path) + suffix)
+        if suffix and not item.exists() and not item.is_symlink():
+            continue
+        info = item.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= SIZE, "Invalid CLI database file")
+    # Read through SQLite so committed WAL changes count. Never query a new
+    # schema supplied by the CLI until its catalog matches the original.
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        deadline = time.monotonic() + 3
+        db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        version = db.execute("PRAGMA main.user_version").fetchone()[0]
+        if expected is not None:
+            require(expected[0] == version, "CLI changed the database version")
+        schema = db.execute("SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name").fetchall()
+        if expected is not None:
+            require(expected[1] == schema, "CLI changed the database schema")
+        tables = db.execute("PRAGMA main.table_list").fetchall()
+        require(not any(r[0] == "main" and r[2] in ("virtual", "shadow") for r in tables),
+                "Cannot attest rows of a virtual table")
+        contents = {}
+        count = 0
+        for kind, table, _, _ in schema:
+            if kind != "table":
+                continue
+            rows = []
+            for row in db.execute("SELECT * FROM main." + quoted(table)):
+                count += 1
+                require(count <= 100000, "Too many public rows for CLI comparison")
+                # repr of SQLite's built-in scalar types distinguishes text,
+                # bytes, numbers and NULL. Sort row hashes to retain duplicates
+                # without depending on scan order or physical page layout.
+                rows.append(hashlib.sha256(repr(row).encode("utf-8")).digest())
+            contents[table] = sorted(rows)
+        if expected is not None:
+            require(expected[2] == contents, "CLI changed the database rows")
+        return version, schema, contents
+    finally:
+        db.close()
+
+
+def check_cli(script, version, snapshot=None, noop=False):
     import resource
     import signal
 
@@ -310,7 +355,7 @@ def unsupported(script, version):
 
     def limits():
         soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
-        cap = min(x for x in (soft, hard, limit) if x != resource.RLIM_INFINITY)
+        cap = min(x for x in (soft, hard, SIZE if snapshot is not None else limit) if x != resource.RLIM_INFINITY)
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
 
     def invoke(code, args, output, fds=(), timeout=5):
@@ -329,52 +374,69 @@ def unsupported(script, version):
                 except ProcessLookupError:
                     pass
 
-    schema = "SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name"
-    records = "SELECT id,value FROM main.contract_sample ORDER BY id"
     with tempfile.TemporaryDirectory() as tmp:
         dbfile = Path(tmp) / "public.sqlite"
+        if snapshot is not None:
+            dbfile.write_bytes(snapshot)
         connection = sqlite3.connect(dbfile)
         try:
-            connection.executescript(
-                "CREATE TABLE contract_sample(id INTEGER PRIMARY KEY,value TEXT);"
-                "CREATE INDEX contract_value ON contract_sample(value);"
-                "INSERT INTO contract_sample VALUES(3,'retained'),(11,NULL);"
-                f"PRAGMA user_version={int(version)};"
-            )
-            tables = connection.execute(schema).fetchall()
-            rows = connection.execute(records).fetchall()
+            if snapshot is None:
+                connection.executescript(
+                    "CREATE TABLE contract_sample(id INTEGER PRIMARY KEY,value TEXT);"
+                    "CREATE INDEX contract_value ON contract_sample(value);"
+                    "INSERT INTO contract_sample VALUES(3,'retained'),(11,NULL);"
+                )
+            if not noop:
+                connection.execute(f"PRAGMA user_version={int(version)}")
         finally:
             connection.close()
+        state = dbstate(dbfile)
+        require(state[0] == int(version), "Captured database does not have the requested version")
         seed = dbfile.read_bytes()
         with tempfile.TemporaryFile() as log:
             status = invoke(bootstrap, [str(entry), str(dbfile)], log)
-            if status == 0:
+            if not noop and status == 0:
                 raise ValueError(f"Expected rejection of database version {version}, CLI status was 0" + failure_trace(invoke, entry, seed))
-            require(status > 0, f"Expected rejection of database version {version}, CLI status was {status}")
             require(log.seek(0, 2) < limit, "Public Python CLI diagnostic exceeded the output limit")
             log.seek(0)
             diagnostic = log.read(limit).decode("utf-8", "replace").strip()
-            require(diagnostic, "Public Python CLI rejected the database without a diagnostic")
-            require(not re.search(r"(?:^|\n)(?:ModuleNotFoundError|ImportError|SyntaxError|IndentationError|TabError):", diagnostic),
-                    "Public Python CLI could not load its entry point")
-            require(not re.search(r"\bno such (?:table|column):", diagnostic, re.IGNORECASE),
-                    "Public Python CLI failed on an absent schema object before rejecting the version")
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            path = Path(str(dbfile) + suffix)
-            if suffix and not path.exists() and not path.is_symlink():
-                continue
-            info = path.lstat()
-            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit, "Invalid CLI database file")
-        # Keep normal WAL visibility. Check the catalog before selecting from the sentinel.
-        reader = sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True, timeout=1)
+            fault = re.search(r"(?:^|\n)(ModuleNotFoundError|ImportError|SyntaxError|IndentationError|TabError|NameError|UnboundLocalError):", diagnostic)
+            if noop and status != 0:
+                detail = f" ({fault.group(1)})" if fault else ""
+                raise ValueError(f"Expected CLI no-op for database version {version}, CLI status was {status}{detail}" + failure_trace(invoke, entry, seed))
+            if not noop:
+                require(status > 0, f"Expected rejection of database version {version}, CLI status was {status}")
+                require(diagnostic, "Public Python CLI rejected the database without a diagnostic")
+                if fault:
+                    raise ValueError(f"Public Python CLI could not load or run its entry point ({fault.group(1)})" + failure_trace(invoke, entry, seed))
+                require(not re.search(r"\bno such (?:table|column):", diagnostic, re.IGNORECASE),
+                        "Public Python CLI failed on an absent schema object before rejecting the version")
+        dbstate(dbfile, state)
+    if noop:
+        print(f"Public Python CLI preserved the target-version {version} database on a second run")
+    else:
+        print(f"Public Python CLI rejected database version {version} with a diagnostic and preserved its contents")
+
+
+def cli(script, version, directory):
+    require(re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", version) and int(version) <= 2147483647, "Invalid database version")
+    for path in slots(directory):
+        if not path.stat().st_size:
+            continue
+        db = sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)
         try:
-            reader.execute("PRAGMA trusted_schema=OFF")
-            require(reader.execute("PRAGMA user_version").fetchone()[0] == int(version), "CLI changed the database version")
-            require(reader.execute(schema).fetchmany(len(tables) + 1) == tables, "CLI changed the database schema")
-            require(reader.execute(records).fetchmany(len(rows) + 1) == rows, "CLI changed the database rows")
+            matches = db.execute("PRAGMA main.user_version").fetchone()[0] == int(version)
         finally:
-            reader.close()
-    print(f"Public Python CLI rejected database version {version} with a diagnostic and preserved its contents")
+            db.close()
+        if matches:
+            seed = path.read_bytes()
+            check_cli(script, version, seed, noop=True)
+            for offset in (1, 2):
+                future = int(version) + offset
+                if future <= 2147483647:
+                    check_cli(script, str(future), seed)
+            return
+    raise ValueError("No captured public database at the target version")
 
 
 if __name__ == "__main__":
@@ -386,8 +448,10 @@ if __name__ == "__main__":
         elif len(args) == 3 and args[0] == "verify":
             verify(plan(args[1]), Path(args[2]))
         elif len(args) == 3 and args[0] == "unsupported":
-            unsupported(args[1], args[2])
+            check_cli(args[1], args[2])
+        elif len(args) == 4 and args[0] == "cli":
+            cli(args[1], args[2], Path(args[3]))
         else:
-            raise ValueError("Expected capture MODULE PLAN DIRECTORY, verify PLAN DIRECTORY, or unsupported SCRIPT VERSION")
+            raise ValueError("Expected capture MODULE PLAN DIRECTORY, verify PLAN DIRECTORY, cli SCRIPT VERSION DIRECTORY, or unsupported SCRIPT VERSION")
     except (ValueError, OSError, ImportError, sqlite3.Error) as exc:
         sys.exit(f"SQLite contract check failed: {exc}")

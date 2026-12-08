@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -120,6 +121,54 @@ class Contract(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "posix", "CLI probe uses the Unix workspace worker")
 class PublicCLI(unittest.TestCase):
+    def suite(self, code, target=12, captured=12, passed=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inventory.py").write_text(
+                "import sqlite3,sys\n"
+                "with sqlite3.connect(sys.argv[1]) as db:\n"
+                "    version = db.execute('PRAGMA user_version').fetchone()[0]\n" + code)
+            slots = root / "receipts"
+            slots.mkdir()
+            for n in range(8):
+                (slots / f"{n}.sqlite").touch()
+            path = slots / "3.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript(f"PRAGMA user_version={captured}; CREATE TABLE cycles(code,amount);"
+                                 "INSERT INTO cycles VALUES('A',0),('A',0),(NULL,X'00');")
+            finally:
+                db.close()
+            seed = path.read_bytes()
+            result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "cli", "inventory.py", str(target), str(slots)],
+                                    cwd=root, capture_output=True, text=True, timeout=12)
+            self.assertEqual(result.returncode == 0, passed, result.stderr)
+            self.assertEqual(seed, path.read_bytes())
+            return result.stdout + result.stderr
+
+    def test_target_and_two_unsupported_versions_use_private_public_db_copies(self):
+        output = self.suite(
+            "    assert db.execute('SELECT count(*) FROM cycles').fetchone() == (3,)\n"
+            "    if version != 12: sys.exit('Unsupported database version')\n", passed=True)
+        self.assertIn("second run", output)
+        self.assertIn("rejected database version 13", output)
+        self.assertIn("rejected database version 14", output)
+        self.assertIn("CLI status was 0", self.suite("    if version == 13: sys.exit('unsupported')\n"))
+
+    def test_positive_control_catches_name_error_or_changes_to_existing_rows(self):
+        self.assertIn("NameError", self.suite("    sys.exit(unknown_status)\n"))
+        self.assertIn("changed the database rows", self.suite("    db.execute('DELETE FROM cycles WHERE code IS NULL')\n"))
+        self.assertIn("changed the database rows", self.suite("    db.execute('UPDATE cycles SET amount=CAST(amount AS TEXT)')\n"))
+        self.assertIn("changed the database schema", self.suite("    db.execute('CREATE INDEX by_code ON cycles(code)')\n"))
+        self.assertIn("changed the database version", self.suite("    db.execute('PRAGMA user_version=0')\n"))
+        self.assertIn("NameError", self.suite("    if version != 12: sys.exit(unknown_status)\n"))
+
+    def test_version_selection_and_upper_bound(self):
+        self.assertIn("No captured", self.suite("    pass\n", target=11))
+        output = self.suite("    if version != 2147483646: sys.exit('unsupported')\n", target=2147483646, captured=2147483646, passed=True)
+        self.assertIn("rejected database version 2147483647", output)
+        self.assertNotIn("2147483648", output)
+
     def check(self, body, passed=False, script="inventory.py", version="47"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

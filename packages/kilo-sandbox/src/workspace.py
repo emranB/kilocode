@@ -687,7 +687,8 @@ def sqlite_verification(req, source, sock, tmp):
     require((root / (args[0].replace(".", "/") + ".py")).is_file(), "Public unittest missing or excluded")
     unsupported = plan.get("unsupportedCli")
     if "unsupportedCli" in plan:
-        require(isinstance(unsupported, dict) and unsupported.keys() == {"file", "version"}
+        require(isinstance(unsupported, dict) and unsupported.keys() in ({"file", "version"}, {"file", "version", "repeatNoop"})
+                and ("repeatNoop" not in unsupported or unsupported["repeatNoop"] is True)
                 and isinstance(unsupported["file"], str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}\.py", unsupported["file"])
                 and type(unsupported["version"]) is int and unsupported["version"] == plan["version"] + 1
                 and unsupported["version"] <= 2147483647, "Invalid public CLI version check")
@@ -727,6 +728,9 @@ def sqlite_verification(req, source, sock, tmp):
     code = run_confined(req, empty, [*helper, "verify", *names], sock, runtime=static, writable=False, file_limit=limit)
     if code or not unsupported:
         return code
+    if unsupported.get("repeatNoop"):
+        return run_confined(req, root, [*helper, "cli", unsupported["file"], str(plan["version"]), "/run/sqlite-receipts"],
+                            sock, runtime=static, writable=False, file_limit=limit)
     return run_confined(req, root, [*helper, "unsupported", unsupported["file"], str(unsupported["version"])], sock,
                         runtime=["--ro-bind", HERE / "sqlite_contract.py", "/run/sqlite-contract.py"],
                         writable=False, file_limit=limit)

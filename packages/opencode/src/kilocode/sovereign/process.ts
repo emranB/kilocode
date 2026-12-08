@@ -347,7 +347,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         const immutable = ctx.extra?.immutableInputs as ImmutableInputs | undefined
         const evidence = immutable && sqliteRequirements(initial,params.command,tools,immutable)
         const cli = evidence && documentedUnsupportedCli(evidence.docs,evidence.caller,params.sqliteSchema.version)
-        if (!cli || cli.file !== params.sqliteSchema.unsupportedCli.file || cli.version !== params.sqliteSchema.unsupportedCli.version)
+        if (!cli || cli.file !== params.sqliteSchema.unsupportedCli.file || cli.version !== params.sqliteSchema.unsupportedCli.version || cli.repeatNoop !== params.sqliteSchema.unsupportedCli.repeatNoop)
           throw new Error("The current public documentation and unittest must name the CLI and its unsupported-version error contract.")
       }
       const verification = module && params.sqliteSchema ? {op:"verify" as const,args:[module],sqliteSchema:params.sqliteSchema} :

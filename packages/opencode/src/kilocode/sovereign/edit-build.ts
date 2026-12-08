@@ -307,3 +307,11 @@ export function publicTraceLines(file: string, diagnostic: string) {
   }
   return lines.size ? lines : undefined
 }
+
+export function publicCheckText(root: string, output: string) {
+  return output.replaceAll(root + path.sep,"").replace(/^Ran (\d+ tests?) in [0-9.]+s$/gm,"Ran $1")
+}
+
+export function checkedEnvironment(entries: string[]) {
+  return entries.map(entry => entry.replace(/^[ \t]*Global config: [^\n]*\n?/gm,""))
+}
