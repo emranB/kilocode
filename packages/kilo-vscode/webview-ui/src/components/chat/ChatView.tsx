@@ -489,8 +489,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                 title={language.t(followAgent() ? "sovereign.workspace.pin" : "sovereign.workspace.follow")}
                 onClick={() => setFollow(!followAgent())}
               >
-                <Icon name="play" size="small" />
-
+                <Icon name={followAgent() ? "pin" : "play"} size="small" />
               </button>
               <Show when={id() && session.visibleMessages().length > 0}>
                 <button
@@ -501,7 +500,6 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                   onClick={() => vscode.postMessage({ type: "expandSovereignReview" })}
                 >
                   <Icon name="expand" size="small" />
-
                 </button>
               </Show>
               <Show when={ownsPrompts() && backend()}>

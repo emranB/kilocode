@@ -125,9 +125,9 @@ describe("Bash tool static terminal preview (source)", () => {
     expect(block).not.toMatch(/allowPendingToggle\s+animated/)
   })
 
-  it("BashHighlightedOutput syntax highlights the command next to the prompt", () => {
+  it("BashHighlightedOutput labels and highlights the command", () => {
     expect(src).toContain('data-slot="bash-terminal" data-kind="command"')
-    expect(src).toContain('data-slot="bash-prompt"')
+    expect(src).toContain('i18n.t("ui.promptInput.shell")')
     expect(src).toContain('data-slot="bash-section-code" data-scrollable ref={cmdRef}')
     expect(src).toContain('data-lang="shellscript"')
     expect(src).toContain("escapeHtml(cmd)")
@@ -153,9 +153,9 @@ describe("Bash tool static terminal preview (source)", () => {
     expect(slots).toHaveLength(2)
   })
 
-  it("BashHighlightedOutput does not render shell section labels or a divider", () => {
-    expect(src).not.toMatch(/data-slot="mcp-section-label".*shell\./)
-    expect(src).not.toContain('data-slot="bash-divider"')
+  it("keeps actions in headings above the command and output", () => {
+    expect(src.match(/data-slot="bash-heading"/g)).toHaveLength(2)
+    expect(src).toContain('i18n.t("ui.messagePart.mcp.output")')
   })
 
   it("BashHighlightedOutput supports openContent for opening output in editor", () => {

@@ -1,9 +1,3 @@
-/**
- * PermissionCommand component
- * Renders a bash command with preserved newlines, scrollable when long.
- * Includes a copy-to-clipboard button that appears on hover.
- */
-
 import { Component, createEffect, createSignal, onCleanup } from "solid-js"
 import { deferredHighlight } from "@kilocode/kilo-ui/context/marked"
 import { IconButton } from "@kilocode/kilo-ui/icon-button"
@@ -14,6 +8,7 @@ export const PermissionCommand: Component<{ command: string; raw?: string; plain
   const language = useLanguage()
   const [copied, setCopied] = createSignal(false)
   const state = { signal: { aborted: false } }
+  let timer: ReturnType<typeof setTimeout> | undefined
   let ref: HTMLDivElement | undefined
 
   createEffect(() => {
@@ -35,14 +30,20 @@ export const PermissionCommand: Component<{ command: string; raw?: string; plain
   })
 
   onCleanup(() => {
+    clearTimeout(timer)
     state.signal.aborted = true
   })
 
-  const copy = () => {
+  const copy = async () => {
     // `command` is the escaped display form; copy the text that the request carries.
-    navigator.clipboard.writeText(props.raw ?? props.command)
+    try {
+      await navigator.clipboard.writeText(props.raw ?? props.command)
+    } catch {
+      return
+    }
+    clearTimeout(timer)
     setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    timer = setTimeout(() => setCopied(false), 2000)
   }
 
   return (

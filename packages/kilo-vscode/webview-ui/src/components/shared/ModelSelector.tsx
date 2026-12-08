@@ -820,7 +820,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
       return
     }
 
-    if (e.target instanceof HTMLElement && e.target.closest(".sovereign-model-suite")) return
+    if (e.target !== searchRef) return
     if (list.length === 0) return
 
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -925,7 +925,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
           expanded={expanded()}
           preferredWidth={350}
           preferredExpandedWidth={450}
-          preferredHeight={300}
+          preferredHeight={props.controls ? 430 : 300}
           preferredExpandedHeight={590}
           minHeight={200}
           placement={props.placement ?? "top-start"}
@@ -1151,7 +1151,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                           const preActive = () => isPreActive(row.key)
                           const starred = () => favoriteKeys().has(modelKey(model.providerID, model.id))
                           const showSelect = () =>
-                            expanded() && preActive() && !isActive(model) && !availabilityMessage(model)
+                            !props.lockedSelection && expanded() && preActive() && !isActive(model) && !availabilityMessage(model)
                           const download = () => (model.providerID === "ollama" ? downloads()[model.id] : undefined)
                           const downloading = () => download()?.state === "running"
                           const showDownload = () =>
@@ -1415,7 +1415,8 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
   })
   const strongest = createMemo(() => {
     const order = handoffOrder(state(), available().map(choice))
-    return allowed().find((model) => qualifiedModel(choice(model)) === (order[0] && qualifiedModel(order[0])))
+    if (order.length < 2) return undefined
+    return allowed().find((model) => qualifiedModel(choice(model)) === qualifiedModel(order[0]!))
   })
   const [fullAccess, setFullAccess] = createSignal(false)
   const save = (update: Partial<ModelSuite>) => {
@@ -1427,8 +1428,10 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
       if (message.type === "autoApproveState") setFullAccess(message.active)
       if (message.type !== "modelSuite") return
       if (ready() && (state().suite !== message.value.suite || state().models[0] !== message.value.models[0])) setReset(true)
+      if (!ready() || state().suite !== message.value.suite || JSON.stringify(state().models) !== JSON.stringify(message.value.models)) {
+        setSlots(message.value.models.length ? message.value.models : [""])
+      }
       setState(message.value)
-      setSlots(message.value.models.length ? message.value.models : [""])
       setReady(true)
       setSaving(false)
     }),
@@ -1459,7 +1462,7 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
       controls={
         <section class="sovereign-model-suite" aria-label="Model suite">
           <fieldset disabled={!ready() || saving()}>
-            <legend>Model suite</legend>
+            <legend>Model family</legend>
             <div class="sovereign-model-suite-options">
               <For each={["gemma", "qwen", "custom"] as const}>
                 {(suite) => (
@@ -1473,6 +1476,28 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
                 )}
               </For>
             </div>
+            <div class="sovereign-model-settings">
+              <label class="sovereign-model-suite-toggle">
+                <input
+                  type="checkbox"
+                  checked={state().autoEscalation}
+                  onChange={(event) => save({ autoEscalation: event.currentTarget.checked })}
+                />
+                <span>Auto escalation</span>
+              </label>
+              <label class="sovereign-model-suite-toggle">
+                <input
+                  type="checkbox"
+                  checked={state().thinkMode}
+                  onChange={(event) => save({ thinkMode: event.currentTarget.checked })}
+                />
+                <span>Think Mode</span>
+              </label>
+              <label class="sovereign-model-suite-toggle" title="Approve ordinary tool requests automatically. Sandbox escalation still asks.">
+                <input type="checkbox" checked={fullAccess()} onChange={() => vscode.postMessage({ type: "toggleAutoApprove" })} />
+                <span>Full Access</span>
+              </label>
+            </div>
             <Show when={state().suite !== "custom"}>
               <div class="sovereign-model-suite-note">
                 {state().suite === "gemma"
@@ -1480,28 +1505,8 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
                   : "Qwen3 Embedding · Qwen 3.5 4B autocomplete"}
               </div>
             </Show>
-            <label class="sovereign-model-suite-toggle">
-              <input
-                type="checkbox"
-                checked={state().autoEscalation}
-                onChange={(event) => save({ autoEscalation: event.currentTarget.checked })}
-              />
-              <span>Auto escalation</span>
-            </label>
-            <label class="sovereign-model-suite-toggle">
-              <input
-                type="checkbox"
-                checked={state().thinkMode}
-                onChange={(event) => save({ thinkMode: event.currentTarget.checked })}
-              />
-              <span>Think Mode</span>
-            </label>
-            <label class="sovereign-model-suite-toggle" title="Automatically approve tool requests under your account. Sandbox escalation requires approval.">
-              <input type="checkbox" checked={fullAccess()} onChange={() => vscode.postMessage({ type: "toggleAutoApprove" })} />
-              <span>Full Access</span>
-            </label>
             <Show when={state().autoEscalation && strongest()}>
-              {(model) => <div class="sovereign-model-suite-note">Handoff · {sanitizeName(model().name)}</div>}
+              {(model) => <div class="sovereign-model-suite-note">Escalates up to {sanitizeName(model().name)}</div>}
             </Show>
             <Show when={state().suite === "custom"}>
               <div class="sovereign-model-suite-list">

@@ -125,7 +125,10 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
         {(row) => (
           <div class="vscode-session-turn-assistant">
             <Show when={row().handoff}>
-              <div role="status" class="text-xs text-text-weak">Model handoff · {row().handoff}</div>
+              <div role="status" class="model-handoff">
+                <span>Model handoff</span>
+                <span>{row().handoff}</span>
+              </div>
             </Show>
             <AssistantMessage
               message={row().message as unknown as SDKAssistantMessage}

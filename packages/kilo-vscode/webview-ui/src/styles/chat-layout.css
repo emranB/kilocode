@@ -707,24 +707,38 @@
   background-color: var(--vscode-editor-findMatchBackground, rgba(255, 165, 0, 0.65));
 }
 
-/* The transcript keeps three visual lanes: requests, responses and runtime events. */
-.chat-view .vscode-session-turn-user {
+/* Outline the request itself so its actions sit outside the bubble. */
+.chat-view .vscode-session-turn-user [data-slot="user-message-text"] {
   box-sizing: border-box;
+  padding: 7px 12px;
+  border: 1px solid var(--vscode-panel-border);
   border-inline-start: 3px solid var(--vscode-textLink-foreground);
-  background: color-mix(in srgb, var(--vscode-textLink-foreground) 7%, var(--vscode-sideBar-background));
-  padding: 5px 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--vscode-textLink-foreground) 6%, var(--vscode-sideBar-background));
+  overflow-wrap: anywhere;
 }
 
 .vscode-session-turn-assistant:not(:empty) {
   box-sizing: border-box;
-  padding-inline-start: 10px;
-  border-inline-start: 1px solid var(--vscode-panel-border);
+  min-width: 0;
+  padding-inline: 4px;
 }
 
-.vscode-session-turn-assistant > [role="status"],
-.sovereign-verification {
+.model-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  padding-block: 5px;
+  border-block-end: 1px solid var(--vscode-panel-border);
   color: var(--vscode-descriptionForeground);
-  border-inline-start: 2px solid var(--vscode-editorInfo-foreground);
+  font-size: var(--kilo-font-size-11);
+  overflow-wrap: anywhere;
+}
+
+.model-handoff > :first-child {
+  font-weight: 600;
+  color: var(--vscode-foreground);
 }
 
 .message-list-container {

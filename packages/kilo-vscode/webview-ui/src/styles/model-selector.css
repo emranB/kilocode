@@ -24,8 +24,9 @@
 .model-selector-controls {
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 42%;
+  max-height: 54%;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .model-selector-body .model-selector-list {

@@ -73,7 +73,6 @@ html[data-theme="kilo-vscode"] {
 
 .sovereign-workspace-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: stretch;
   padding-inline: 4px;
   background: var(--vscode-sideBarSectionHeader-background, var(--vscode-sideBar-background));
@@ -115,7 +114,7 @@ html[data-theme="kilo-vscode"] {
 
 .sovereign-workspace-model {
   min-width: 0;
-  max-width: 100%;
+  max-width: 54%;
   margin-inline-start: auto;
   border-inline-start: 1px solid var(--vscode-panel-border);
 }
@@ -170,85 +169,113 @@ html[data-theme="kilo-vscode"] {
   border-color: var(--vscode-widget-border);
 }
 
-.sovereign-model-suite-toggle,
-.sovereign-model-suite-list label {
+.sovereign-model-settings {
   display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin-block-start: 8px;
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--vscode-panel-border);
+}
+
+.sovereign-model-suite-toggle {
+  display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 3px 0;
+  gap: 5px;
+  min-height: 26px;
+  cursor: pointer;
 }
 
 .sovereign-model-suite input[type="checkbox"] {
-  flex: none;
+  margin: 0;
   accent-color: var(--vscode-focusBorder);
 }
 
-.sovereign-model-suite :is(button, input, select, summary):focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
+.sovereign-model-suite :is(button, input, select):focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
   outline-offset: 1px;
 }
 
 .sovereign-model-suite-note {
+  margin-block-start: 5px;
   color: var(--vscode-descriptionForeground);
-  font-size: 11px;
+  font-size: var(--kilo-font-size-11);
   overflow-wrap: anywhere;
-}
-
-.sovereign-model-suite details {
-  margin-top: 5px;
-}
-
-.sovereign-model-suite summary {
-  cursor: pointer;
-  padding: 4px 0;
-}
-
-.sovereign-model-suite input[type="search"],
-.sovereign-model-suite select {
-  width: 100%;
-  min-width: 0;
-  padding: 3px 5px;
-  border: 1px solid var(--vscode-input-border, transparent);
-  border-radius: 4px;
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
 }
 
 .sovereign-model-suite-list {
-  max-height: 100px;
-  overflow: auto;
-  overflow-wrap: anywhere;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 8px;
 }
 
-.sovereign-model-suite-strongest {
+.sovereign-model-suite-list > div {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: flex;
+  align-items: end;
+  gap: 6px;
+}
+
+.sovereign-model-suite-list label {
+  flex: 1;
+  min-width: 0;
   display: grid;
   gap: 3px;
-  margin: 3px 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--kilo-font-size-11);
 }
 
-.sovereign-model-suite-apply {
-  margin-top: 5px;
-  padding: 4px 8px;
-  border: 1px solid var(--vscode-widget-border);
+.sovereign-model-suite select,
+.sovereign-model-suite-list button {
+  min-height: 27px;
+  padding: 3px 7px;
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
   border-radius: 4px;
-  color: var(--vscode-button-foreground);
-  background: var(--vscode-button-background);
+  font: inherit;
+}
+
+.sovereign-model-suite select {
+  width: 100%;
+  min-width: 0;
+  color: var(--vscode-dropdown-foreground);
+  background: var(--vscode-dropdown-background);
+  font-size: var(--kilo-font-size-12);
+}
+
+.sovereign-model-suite-list button {
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
   cursor: pointer;
 }
 
-.sovereign-model-suite-apply:disabled {
-  opacity: 0.5;
+.sovereign-model-suite-list .sovereign-model-suite-apply {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.sovereign-model-suite button:disabled {
+  opacity: 0.55;
   cursor: default;
 }
 
 .sovereign-backend {
+  min-width: 0;
   position: relative;
   margin-inline-start: auto;
 }
 .sovereign-backend + .sovereign-workspace-model {
   margin-inline-start: 0;
 }
+.sovereign-backend > button > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sovereign-backend-dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;

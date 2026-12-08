@@ -51,7 +51,7 @@ function check(code: string) {
     const cancelAnimationFrame = () => {}
     const SessionContext = {}
     const language = { t: (key) => key }
-    const vscode = { getModelSelectorExpanded: () => true, setModelSelectorExpanded: () => {} }
+    const vscode = { onMessage: () => () => {}, getModelSelectorExpanded: () => true, setModelSelectorExpanded: () => {} }
     let provider
     let session
     const useProvider = () => provider

@@ -2857,21 +2857,17 @@ function BashHighlightedOutput(props: {
     <div data-component="bash-output">
       <Show when={props.cmd}>
         <div data-slot="bash-terminal" data-kind="command">
-          <div data-slot="bash-section" data-kind="command">
-            <span data-slot="bash-prompt" aria-hidden="true">
-              $
-            </span>
-            <div data-slot="bash-section-code" data-scrollable ref={cmdRef} />
-            <div data-slot="bash-section-actions">
-              <BashCopyButton value={() => props.cmd} label={i18n.t("ui.message.copy")} />
-            </div>
+          <div data-slot="bash-heading">
+            <span>{i18n.t("ui.promptInput.shell")}</span>
+            <BashCopyButton value={() => props.cmd} label={i18n.t("ui.message.copy")} />
           </div>
+          <div data-slot="bash-section-code" data-scrollable ref={cmdRef} />
         </div>
       </Show>
       <Show when={props.output}>
         <div data-slot="bash-terminal" data-kind="output">
-          <div data-slot="bash-section" data-kind="output">
-            <div data-slot="bash-section-code" data-scrollable ref={bindOutput} />
+          <div data-slot="bash-heading">
+            <span>{i18n.t("ui.messagePart.mcp.output")}</span>
             <div data-slot="bash-section-actions">
               <Show when={data.openContent || (props.outputPath && data.openFile)}>
                 <Tooltip value={i18n.t("ui.messagePart.openInEditor")} placement="bottom" gutter={4}>
@@ -2887,6 +2883,7 @@ function BashHighlightedOutput(props: {
               <BashCopyButton value={() => props.output} label={i18n.t("ui.message.copy")} />
             </div>
           </div>
+          <div data-slot="bash-section-code" data-scrollable ref={bindOutput} />
         </div>
       </Show>
     </div>
