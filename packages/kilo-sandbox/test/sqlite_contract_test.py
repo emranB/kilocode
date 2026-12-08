@@ -145,6 +145,32 @@ class PublicCLI(unittest.TestCase):
         self.assertIn("could not load", self.check("import nonexistent_cli_dependency"))
         self.assertIn("absent schema object", self.check("sqlite3.connect(sys.argv[1]).execute('select * from missing')"))
 
+    def test_unexpected_success_reports_only_executed_script_locations(self):
+        output = self.check(
+            "from version_message import error\n"
+            "def run():\n"
+            "    local = 'private-message-sentinel'\n"
+            "    error(47)\n"
+            "    if True:\n"
+            "        return\n"
+            "    sys.exit(local)\n"
+            "run()")
+        self.assertIn("status was 0", output)
+        self.assertIn("Diagnostic replay of inventory.py", output)
+        self.assertIn("run:7 (return)", output)
+        self.assertNotIn("run:8", output)
+        self.assertNotIn("version_message", output)
+        self.assertNotIn("private-message-sentinel", output)
+
+    def test_traced_behavior_cannot_turn_a_failed_probe_into_a_pass(self):
+        output = self.check(
+            "if sys.gettrace():\n"
+            "    print('private-replay-diagnostic')\n"
+            "    sys.exit(1)\n")
+        self.assertIn("status was 0", output)
+        self.assertIn("Diagnostic replay", output)
+        self.assertNotIn("private-replay-diagnostic", output)
+
     def test_state_is_checked_after_nonzero_exit_including_wal(self):
         for sql, expected in [("pragma user_version=1", "version"), ("DROP INDEX contract_value", "schema"),
                               ("UPDATE contract_sample SET value='changed' WHERE id=11", "rows")]:

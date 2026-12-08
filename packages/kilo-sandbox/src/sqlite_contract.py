@@ -245,6 +245,52 @@ def verify(spec, directory):
     print(f"Verified {len(spec['constraints'])} SQLite constraints in {len(files)} public snapshot(s)")
 
 
+# Used only for a diagnostic replay of a failed check. The uninstrumented CLI
+# decides the result. Discard replay stdout/stderr and never read frame locals.
+TRACE = """\
+import os, runpy, sys
+from collections import deque
+script, database, fd = sys.argv[1:]
+sys.argv = [script, database]
+sys.path.append(os.path.dirname(script))
+tail = deque(maxlen=16)
+def trace(frame, event, unused):
+    if frame.f_code.co_filename != script:
+        return None
+    if event in ('line', 'return'):
+        tail.append((frame.f_code.co_name[:48], frame.f_lineno, event))
+    return trace
+sys.settrace(trace)
+try:
+    runpy.run_path(script, run_name='__main__')
+finally:
+    sys.settrace(None)
+    os.write(int(fd), ''.join(f'{name} {line} {event}\\n' for name, line, event in tail).encode('ascii', 'replace'))
+"""
+
+
+def failure_trace(invoke, entry, seed):
+    try:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as events:
+            database = Path(tmp) / "public.sqlite"
+            database.write_bytes(seed)
+            fd = events.fileno()
+            invoke(TRACE, [str(entry), str(database), str(fd)], subprocess.DEVNULL, (fd,), timeout=2)
+            events.seek(0)
+            data = events.read(2049)
+            if len(data) > 2048:
+                return ""
+            tail = []
+            for line in data.decode("ascii").splitlines()[-16:]:
+                event = re.fullmatch(r"(<module>|<lambda>|[A-Za-z_][A-Za-z0-9_]{0,47}) ([1-9][0-9]{0,6}) (line|return)", line)
+                if event:
+                    name, number, kind = event.groups()
+                    tail.append(f"{name}:{number}" + (" (return)" if kind == "return" else ""))
+            return f". Diagnostic replay of {entry.name}: " + " -> ".join(tail) if tail else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
 def unsupported(script, version):
     import resource
     import signal
@@ -267,6 +313,22 @@ def unsupported(script, version):
         cap = min(x for x in (soft, hard, limit) if x != resource.RLIM_INFINITY)
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
 
+    def invoke(code, args, output, fds=(), timeout=5):
+        with subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", code, *args],
+            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+            start_new_session=True, preexec_fn=limits, pass_fds=fds,
+        ) as child:
+            try:
+                return child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                raise ValueError("Public Python CLI timed out") from exc
+            finally:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
     schema = "SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name"
     records = "SELECT id,value FROM main.contract_sample ORDER BY id"
     with tempfile.TemporaryDirectory() as tmp:
@@ -283,21 +345,11 @@ def unsupported(script, version):
             rows = connection.execute(records).fetchall()
         finally:
             connection.close()
+        seed = dbfile.read_bytes()
         with tempfile.TemporaryFile() as log:
-            with subprocess.Popen(
-                [sys.executable, "-I", "-B", "-c", bootstrap, str(entry), str(dbfile)],
-                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True, preexec_fn=limits,
-            ) as child:
-                try:
-                    status = child.wait(timeout=5)
-                except subprocess.TimeoutExpired as exc:
-                    raise ValueError("Public Python CLI timed out") from exc
-                finally:
-                    try:
-                        os.killpg(child.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+            status = invoke(bootstrap, [str(entry), str(dbfile)], log)
+            if status == 0:
+                raise ValueError(f"Expected rejection of database version {version}, CLI status was 0" + failure_trace(invoke, entry, seed))
             require(status > 0, f"Expected rejection of database version {version}, CLI status was {status}")
             require(log.seek(0, 2) < limit, "Public Python CLI diagnostic exceeded the output limit")
             log.seek(0)

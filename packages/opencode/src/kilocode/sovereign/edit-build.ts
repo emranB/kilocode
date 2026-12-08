@@ -257,12 +257,13 @@ export function publicRegression(best: string[], current: string[]) {
   return best.length < current.length && best.every(name => current.includes(name))
 }
 
-export function exactSourceAnchors(source: string) {
+export function exactSourceAnchors(source: string, focus?: number) {
   const lines = source.split(/\r?\n/)
   const sep = source.includes("\r\n") ? "\r\n" : "\n"
   if (lines.length > 300) return
   const found = new Set<string>()
   for (let i = 0; i < lines.length; i++) {
+    if (focus !== undefined && Math.abs(i+1-focus)>8) continue
     if (!lines[i].trim() || /^\s*(?:\/\/|#|\/\*|\*)/.test(lines[i])) continue
     for (let back = 0; back <= Math.min(i,3); back++) {
       const text = lines.slice(i-back,i+1).join(sep)

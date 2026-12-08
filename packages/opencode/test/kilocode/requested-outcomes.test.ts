@@ -270,6 +270,9 @@ test("exact patch anchors preserve whitespace and distinguish repeated statement
   const text = "if invalid:\n    stop()\nif stale:\n    stop()\n"
   expect(exactSourceAnchors(text)).toContain("if stale:\n    stop()")
   expect(exactSourceAnchors(text)).not.toContain("    stop()")
+  const long = Array.from({length:30},(_,i) => "step_"+i+"()").join("\n")
+  expect(exactSourceAnchors(long,16)).toContain("step_15()")
+  expect(exactSourceAnchors(long,16)).not.toContain("step_1()")
   expect(nativePublicPhase("/w","/w/unit.c","Check failed at /w/public.c:19: x == 4",{"public.c":"hash"})).toBe("runtime")
   expect(nativePublicPhase("/w","/w/unit.c","Check failed at /w/ignored.c:19: x == 4",{"public.c":"hash"})).toBeUndefined()
   expect(nativePublicPhase("/w","/w/unit.c","/w/unit.c:4:5: error: undeclared",{})).toBe("compiler")
