@@ -42,6 +42,7 @@ type PrepareInput = {
   readonly permission?: PermissionV1.Ruleset
   readonly system: string[]
   readonly messages: ModelMessage[]
+  readonly checkedSourceResponse?: boolean
   readonly recoveryThinking?: boolean
   readonly small?: boolean
   readonly tools: Record<string, Tool>
@@ -72,13 +73,15 @@ const mergeOptions = (target: Record<string, any>, source: Record<string, any> |
 
 export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: PrepareInput) {
   const isOpenaiOauth = input.provider.id === "openai" && input.auth?.type === "oauth"
-  const includePersona = KilocodeSystemPrompt.shouldIncludePersona(input.agent.name) // kilocode_change
+  const generatingSource = input.checkedSourceResponse === true && input.model.providerID === "ollama" &&
+    input.agent.native && !Object.keys(input.tools).length
+  const includePersona = !generatingSource && KilocodeSystemPrompt.shouldIncludePersona(input.agent.name) // kilocode_change
   const system = [
     [
       // kilocode_change start - soul defines core identity and personality
       ...(isOpenaiOauth || !includePersona ? [] : [SystemPrompt.soul()]),
       // kilocode_change end
-      ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
+      ...(input.agent.prompt ? [input.agent.prompt] : generatingSource ? [] : SystemPrompt.provider(input.model)),
       ...input.system,
       ...(input.user.system ? [input.user.system] : []),
     ]
@@ -158,7 +161,7 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
       message: input.user,
     },
     {
-      temperature: input.model.capabilities.temperature
+      temperature: generatingSource || input.model.capabilities.temperature
         ? (input.agent.temperature ?? ProviderTransform.temperature(input.model))
         : undefined,
       topP: input.agent.topP ?? ProviderTransform.topP(input.model),

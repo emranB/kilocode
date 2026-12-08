@@ -72,6 +72,7 @@ export type StreamInput = {
   retries?: number
   toolChoice?: "auto" | "required" | "none"
   scopedEditSchema?: JSONSchema7
+  checkedSourceResponse?: boolean
   recoveryThinking?: boolean
   recoveryBudgetStage?: number
   preflight?: boolean // kilocode_change - enable proactive threshold compaction for normal session turns

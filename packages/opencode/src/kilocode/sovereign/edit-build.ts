@@ -96,14 +96,24 @@ export function checkedProposalSchema(patch: boolean): JSONSchema7 {
     type: "object", properties: { edits: { type: "array", minItems: 1, maxItems: 4, items: {
       type: "object", properties: { before: text, after: text }, required: ["before", "after"], additionalProperties: false,
     } } }, required: ["edits"], additionalProperties: false,
-  } : { type: "object", properties: { content: { type: "string", minLength: 1 } }, required: ["content"], additionalProperties: false }
+  } : {
+    type: "object", properties: { sourceLines: { type: "array", minItems: 1, items: { type: "string", pattern: "^[^\\r\\n]*$" },
+      description: "Literal source code, one line per item, preserving indentation and blank lines." } },
+    required: ["sourceLines"], additionalProperties: false,
+  }
 }
 
 export function checkedProposalContent(response: string, source: string, patch: boolean) {
   let value
   try { value = JSON.parse(response) } catch { return }
   if (!value || typeof value !== "object") return
-  if (!patch) return typeof value.content === "string" && value.content.trim() && value.content.length <= 256000 ? value.content : undefined
+  if (!patch) {
+    if (!Array.isArray(value.sourceLines) || !value.sourceLines.length || value.sourceLines.length > 8000 ||
+        !value.sourceLines.every((line: unknown) => typeof line === "string" && !/[\r\n]/.test(line))) return
+    const content = value.sourceLines.join(source.includes("\r\n") ? "\r\n" : "\n")
+    if (content.trim() && content.length <= 256000) return content + (source.endsWith("\n") && !content.endsWith("\n") ? (source.endsWith("\r\n") ? "\r\n" : "\n") : "")
+    return
+  }
   if (!Array.isArray(value.edits) || !value.edits.length || value.edits.length > 4) return
   let next = source
   for (const edit of value.edits) {

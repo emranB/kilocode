@@ -192,6 +192,8 @@ test("a source-bound checked correction is atomic, exact and may preserve the re
   expect(patch([{before:"false",after:"true"},{before:"absent",after:""}])).toBeUndefined()
   expect(checkedProposalContent('{"edits":[{"before":"x","after":"y"}]}', "xx", true)).toBeUndefined()
   expect(checkedProposalContent("invalid", source, false)).toBeUndefined()
+  expect(checkedProposalContent(JSON.stringify({sourceLines:["def value():","    return 2"]}), "old\n", false)).toBe("def value():\n    return 2\n")
+  expect(checkedProposalContent(JSON.stringify({sourceLines:["one\ntwo"]}), "", false)).toBeUndefined()
 })
 
 test("initial checked repair follows only project source paths and matching native receipts", () => {

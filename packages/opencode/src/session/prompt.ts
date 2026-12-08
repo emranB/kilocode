@@ -2719,7 +2719,7 @@ export const layer = Layer.effect(
               (repairContext.original !== undefined ? "Originally observed source and public interface for " : "Current source for ") + rewrite + "\n" + initialSource,
             "Latest public test of the current failed implementation:\n" + checkDiagnostic,
             patchCurrent ? "Correct the reported behavior with one to four small exact edits of the current source. Copy each before string literally and supply its replacement after string." :
-              "Implement the documented contract from the original interface and public examples. Write a concise complete implementation. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Return complete source in the content field.",
+              "Implement the documented contract from the original interface and public examples. Write a concise complete implementation. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Put the entire compilable source file into sourceLines as individual source lines.",
           ].filter(Boolean).join("\n\n")
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
@@ -2779,8 +2779,8 @@ export const layer = Layer.effect(
             const current = yield* Effect.promise(() => captureFile(ctx.directory, path.relative(ctx.directory, rewrite), false).catch(() => undefined))
             if (current?.file && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
               checkedProposals.set(rewrite, attempt + 1)
-              const answer = yield* handle.process({ recoveryThinking, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
-                permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...system, "This is an internal code proposal stage. The field content must contain the literal bytes of a source file, never a report, markdown, explanation or summary. The host separately runs all tools and verification."], tools: {},
+              const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
+                permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...system, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program."], tools: {},
                 messages: [{ role: "user", content: focusedInput + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
                 scopedEditSchema: checkedProposalSchema(patchCurrent),
               })
