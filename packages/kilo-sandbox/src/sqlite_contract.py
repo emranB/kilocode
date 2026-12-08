@@ -1,0 +1,257 @@
+"""Capture public unittest databases, then check their schema in a separate sandbox."""
+
+import importlib
+import json
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+import sys
+import tempfile
+import time
+import unittest
+
+
+SIZE = 8 * 1024 * 1024
+COUNT = 8
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def plan(path):
+    with open(path, "rb") as stream:
+        data = stream.read(16 * 1024 + 1)
+    require(len(data) <= 16 * 1024, "Oversized SQLite plan")
+    obj = json.loads(data, object_pairs_hook=unique_keys)
+    require(type(obj) is dict and set(obj) == {"version", "constraints"}, "Invalid SQLite plan")
+    require(type(obj["version"]) is int and 0 <= obj["version"] <= 2147483647, "Invalid database version")
+    items = obj["constraints"]
+    require(type(items) is list and 1 <= len(items) <= 32, "Invalid constraint count")
+    seen = set()
+    for item in items:
+        require(type(item) is dict, "Invalid constraint")
+        kind = item.get("kind")
+        require(kind in ("unique", "not_null", "nonnegative", "foreign_key"), "Unknown constraint")
+        keys = {"table", "column", "refTable", "refColumn"} if kind == "foreign_key" else {"table", "column"}
+        require(set(item) == keys | {"kind"}, "Unexpected constraint fields")
+        require(all(type(item[k]) is str and IDENTIFIER.fullmatch(item[k]) for k in keys), "Invalid SQL identifier")
+        signature = tuple((k, v.lower()) for k, v in sorted(item.items()))
+        require(signature not in seen, "Duplicate constraint")
+        seen.add(signature)
+    return obj
+
+
+def slots(directory):
+    expected = {f"{i}.sqlite" for i in range(COUNT)}
+    entries = []
+    for path in directory.iterdir():
+        require(path.name in expected, "Unexpected SQLite receipt slot")
+        expected.remove(path.name)
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= SIZE, "Invalid SQLite receipt slot")
+        entries.append(path)
+    require(not expected, "Missing SQLite receipt slot")
+    return sorted(entries)
+
+
+def capture(module, spec, directory):
+    root = Path.cwd().resolve()
+    parts = module.split(".")
+    require(all(IDENTIFIER.fullmatch(p) for p in parts), "Invalid public unittest module")
+    source = root.joinpath(*parts).with_suffix(".py")
+    require(source.resolve() == source and source.is_file(), "Public unittest module missing from projection")
+    receipts = slots(directory)
+    require(all(path.stat().st_size == 0 for path in receipts), "Receipt slots must start empty")
+    connect = sqlite3.connect
+    count = 0
+
+    class Observed(sqlite3.Connection):
+        def __exit__(self, typ, value, trace):
+            nonlocal count
+            result = super().__exit__(typ, value, trace)
+            if typ is not None:
+                return result
+            cursor = self.cursor()
+            cursor.row_factory = None
+            if cursor.execute("PRAGMA main.user_version").fetchone()[0] != spec["version"]:
+                return result
+            require(count < COUNT, "Too many public database snapshots")
+            pages = cursor.execute("PRAGMA main.page_count").fetchone()[0]
+            size = cursor.execute("PRAGMA main.page_size").fetchone()[0]
+            require(0 < pages * size <= SIZE, "Public database exceeds snapshot limit")
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "database.sqlite"
+                snapshot = connect(path)
+                try:
+                    self.backup(snapshot, name="main")
+                finally:
+                    snapshot.close()
+                require(0 < path.stat().st_size <= SIZE, "Public database exceeds snapshot limit")
+                with receipts[count].open("r+b") as dest, path.open("rb") as src:
+                    require(dest.seek(0, 2) == 0, "Public snapshot slot was already written")
+                    shutil.copyfileobj(src, dest)
+            count += 1
+            return result
+
+    def observe(*args, **kwargs):
+        if len(args) >= 6:
+            if args[5] is sqlite3.Connection:
+                args = (*args[:5], Observed, *args[6:])
+        elif kwargs.get("factory", sqlite3.Connection) is sqlite3.Connection:
+            kwargs["factory"] = Observed
+        return connect(*args, **kwargs)
+
+    sys.dont_write_bytecode = True
+    sys.path.append(str(root))
+    sqlite3.connect = observe
+    try:
+        public = importlib.import_module(module)
+        require(Path(public.__file__).resolve() == source, "Loaded a different unittest module")
+        suite = unittest.defaultTestLoader.loadTestsFromModule(public)
+        result = unittest.TextTestRunner().run(suite)
+        require(result.wasSuccessful() and result.testsRun > 0, "Public unittest did not pass")
+        require(count > 0, "No matching public database observed")
+    finally:
+        sqlite3.connect = connect
+        sys.path.remove(str(root))
+    print(f"Captured {count} public database snapshot(s)")
+
+
+def quoted(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def rows(db, pragma, name):
+    return db.execute(f"PRAGMA main.{pragma}({quoted(name)})").fetchall()
+
+
+def primary(columns):
+    return [row[1].lower() for row in sorted(columns, key=lambda row: row[5]) if row[5]]
+
+
+def nonnegative(db, table, column, columns, without_rowid):
+    names = {row[1].lower() for row in columns}
+    alias = next((key for key in ("rowid", "_rowid_", "oid") if key not in names), None)
+    keys = [alias] if alias and not without_rowid else primary(columns)
+    require(keys, f"No unambiguous row selector for {table}")
+    target = "main." + quoted(table)
+    field = quoted(column)
+    projection = ", ".join(quoted(k) for k in keys)
+    where = " AND ".join(quoted(k) + " IS ?" for k in keys)
+    row = db.execute(
+        f"SELECT {projection}, {field} FROM {target} WHERE typeof({field}) IN ('integer','real') AND {field} >= 0 LIMIT 1"
+    ).fetchone()
+    require(row is not None, f"No public numeric row for {table}.{column}")
+    args = row[:-1]
+    matches = db.execute(f"SELECT count(*) FROM {target} WHERE {where}", args).fetchone()[0]
+    require(matches == 1, f"Ambiguous public row in {table}")
+    update = f"UPDATE {target} SET {field} = ? WHERE {where}"
+    db.execute("SAVEPOINT contract_probe")
+    try:
+        require(db.execute(update, (row[-1], *args)).rowcount == 1, "Positive control update failed")
+        try:
+            db.execute(update, (-1, *args))
+        except sqlite3.IntegrityError as exc:
+            # Python < 3.11 has no sqlite_errorname. A native CHECK failure
+            # still carries SQLite's CHECK diagnostic on those runtimes.
+            kind = getattr(exc, "sqlite_errorname", "")
+            return kind in ("SQLITE_CONSTRAINT_CHECK", "SQLITE_CONSTRAINT_TRIGGER") or str(exc).startswith("CHECK constraint failed")
+        return False
+    finally:
+        if db.in_transaction:
+            db.execute("ROLLBACK TO contract_probe")
+            db.execute("RELEASE contract_probe")
+
+
+def check(db, item):
+    table, name, kind = item["table"], item["column"].lower(), item["kind"]
+    schema = next((r for r in rows(db, "table_list", table) if r[0] == "main" and r[1].lower() == table.lower() and r[2] == "table"), None)
+    require(schema is not None, f"Missing ordinary table {table}")
+    columns = rows(db, "table_xinfo", table)
+    column = next((r for r in columns if r[1].lower() == name), None)
+    require(column is not None, f"Missing column {table}.{name}")
+    if kind == "not_null":
+        if column[3]:
+            return True
+        # A true rowid alias always stores a non-null integer. A separate
+        # primary-key index (including INTEGER PRIMARY KEY DESC) is different.
+        return (primary(columns) == [name] and column[2].upper() == "INTEGER"
+                and not any(i[3] == "pk" for i in rows(db, "index_list", table)))
+    if kind == "unique":
+        if primary(columns) == [name]:
+            return True
+        for index in rows(db, "index_list", table):
+            if not index[2] or index[4]:
+                continue
+            fields = rows(db, "index_info", index[1])
+            if len(fields) == 1 and fields[0][2] and fields[0][2].lower() == name:
+                return True
+        return False
+    if kind == "foreign_key":
+        foreign = rows(db, "foreign_key_list", table)
+        parent, key = item["refTable"].lower(), item["refColumn"].lower()
+        for row in foreign:
+            if row[2].lower() != parent or row[3].lower() != name or sum(other[0] == row[0] for other in foreign) != 1:
+                continue
+            parent_columns = rows(db, "table_xinfo", parent)
+            if not any(r[1].lower() == key for r in parent_columns):
+                continue
+            matches = (row[4] is None and primary(parent_columns) == [key]
+                       or row[4] is not None and row[4].lower() == key)
+            if matches:
+                return not any(violation[3] == row[0] for violation in rows(db, "foreign_key_check", table))
+        return False
+    return nonnegative(db, table, name, columns, schema[4])
+
+
+def verify(spec, directory):
+    files = [path for path in slots(directory) if path.stat().st_size]
+    require(files, "Missing public database snapshots")
+    for path in sorted(files):
+        src = sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)
+        db = sqlite3.connect(":memory:")
+        try:
+            src.backup(db)
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA foreign_keys=ON")
+            deadline = time.monotonic() + 3
+            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+            require(db.execute("PRAGMA main.user_version").fetchone()[0] == spec["version"], "Snapshot version mismatch")
+            for item in spec["constraints"]:
+                label = f"{item['table']}.{item['column']} {item['kind']}"
+                try:
+                    passed = check(db, item)
+                except (sqlite3.Error, ValueError) as exc:
+                    raise ValueError(f"Could not verify {label}: {exc}") from exc
+                require(passed, f"Missing schema constraint: {label}")
+        finally:
+            src.close()
+            db.close()
+    print(f"Verified {len(spec['constraints'])} SQLite constraints in {len(files)} public snapshot(s)")
+
+
+if __name__ == "__main__":
+    try:
+        require(sys.flags.isolated, "Run the SQLite checker using python3 -I")
+        args = sys.argv[1:]
+        if len(args) == 4 and args[0] == "capture":
+            capture(args[1], plan(args[2]), Path(args[3]))
+        elif len(args) == 3 and args[0] == "verify":
+            verify(plan(args[1]), Path(args[2]))
+        else:
+            raise ValueError("Expected capture MODULE PLAN DIRECTORY or verify PLAN DIRECTORY")
+    except (ValueError, OSError, ImportError, sqlite3.Error) as exc:
+        sys.exit(f"SQLite contract check failed: {exc}")

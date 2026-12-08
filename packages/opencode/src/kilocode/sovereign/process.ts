@@ -1,3 +1,4 @@
+import { sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
 import { spawn } from "node:child_process"
@@ -37,7 +38,7 @@ export type CheckObserver = (
 
 type Request =
   | PackageRequest
-  | { op: "verify"; args: string[]; instrumentation?: "undefined-behavior" }
+  | { op: "verify"; args: string[]; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
   | { op: "bash"; command: string }
   | {
       op: "glob" | "grep"
@@ -207,7 +208,7 @@ export async function run(
   return { ...result, ...saved }
 }
 
-type BashParams = { command: string; workdir?: string; timeout?: number; checkOnly?: boolean; instrumentation?: "undefined-behavior" }
+type BashParams = { command: string; workdir?: string; timeout?: number; checkOnly?: boolean; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
 
 async function registeredSequence(root: string, params: BashParams, ctx: Tool.Context) {
   const maySeparate = ctx.extra?.canSeparateVerification
@@ -337,7 +338,9 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
     Effect.gen(function* () {
       const initial = path.resolve(root, params.workdir ?? ".")
       const development = packageCommand(params.command, initial)
-      const verification =
+      const module = params.sqliteSchema && sqliteModule(params.command.trim())
+      if (params.sqliteSchema && (!module || params.instrumentation || params.checkOnly)) throw new Error("SQLite schema verification requires one registered Python unittest command")
+      const verification = module && params.sqliteSchema ? {op:"verify" as const,args:[module],sqliteSchema:params.sqliteSchema} :
         /^node +(?:(?:--test|--check) +)?(?![-/])(?:[\w.-]+\/)*[\w.-]+\.(?:cjs|mjs|js)(?: +[\w@./=+-]+)*$/.test(
           params.command.trim(),
         )
@@ -407,7 +410,8 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
           command: development?.command ?? params.command,
           workdir: dir.target,
           ...(params.instrumentation && { instrumentation: params.instrumentation }),
-          confinement: grant?.checkOnly
+          ...(params.sqliteSchema && { sqliteSchema:params.sqliteSchema }),
+          confinement: params.sqliteSchema ? "read-only source and disposable SQLite snapshots" : grant?.checkOnly
             ? "isolated npm build with disposable output"
             : development
               ? "isolated npm " + development.request.action + " in the approved project"
@@ -432,8 +436,8 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         ),
       )
       return {
-        title: params.instrumentation ? params.command + " (UndefinedBehaviorSanitizer)" : params.command,
-        metadata: { ...result, ...(params.instrumentation && { instrumentation: params.instrumentation }) },
+        title: params.sqliteSchema ? params.command + " (SQLite schema requirements)" : params.instrumentation ? params.command + " (UndefinedBehaviorSanitizer)" : params.command,
+        metadata: { ...result, ...(params.instrumentation && { instrumentation: params.instrumentation }), ...(params.sqliteSchema && {sqliteSchema:params.sqliteSchema}) },
         output: result.output + (result.exit === 0 ? "" : `\nCommand exited with ${result.exit}`),
       }
     }),

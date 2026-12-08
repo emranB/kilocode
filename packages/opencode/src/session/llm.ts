@@ -78,7 +78,7 @@ export type StreamInput = {
   preflight?: boolean // kilocode_change - enable proactive threshold compaction for normal session turns
   localQuestion?: { id: string; input: { questions: { header: string; question: string; options: { label: string; description: string }[]; custom: boolean }[] } }
   localParallel?: { id: string; resume: boolean }
-  localBuild?: { id: string; input: { command: string; workdir: string; instrumentation?: "undefined-behavior" } } // kilocode_change
+  localBuild?: { id: string; input: { command: string; workdir: string; sqliteSchema?: import("@/kilocode/sovereign/sqlite-contract").SqliteSchemaPlan; instrumentation?: "undefined-behavior" } } // kilocode_change
   localWrite?: { id: string; input: { filePath: string; content: string; expectedSourceHash: string } }
   localRestore?: {id:string; input:{filePath:string;restoreChecked:string}} // kilocode_change
   localEditRetry?: { id: string; input: { filePath: string; oldString: string; newString: string; expectedSourceHash: string } } // kilocode_change

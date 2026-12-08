@@ -7,6 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
+import { sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
@@ -1713,6 +1714,9 @@ export const layer = Layer.effect(
       let publicTest: string | null | undefined
       let lastCheckEdit: string | undefined
       let checkedTree: string | undefined
+      let schemaPlan: SqliteSchemaPlan | null | undefined
+      let schemaPlanAttempts = 0
+      let lastSchemaEdit: string | undefined
       let lastInstrumentedEdit: string | undefined
       let checkedExit: number | undefined
       let checkDiagnostic: string | undefined
@@ -2668,10 +2672,13 @@ export const layer = Layer.effect(
           const testKey = lastEdit || "initial"
           const instrument = !!allowedTest && !!lastEdit && checkedExit === 0 && lastCheckEdit === testKey &&
             lastInstrumentedEdit !== testKey && !!immutableInputs && requiresUndefinedBehaviorCheck(ctx.directory, allowedTest, taskText, turnTools, immutableInputs)
-          const shouldTest = allowedTest && (instrument || (testKey !== lastCheckEdit && testAttempts < 16)) &&
+          const sqlEvidence = allowedTest && lastEdit && checkedExit === 0 && lastCheckEdit === testKey && immutableInputs
+            ? sqliteRequirements(ctx.directory, allowedTest, turnTools, immutableInputs) : undefined
+          const sqlCheck = sqlEvidence && schemaPlan && lastSchemaEdit !== testKey ? schemaPlan : undefined
+          const shouldTest = allowedTest && (instrument || sqlCheck || (testKey !== lastCheckEdit && testAttempts < 16)) &&
             (lastEdit || turnTools.some(part => part.tool === "read" && part.state.status === "completed"))
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
-          const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}) } } : undefined
+          const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localBuild = localTest ?? (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
             pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined)
           const readback = tools.read && !localBuild && !reread && outcomeReadback(findings, turnTools, ctx.directory, requestedReads, immutableInputs)
@@ -2778,6 +2785,20 @@ export const layer = Layer.effect(
             !readRepairSites.has(repairReadKey)
             ? {id: ulid(), input: {filePath: repairSite.file, offset: Math.max(1, repairSite.line - 6), limit: 48}} : undefined
           if (repairRead && repairReadKey) readRepairSites.add(repairReadKey)
+          if (sqlEvidence && schemaPlan === undefined && !localBuild) {
+            const answer = yield* handle.process({recoveryThinking, checkedSourceResponse:true, agent:{...agent,temperature:agent.temperature ?? 0},
+              sessionID,model,user:{...lastUser,model:selection},permission:KiloSessionPrompt.guardPermissions({agent,session}),
+              system:[...system, "Extract the documented properties of the final SQLite schema from the read-only public requirements, independently of the implementation. For each table and column include every expressly required non-null, unique, nonnegative, or foreign-key constraint. Cite a short exact substring of the requirements describing that kind of constraint for each row. Foreign keys require refTable and refColumn. Give the documented final version. Return only the bounded data plan."],
+              tools:{},messages:[{role:"user",content:JSON.stringify({request:taskText,requirements:sqlEvidence.docs,publicCaller:sqlEvidence.caller})}],
+              scopedEditSchema:sqlitePlanSchema(),
+            })
+            if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service,database))
+            schemaPlan = answer !== "compact" && handle.message.finish === "stop" ? validatedSqlitePlan(visibleText(parts),sqlEvidence.docs) : undefined
+            if (!schemaPlan && ++schemaPlanAttempts >= 2) schemaPlan = null
+            actionRetry = schemaPlan ? "Run the data-only public schema assertions on disposable snapshots." : "Review the documented schema properties against the available public source."
+            return "continue" as const
+          }
           const localWrite = rewrite && checkedWrite?.filePath === rewrite ? { id: ulid(), input: checkedWrite } : undefined
           checkedWrite = undefined
           if (!localWrite && rewrite && focusedInput && repairContext?.source !== undefined && tools.write) {
@@ -2940,6 +2961,7 @@ export const layer = Layer.effect(
           if (localTest && testTree && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
             lastCheckEdit = testKey
             if (instrument) lastInstrumentedEdit = testKey
+            if (sqlCheck) lastSchemaEdit = testKey
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const testPart = parts.find(p => p.type === "tool" && p.tool === "bash" && p.callID === localTest.id)
             if (testPart?.type === "tool" && testPart.state.status === "completed" && typeof testPart.state.metadata.exit === "number") {
@@ -2956,7 +2978,7 @@ export const layer = Layer.effect(
                 checkDiagnostic = undefined
                 actionRetry = "The supplied public check passed on the current files. Review the original requirements and report the result, or finish any remaining implementation requirement."
               } else {
-                checkDiagnostic = (instrument ? "The unchanged public command failed with UndefinedBehaviorSanitizer enabled.\n" : "") + testPart.state.output.slice(-3600)
+                checkDiagnostic = (instrument ? "The unchanged public command failed with UndefinedBehaviorSanitizer enabled.\n" : sqlCheck ? "The public data failed a documented database schema requirement.\n" : "") + testPart.state.output.slice(-3600)
                 actionRetry = (checkedExit === 0 ? "The starter already passed its public check. Complete the requested implementation." :
                   "The supplied public check failed. Keep its original tests intact. Use the current implementation and the public task description to repair the cause, then verify again.") +
                   "\nCommand: " + allowedTest + "\n" + checkDiagnostic

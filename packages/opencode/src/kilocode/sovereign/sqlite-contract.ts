@@ -1,0 +1,63 @@
+import path from "node:path"
+import type { JSONSchema7 } from "ai"
+import type { MessageV2 } from "@/session/message-v2"
+
+const kinds = ["not_null", "unique", "nonnegative", "foreign_key"] as const
+export type SqliteSchemaPlan = { version: number; constraints: readonly {table:string;column:string;kind:typeof kinds[number];refTable?:string;refColumn?:string}[] }
+
+export function sqliteModule(command: string) {
+  return /^python3? -m unittest ([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)$/.exec(command)?.[1]
+}
+
+export function sqliteRequirements(root: string, command: string, parts: MessageV2.ToolPart[], pinned: Record<string,string>) {
+  const module = sqliteModule(command)
+  if (!module) return
+  const test = module.replaceAll(".","/")+".py"
+  const docs = new Map<string,string>()
+  let caller: string | undefined
+  for (const p of parts) {
+    if (p.tool!=="read" || p.state.status!=="completed" || typeof p.state.input.filePath!=="string") continue
+    const file=path.relative(root,path.resolve(root,p.state.input.filePath))
+    const display=p.state.metadata.display
+    if (!pinned[file] || display?.sourceHash!==pinned[file] || typeof display.text!=="string" || display.truncated) continue
+    if (file===test && /\b(?:import sqlite3|from sqlite3 import)\b/.test(display.text)) caller=display.text
+    if (/\.(?:md|txt|rst)$/i.test(file) && /\b(?:schema|table)\b/i.test(display.text) && /\b(?:not null|uniqueness|unique|nonnegative|non-negative|foreign key|references)\b/i.test(display.text)) docs.set(file,display.text)
+  }
+  if (caller && docs.size) return { module, caller, docs:Object.fromEntries(docs) }
+}
+
+export function sqlitePlanSchema(): JSONSchema7 {
+  const id = { type:"string" as const, pattern:"^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
+  return {type:"object",required:["version","constraints"],additionalProperties:false,properties:{
+    version:{type:"integer",minimum:0,maximum:2147483647},constraints:{type:"array",minItems:1,maxItems:32,items:{
+      type:"object",additionalProperties:false,required:["table","column","kind","quote"],properties:{
+        table:id,column:id,kind:{type:"string",enum:[...kinds]},quote:{type:"string"},
+        refTable:id,refColumn:id,
+      }}}
+  }}
+}
+
+export function validatedSqlitePlan(output: string, documents: Record<string,string>): SqliteSchemaPlan | undefined {
+  let value
+  try {value=JSON.parse(output)} catch {return}
+  const docs=Object.values(documents).join("\n")
+  if (!Number.isInteger(value?.version) || value.version<0 || value.version>2147483647 ||
+      !new RegExp("\\b(?:v(?:ersion)?\\s*|user_version\\s*=\\s*)"+value.version+"\\b","i").test(docs) ||
+      !Array.isArray(value.constraints) || value.constraints.length>32) return
+  const identifier=(x: unknown) => typeof x==="string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(x) && new RegExp("\\b"+x+"\\b","i").test(docs)
+  const evidence={not_null:/not null|non-null|required/i,unique:/uniqu|duplicat/i,nonnegative:/non[- ]?negative|negative|>=\s*0/i,foreign_key:/references|foreign key/i}
+  const result: SqliteSchemaPlan["constraints"][number][] =[]
+  for (const c of value.constraints) {
+    if (!c || !identifier(c.table) || !identifier(c.column) || !kinds.includes(c.kind) || typeof c.quote!=="string" ||
+        c.quote.length<3 || c.quote.length>700 || !docs.toLowerCase().includes(c.quote.toLowerCase()) ||
+        !evidence[c.kind as keyof typeof evidence].test(c.quote)) continue
+    const row: SqliteSchemaPlan["constraints"][number]={table:c.table,column:c.column,kind:c.kind}
+    if (c.kind==="foreign_key") {
+      if (!identifier(c.refTable) || !identifier(c.refColumn)) continue
+      row.refTable=c.refTable
+      row.refColumn=c.refColumn
+    }
+    if (!result.some(x=>JSON.stringify(x)===JSON.stringify(row))) result.push(row)
+  }
+  if (result.length) return {version:value.version,constraints:result}
+}

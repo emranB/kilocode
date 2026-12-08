@@ -32,6 +32,10 @@ import * as FS from "./filesystem"
 export { sovereign }
 const shellParams = Schema.Struct({
   ...shell.fields,
+  sqliteSchema: Schema.optional(Schema.Struct({version:Schema.Int, constraints:Schema.Array(Schema.Struct({
+    table:Schema.String,column:Schema.String,kind:Schema.Literals(["not_null","unique","nonnegative","foreign_key"]),
+    refTable:Schema.optional(Schema.String),refColumn:Schema.optional(Schema.String),
+  }))})).annotate({description:"Check cited SQLite schema requirements in disposable databases produced by the registered Python unittest."}),
   instrumentation: Schema.optional(Schema.Literal("undefined-behavior")).annotate({ description: "Run the same confined Node test with the system C compiler’s undefined-behavior checks enabled." }),
   checkOnly: Schema.optional(Schema.Boolean).annotate({
     description: "For npm run build, verify in a disposable project copy and discard generated outputs.",

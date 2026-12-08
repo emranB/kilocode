@@ -1,3 +1,4 @@
+import { sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { cFunctionFragment } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
@@ -231,4 +232,19 @@ test("public fault locations and diagnosed source regions stay bound to the edit
   expect(checkedDiagnosis('{"cause":"wrong guard","intended":"idempotence","lines":[5]}', 3)).toBeUndefined()
   expect(checkedRegionContent(source,input([{startLine:2,endLine:2,sourceCode:"changed"}]))).toBe("one\nchanged\nthree\n")
   expect(checkedRegionContent(source,input([{startLine:1,endLine:2,sourceCode:"x"},{startLine:2,endLine:3,sourceCode:"y"}]))).toBeUndefined()
+})
+
+test("SQLite requirement assertions require actual pinned public evidence and only bound data identifiers", () => {
+  const docs = {"guide.md":"At version 2 the items table enforces a nonnegative amount. The token is unique."}
+  const helper = (table:string,column:string,kind:string,quote:string) => ({table,column,kind,quote})
+  const quote = "enforces a nonnegative amount"
+  const plan = JSON.stringify({version:2,constraints:[helper("items","amount","nonnegative",quote),helper("items","amount; DROP","not_null",quote)]})
+  expect(validatedSqlitePlan(plan,docs)).toEqual({version:2,constraints:[{table:"items",column:"amount",kind:"nonnegative"}]})
+  expect(validatedSqlitePlan(plan.replace("nonnegative amount","invented"),docs)).toBeUndefined()
+  const module = read("public_suite.py",""), guide=read("guide.md","")
+  if (module.state.status!=="completed" || guide.state.status!=="completed") throw new Error("fixture")
+  module.state.metadata={display:{sourceHash:"module",text:"import sqlite3"}}
+  guide.state.metadata={display:{sourceHash:"guide",text:docs["guide.md"]}}
+  expect(sqliteRequirements(cwd,"python -m unittest public_suite",[module,guide],{"public_suite.py":"module","guide.md":"guide"})?.module).toBe("public_suite")
+  expect(sqliteRequirements(cwd,"python -m unittest public_suite",[module,guide],{"public_suite.py":"changed","guide.md":"guide"})).toBeUndefined()
 })

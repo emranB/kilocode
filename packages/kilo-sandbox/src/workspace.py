@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import re
+import resource
 import shlex
 import shutil
 from pathlib import Path
@@ -524,11 +525,11 @@ def package_request(req):
         require(req.keys() == keys, "Unknown package request fields")
 
 
-def run_confined(req, root, argv, sock, *, runtime=(), network=False, lock=None):
+def run_confined(req, root, argv, sock, *, runtime=(), network=False, lock=None, writable=True, file_limit=None):
     fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     policy = filter_fd(network)
     try:
-        args = launch(req, fd, HERE / "bwrap", HERE / "rg", policy, argv=argv, writable=True, runtime=runtime)
+        args = launch(req, fd, HERE / "bwrap", HERE / "rg", policy, argv=argv, writable=writable, runtime=runtime)
         proc = subprocess.Popen(
             args,
             stdin=subprocess.DEVNULL,
@@ -537,6 +538,7 @@ def run_confined(req, root, argv, sock, *, runtime=(), network=False, lock=None)
             env={},
             cwd="/",
             pass_fds=(fd, policy),
+            preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))) if file_limit else None,
         )
     finally:
         os.close(fd)
@@ -663,6 +665,53 @@ def package_task(req, root, result, sock):
         return code
 
 
+def sqlite_verification(req, source, sock, tmp):
+    require(req.keys() == {"op", "args", "projectedCwd", "sqliteSchema"}, "Invalid SQLite verification request")
+    args = req["args"]
+    require(isinstance(args, list) and len(args) == 1 and isinstance(args[0], str) and len(args[0]) <= 160
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", args[0]), "Invalid public unittest module")
+    plan = req["sqliteSchema"]
+    encoded = json.dumps(plan, allow_nan=False)
+    require(isinstance(plan, dict) and plan.keys() == {"version", "constraints"} and len(encoded) <= 16384 and
+            type(plan["version"]) is int and 0 <= plan["version"] <= 2147483647 and isinstance(plan["constraints"], list)
+            and 1 <= len(plan["constraints"]) <= 32, "Invalid SQLite schema plan")
+    for item in plan["constraints"]:
+        require(isinstance(item, dict) and item.get("kind") in ("not_null", "unique", "nonnegative", "foreign_key"), "Invalid SQLite constraint")
+        keys = {"table", "column", "kind"} | ({"refTable", "refColumn"} if item["kind"] == "foreign_key" else set())
+        require(item.keys() == keys and all(isinstance(item[key], str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", item[key]) for key in keys - {"kind"}), "Invalid SQLite identifier")
+    projected_cwd(req)
+    root = tmp / "project"
+    root.mkdir()
+    receive(source, root)
+    require((root / (args[0].replace(".", "/") + ".py")).is_file(), "Public unittest missing or excluded")
+    plan_file = tmp / "plan.json"
+    plan_file.write_text(encoded)
+    receipts = tmp / "sqlite-receipts"
+    receipts.mkdir()
+    static = ["--ro-bind", HERE / "sqlite_contract.py", "/run/sqlite-contract.py",
+              "--ro-bind", plan_file, "/run/sqlite-plan.json", "--ro-bind", receipts, "/run/sqlite-receipts"]
+    writable_slots = []
+    for i in range(8):
+        slot = receipts / f"{i}.sqlite"
+        slot.touch()
+        writable_slots.extend(["--bind", slot, f"/run/sqlite-receipts/{i}.sqlite"])
+    limit = 8 * 1024 * 1024
+    helper = ["/usr/bin/python3", "-I", "-B", "/run/sqlite-contract.py"]
+    names = ["/run/sqlite-plan.json", "/run/sqlite-receipts"]
+    code = run_confined(req, root, [*helper, "capture", args[0], *names], sock,
+                        runtime=[*static, *writable_slots], writable=False, file_limit=limit)
+    if code:
+        return code
+    # Capture has exited. The independent verifier mounts the snapshots
+    # read-only inside a fresh namespace containing no candidate source.
+    for i in range(8):
+        info = (receipts / f"{i}.sqlite").lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit, "Invalid SQLite capture slot")
+    empty = tmp / "clean"
+    empty.mkdir()
+    return run_confined(req, empty, [*helper, "verify", *names], sock, runtime=static, writable=False, file_limit=limit)
+
+
 def serve(sock, verify_only=False):
     peer(sock)
     sock.settimeout(120)
@@ -672,6 +721,10 @@ def serve(sock, verify_only=False):
             isinstance(req, dict) and (req.get("op") == "verify") == verify_only,
             "Wrong workspace operation endpoint",
         )
+        if req.get("op") == "verify" and "sqliteSchema" in req:
+            code = sqlite_verification(req, source, sock, Path(tmp))
+            sock.sendall(WORD.pack(0) + WORD.pack(code))
+            return
         if isinstance(req, dict) and req.get("op") == "verify":
             args = req.get("args")
             require(

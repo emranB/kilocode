@@ -14,7 +14,7 @@ flock 9
 stage=$(mktemp -d "$lib/.stage.XXXXXX")
 container=$(docker create --entrypoint /bin/true "$image")
 trap 'docker rm "$container" >/dev/null; rm -rf -- "$stage"' EXIT
-for name in bwrap workspace.py package_registry.py loopback_listener.py browser-check.cjs http-check.cjs; do
+for name in bwrap workspace.py package_registry.py loopback_listener.py sqlite_contract.py browser-check.cjs http-check.cjs; do
   if [[ $# == 2 ]]; then
     install -m 0500 "$2/$name" "$stage/$name"
   else
@@ -43,7 +43,7 @@ mkdir "$stage/probe"
 "$stage/rg" --version >/dev/null
 /usr/bin/python3 -I "$stage/workspace.py" local "$stage/bwrap" "$stage/rg" '{"op":"bash","command":"node --version && npm --version"}' 3<"$stage/probe"
 rmdir "$stage/probe"
-release=$(cd "$stage" && { sha256sum bwrap rg workspace.py package_registry.py loopback_listener.py browser-check.cjs http-check.cjs browser-path; echo "$image"; } | sha256sum | cut -d' ' -f1)
+release=$(cd "$stage" && { sha256sum bwrap rg workspace.py package_registry.py loopback_listener.py sqlite_contract.py browser-check.cjs http-check.cjs browser-path; echo "$image"; } | sha256sum | cut -d' ' -f1)
 if [[ ! -d "$lib/$release" ]]; then mv -T "$stage" "$lib/$release"; fi
 
 cat >"$units/sovereign-registry.socket" <<'UNIT'
