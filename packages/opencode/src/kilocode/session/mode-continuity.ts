@@ -9,6 +9,14 @@ export function visibleText(parts: MessageV2.Part[]) {
   return parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text.trim()] : []).filter(Boolean).join("\n")
 }
 
+// These decisions come from the native permission handler. A user cancellation
+// or error text that merely resembles a denial must keep its normal exit.
+export function codingPolicyRefusal(parts: MessageV2.Part[], confined: boolean) {
+  return parts.some(part => part.type === "tool" && part.state.status === "error" &&
+    (part.state.metadata?.permissionDecision === "policy-denied" ||
+      (confined && ["bash", "write", "edit"].includes(part.tool) && part.state.metadata?.permissionDecision === "rule-denied")))
+}
+
 // Recognize a response consisting solely of a simulated call to an offered tool.
 // Its arguments stay in text; only a later native call can request execution.
 export function simulatedTool(parts: MessageV2.Part[], available: ReadonlySet<string>) {

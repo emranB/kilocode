@@ -33,3 +33,18 @@ export function pendingBuild(build: { command: string; workdir: string }, root: 
   }
   return needed
 }
+
+// Only an explicit request to run a project check activates the single-test
+// workflow. Multi-check and parallel declarations have their own controllers.
+export function requestsPublicTest(task: string) {
+  if (/\b(?:after|until|when|unless|once)\s+(?:I|we|you receive|approved|authori[sz]ed|confirmed)\b/i.test(task)) return false
+  return /\b(?:run|execute)\s+(?:the\s+)?(?:(?:registered|supplied|public|project)\s+)+(?:checks?|tests?)\b/i.test(task) &&
+    !/\b(?:do not|don't|don’t|never|skip|avoid)\s+(?:(?:run|execute|running|executing)\s+)?(?:the\s+)?(?:(?:registered|supplied|public|project)\s+)*(?:checks?|tests?)\b/i.test(task)
+}
+
+export function registeredPublicTest(manifest: string) {
+  const data = JSON.parse(manifest)
+  const checks = data?.success
+  if (!checks || data.parallel || Object.keys(checks).length !== 1 || typeof checks.test !== "string") return
+  return checks.test.trim() || undefined
+}

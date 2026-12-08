@@ -709,8 +709,18 @@ def serve(sock, verify_only=False):
             )
             runtime = []
             preload = []
+            # A JavaScript public check may compile workspace C sources. On Debian
+            # cc resolves through /etc/alternatives, outside the tool projection.
+            # Preserve this single system compiler name and its read-only headers.
+            cc = Path("/usr/bin/cc").resolve()
+            if cc.parent == Path("/usr/bin") and cc.is_file() and Path("/usr/include").is_dir():
+                runtime.extend([
+                    "--ro-bind", "/usr/include", "/usr/include",
+                    "--symlink", str(cc), "/run/compiler/cc",
+                    "--setenv", "PATH", "/run/compiler:/run/toolchain/bin:/usr/bin:/bin",
+                ])
             if chrome and (HERE / "playwright").is_dir():
-                runtime = [
+                runtime.extend([
                     "--ro-bind",
                     chrome.parent,
                     "/run/browser",
@@ -723,7 +733,7 @@ def serve(sock, verify_only=False):
                     "--setenv",
                     "SOVEREIGN_PLAYWRIGHT_PATH",
                     "/run/playwright",
-                ]
+                ])
                 # Observe a timeout only in a public check that imports this
                 # verifier's browser runtime. The original script still runs.
                 with open(root / candidate[0], "rb") as script:

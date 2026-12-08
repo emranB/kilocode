@@ -79,7 +79,7 @@ export function nativeEdits(tools: NativeTool[] | undefined) {
       function: {
         name: "edit_lines",
         description:
-          "Replace inclusive startLine through endLine from this file's latest read with your newString. Both line numbers are required. The file checkpoint and approval are verified before writing.",
+          "Replace inclusive startLine through endLine from this file's latest read with your newString. For a single line, set endLine equal to startLine. The file checkpoint and approval are verified before writing.",
         parameters: branches.range,
       },
     },

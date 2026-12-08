@@ -30,8 +30,10 @@ import {
   openReadable,
 } from "@/kilocode/sovereign/filesystem"
 import { mutation } from "@/kilocode/sovereign/authorization"
+import { sourceDigest } from "@/kilocode/sovereign/source-edit"
+import { checkJsxEdit } from "@/kilocode/sovereign/jsx-edit"
 import { run } from "@/kilocode/sovereign/process"
-import { MessageID, SessionID } from "@/session/schema"
+import { MessageID, PartID, SessionID } from "@/session/schema"
 import type { Tool } from "@/tool/tool"
 import { InstanceRef } from "@/effect/instance-ref"
 import { ProjectV2 } from "@opencode-ai/core/project"
@@ -58,6 +60,7 @@ function invoke(
     filesystem?: Partial<NonNullable<Tool.Context["filesystem"]>>
   } = {},
   id: Removal | "mkdir" | "write" | "edit" = "mkdir",
+  proposal: Omit<Parameters<typeof mutation>[1], "filePath"> = { content: "replacement" },
 ) {
   const ctx: Tool.Context = {
     agent: "code",
@@ -77,7 +80,7 @@ function invoke(
     },
   }
   return Effect.runPromise(
-    mutation(id, { filePath, content: "replacement" }, ctx).pipe(
+    mutation(id, { filePath, ...proposal }, ctx).pipe(
       Effect.provideService(InstanceRef, {
         directory: root,
         worktree: root,
@@ -98,6 +101,91 @@ test("explicit leaf and parent survive parsing independently", () => {
   ).toBe("reports/today")
   expect(intent("Do not create a folder called today")).toBeUndefined()
   expect(intent("Create folder result in the current directory")?.parent).toBe(".")
+})
+
+test.if(process.platform === "linux")(
+  "JSX range edit preserves a neighboring tag and accepts a narrowed retry",
+  async () => {
+    await using box = await fixture()
+    const target = path.join(box.root, "View.jsx")
+    const source = [
+      "export const view = <main>",
+      "  <h1>Original</h1>",
+      "  <p>",
+      "    Details",
+      "  </p>",
+      "</main>",
+    ].join("\n")
+    const replacement = "  <h1>Revised</h1>"
+    await writeFile(target, source)
+    const user = MessageID.make("msg_jsx")
+    const assistant = MessageID.make("msg_jsx_assistant")
+    const session = SessionID.make("session")
+    type Info = Tool.Context["messages"][number]["info"]
+    const messages: Tool.Context["messages"] = [
+      { info: { id: user, role: "user", sessionID: session } as Info, parts: [] },
+      {
+        info: { id: assistant, role: "assistant", parentID: user, sessionID: session } as Info,
+        parts: [
+          {
+            type: "tool",
+            tool: "read",
+            id: PartID.make("prt_read_page"),
+            messageID: assistant,
+            sessionID: session,
+            callID: "read-page",
+            state: {
+              status: "completed",
+              input: { filePath: target },
+              title: "View.jsx",
+              output: source,
+              time: { start: 1, end: 2 },
+              metadata: {
+                display: {
+                  type: "file",
+                  path: target,
+                  lineStart: 1,
+                  lineEnd: 6,
+                  text: source,
+                  sourceHash: sourceDigest(Buffer.from(source)),
+                },
+              },
+            },
+          },
+        ],
+      },
+    ]
+    const approvals: string[] = []
+    const options = {
+      messages,
+      filesystem: { choose: () => Effect.succeed("Authorize this target") },
+      ask: (request: Parameters<Tool.Context["ask"]>[0]) =>
+        Effect.sync(() => {
+          approvals.push(request.permission)
+        }),
+    }
+    const edit = (endLine: number) =>
+      invoke(box.root, "Edit file View.jsx", target, options, "edit", {
+        startLine: 2,
+        endLine,
+        newString: replacement,
+      })
+    await rejects(edit(3), /would break JSX.*Expected corresponding JSX closing tag/)
+    expect(approvals).toEqual([])
+    expect(await readFile(target, "utf8")).toBe(source)
+    await edit(2)
+    expect(approvals).toEqual(["edit"])
+    expect(await readFile(target, "utf8")).toBe(source.replace("Original", "Revised"))
+  },
+)
+
+test("JSX checks handle typed components, existing parse failures and other file formats", () => {
+  const source = "export const Field = (value: number) => <label>{value}</label>"
+  const broken = source.replace("</label>", "</input>")
+  expect(() => checkJsxEdit("field.tsx", source, broken)).toThrow(/corresponding JSX closing tag/)
+  expect(() => checkJsxEdit("field.tsx", broken, source)).not.toThrow()
+  expect(() => checkJsxEdit("field.tsx", broken, broken.replace("value", "count"))).not.toThrow()
+  expect(() => checkJsxEdit("sample.md", source, broken)).not.toThrow()
 })
 
 test.if(process.platform === "linux")(

@@ -115,7 +115,7 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
   const options = mergeOptions(mergeOptions(mergeOptions(base, input.model.options), agentOptions), variant)
   if (input.agent.options.adaptiveThinking === true && !input.small &&
       input.model.providerID === "ollama" && input.model.capabilities.reasoning &&
-      /^(gemma4|qwen3(?:\.5)?):/i.test(input.model.id)) {
+      /^(?:(?:gemma4|qwen3(?:\.5)?):|nemotron-nano:9b-v2(?:-|$))/i.test(input.model.id)) {
     const override = options.think ?? input.provider.options.think
     const effort = options.reasoningEffort ?? options.reasoning_effort ?? options.reasoning?.effort ?? input.provider.options.reasoningEffort
     if (effort !== undefined) options.reasoningEffort = effort
@@ -178,7 +178,7 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
 
   // The local preference is the final gate, including agent, variant and plugin overrides.
   if (input.model.providerID === "ollama" && input.model.capabilities.reasoning &&
-      /^(gemma4|qwen3(?:\.5)?):/i.test(input.model.id) && (!input.recoveryThinking || !thinkModeEnabled())) {
+      /^(?:(?:gemma4|qwen3(?:\.5)?):|nemotron-nano:9b-v2(?:-|$))/i.test(input.model.id) && (!input.recoveryThinking || !thinkModeEnabled())) {
     params.options.think = false
     params.options.reasoningEffort = "none"
     delete params.options.reasoning_effort

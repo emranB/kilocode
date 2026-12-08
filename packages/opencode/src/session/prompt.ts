@@ -7,7 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { registeredBuild, pendingBuild } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -17,7 +17,7 @@ import { workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
 import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
-import { APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
 import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -1709,6 +1709,15 @@ export const layer = Layer.effect(
       const replacementKey = (item: ReturnType<typeof pendingEdits>["pending"][number]) =>
         JSON.stringify([item.path, item.change.before, item.change.after, item.all])
       let criteria: ReturnType<typeof requestedOutcomes> = []
+      let requestedTest = false
+      let publicTest: string | null | undefined
+      let lastCheckEdit: string | undefined
+      let checkedTree: string | undefined
+      let checkedExit: number | undefined
+      let checkDiagnostic: string | undefined
+      let testAttempts = 0
+      let rewriteFile: string | undefined
+      let rewriteTries = 0
       let confinedBuild: ReturnType<typeof registeredBuild> | null
       const requestedReads = new Set<string>()
       let reviewFiles = false
@@ -2078,6 +2087,7 @@ export const layer = Layer.effect(
           if (sovereign && !session.parentID && !input.resume && !GoalState.active(sessionID) && lastUser.agent === "code" &&
               !lastUser.system && lastUser.format?.type !== "json_schema" && latest.userMessage) {
             const requestText = latest.userMessage.parts.flatMap(part => part.type === "text" && !part.synthetic ? [part.text] : []).join("\n")
+            requestedTest = requestsWorkspaceWork(requestText) && requestsPublicTest(requestText)
             criteria = requestedOutcomes(requestText)
             if (/\b(?:do not|don’t|don't|never|skip|avoid)\s+(?:(?:run(?:ning)?|execut(?:e|ing))\s+)?(?:the\s+|a\s+|npm run\s+)?(?:production\s+)?build(?:ing)?\b/i.test(requestText)) confinedBuild = null
             reviewFiles = criteria.length > 0
@@ -2637,8 +2647,25 @@ export const layer = Layer.effect(
             confinedBuild = yield* Effect.promise(() => captureFile(ctx.directory, "sovereign.verify.json", true)
               .then(file => file.content ? registeredBuild(file.content) ?? null : null).catch(() => null))
           }
-          const localBuild = confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
-            pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined
+          const manifestPath = path.join(ctx.directory, "sovereign.verify.json")
+          const testAllowed = requestedTest && controlledMode === "code" && selection.providerID === "ollama" &&
+            !!tools.bash && !isLastStep && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+            !!immutableInputs?.["sovereign.verify.json"] && canReadDeclaration(manifestPath)
+          if (testAllowed && publicTest === undefined) {
+            publicTest = yield* Effect.promise(() => captureFile(ctx.directory, "sovereign.verify.json", false)
+              .then(file => file.content && file.file?.sha === immutableInputs?.["sovereign.verify.json"]
+                ? registeredPublicTest(file.content) ?? null : null).catch(() => null))
+          }
+          const allowedTest = testAllowed && publicTest &&
+            Permission.evaluate("bash", publicTest, agent.permission, session.permission ?? []).action === "allow" ? publicTest : undefined
+          const lastEdit = allowedTest && turnTools.findLast(part => mutationFiles([part]).length > 0)?.id
+          const testKey = lastEdit || "initial"
+          const shouldTest = allowedTest && testKey !== lastCheckEdit && testAttempts < 16 &&
+            (lastEdit || turnTools.some(part => part.tool === "read" && part.state.status === "completed"))
+          const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
+          const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: "." } } : undefined
+          const localBuild = localTest ?? (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
+            pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined)
           const readback = tools.read && !localBuild && !reread && outcomeReadback(findings, turnTools, ctx.directory, requestedReads, immutableInputs)
           if (readback) requestedReads.add(readback.key)
           const toProbe = tools.grep && !localBuild && !readback && !reread && !search && unresolved.find(item => !item.observed &&
@@ -2647,9 +2674,16 @@ export const layer = Layer.effect(
           if (fieldSearch) probed.add(outcomeProbeKey(fieldSearch.input.pattern, turnTools))
           const outcomeStatus = unresolved.length ? "Requested outcomes at this checkpoint:\n" + outcomeGuidance(findings) +
             "\nUse the source location or locate the responsible artifact, compare the whole requested value, and correct each pending outcome before finishing." : undefined
+          const retryWrite = allowedTest && checkedExit !== 0 && rewriteFile && tools.write && !localBuild &&
+            !KiloSessionPromptQueue.hasFollowup(sessionID) ? rewriteFile : undefined
+          const requiresSource = retryWrite && !turnTools.some(part => part.tool === "read" && part.state.status === "completed" &&
+            typeof part.state.input.filePath === "string" && path.resolve(ctx.directory, part.state.input.filePath) === retryWrite)
+          const rewrite = retryWrite && !requiresSource ? retryWrite : undefined
+          const rewriteGuidance = rewrite && "Previous edits did not yield a working implementation. Use the native write tool to supply the ENTIRE file " + rewrite +
+            ", including its imports, public entry points and all required definitions. Read the original task and existing source receipts. The write replaces every byte of the file. Supply filePath and content. Preserve all unchanged requirements and other files."
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
-            pending && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, outcomeStatus,
+            pending && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, rewriteGuidance, outcomeStatus,
             repairState?.needsInspection && repairDirection(repairState.site)].filter(Boolean).join("\n")
           guidance = undefined
           if (!fieldSearch) actionRetry = undefined
@@ -2747,7 +2781,7 @@ export const layer = Layer.effect(
             localGrep: fieldSearch,
             localGlob: lookup || (search ? { id: ulid(), input: search } : undefined),
             localStop: ownedStop ? { callID: ulid(), processID: ownedStop } : undefined,
-            localRead: localBuild ? undefined : readback ? {id: ulid(), input: {filePath: readback.file}} : promisedRead ? { id: ulid(), input: { filePath: promisedRead } } : directoryCall ? { id: directoryCall, input: { filePath: ctx.directory } } : repairRead ?? reread ??
+            localRead: localBuild ? undefined : requiresSource ? { id: ulid(), input: { filePath: retryWrite! } } : readback ? {id: ulid(), input: {filePath: readback.file}} : promisedRead ? { id: ulid(), input: { filePath: promisedRead } } : directoryCall ? { id: directoryCall, input: { filePath: ctx.directory } } : repairRead ?? reread ??
               (inspectNoChange && !declared.size ? { id: ulid(), input: { filePath: path.dirname(noChange.file) } } : undefined), // kilocode_change
             holdEditReport: !!previousInvalidTool || (!!noChange && !noChange.verified) || !!ownedStop || !!pending || packageFailures.length > 0 || serviceFailures.length > 0 || unresolved.some(row => row.artifact === "webpage"), // kilocode_change
             system,
@@ -2758,9 +2792,9 @@ export const layer = Layer.effect(
               ...(feedback ? [{ role: "user" as const, content: feedback }] : []), // kilocode_change
               ...(isLastStep ? [{ role: "user" as const, content: MAX_STEPS_PROMPT }] : []), // kilocode_change - avoid provider-incompatible assistant prefill
             ],
-            tools,
+            tools: rewrite ? { write: tools.write } : tools,
             model,
-            toolChoice: format.type === "json_schema" ? "required" : undefined,
+            toolChoice: rewrite || format.type === "json_schema" ? "required" : undefined,
             // kilocode_change start - provider-reported context size feeds the output-token cap
             // (see KiloLLM.capOutputTokens); summaries and trailing unfinished assistants invalidate it.
             recoveryBudgetStage: governed ? budgetStage : undefined,
@@ -2798,6 +2832,49 @@ export const layer = Layer.effect(
               }
             }
           }
+          if (localTest && testTree && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
+            lastCheckEdit = testKey
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const testPart = parts.find(p => p.type === "tool" && p.tool === "bash" && p.callID === localTest.id)
+            if (testPart?.type === "tool" && testPart.state.status === "completed" && typeof testPart.state.metadata.exit === "number") {
+              testAttempts++
+              const after = yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" })
+              if (!after || after !== testTree) {
+                terminal = "checkpoint-changed"
+                reason = "The workspace changed while the public check ran."
+                return "break" as const
+              }
+              checkedTree = after
+              checkedExit = testPart.state.metadata.exit
+              if (checkedExit === 0 && lastEdit) {
+                checkDiagnostic = undefined
+                actionRetry = "The supplied public check passed on the current files. Review the original requirements and report the result, or finish any remaining implementation requirement."
+              } else {
+                checkDiagnostic = testPart.state.output.slice(-3600)
+                actionRetry = (checkedExit === 0 ? "The starter already passed its public check. Complete the requested implementation." :
+                  "The supplied public check failed. Keep its original tests intact. Use the current implementation and the public task description to repair the cause, then verify again.") +
+                  "\nCommand: " + allowedTest + "\n" + checkDiagnostic
+                if (lastEdit && testAttempts >= 2) {
+                  const files = [...new Set(mutationFiles(turnTools))].slice(-3).join(", ")
+                  actionRetry += "\nRecent edited implementation: " + files +
+                    ". Read the current source and compare its complete public interface and behavior with the task. For a small module with broken structure or repeated failed replacements, a complete native write can preserve the interface and replace the faulty implementation in one change."
+                }
+                if (lastEdit) {
+                  const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
+                  const next = route.fail("public test: " + checkDiagnostic)
+                  if (next === "stalled" || testAttempts >= 16) {
+                    terminal = "repeated-failure"
+                    reason = "The supplied public check is still failing. " + checkDiagnostic
+                    return "break" as const
+                  }
+                }
+              }
+              return "continue" as const
+            }
+            terminal = "check-blocked"
+            reason = "The requested check did not produce a completed native command receipt."
+            return "break" as const
+          }
           if (local && tools[local.tool] && !handle.message.error) {
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const now = Date.now()
@@ -2815,6 +2892,57 @@ export const layer = Layer.effect(
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const workerVerdict = controlledMode === "code" && requestsWorkspaceWork(taskText)
               ? pendingWorkerChecks([...msgs, {info:handle.message, parts}], lastUser.id, ctx.directory) : undefined
+            if (allowedTest && checkedTree && checkedExit !== 0 && !workerVerdict?.blocked) {
+              const changed = mutationFiles(parts)
+              if (changed.length) {
+                rewriteTries = 0
+                rewriteFile = undefined
+                unresolvedInvalidTool = undefined
+                return "continue" as const
+              }
+              const rejected = parts.findLast(p => p.type === "tool" && ["edit", "edit_lines", "write"].includes(p.tool) &&
+                p.state.status === "error" && !p.state.metadata?.permissionDecision &&
+                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed write contains only)/i.test(p.state.error))
+              if (rejected?.type === "tool" && rejected.state.status === "error" && typeof rejected.state.input.filePath === "string") {
+                const target = path.resolve(ctx.directory, rejected.state.input.filePath)
+                const relative = path.relative(ctx.directory, target)
+                if (relative && !relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative) &&
+                    !immutableInputs?.[relative] && canReadDeclaration(target) &&
+                    Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
+                  const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
+                  const step = route.fail("rejected source edit at " + checkedTree)
+                  rewriteTries++
+                  if (step !== "stalled" && rewriteTries <= 8) {
+                    rewriteFile = target
+                    unresolvedInvalidTool = undefined
+                    actionRetry = "The last source change did not execute. Use the recorded source and the public test failure for a complete correction. " +
+                      rejected.state.error.slice(0, 900) + "\n" + checkDiagnostic
+                    return "continue" as const
+                  }
+                }
+              }
+            }
+            if (allowedTest && checkedTree && !workerVerdict?.blocked && handle.message.finish === "stop" &&
+                !parts.some(p => p.type === "tool") && !awaitsModeDecision(visibleText(parts))) {
+              const current = yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" })
+              if (checkedExit === 0 && lastEdit && current === checkedTree && lastCheckEdit === testKey) {
+                terminal = "verified"
+                candidate = current
+                verifiedWorkerReport = "The registered public check passed: " + allowedTest
+                yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, checkpoint: current, source: "registered public check", command: allowedTest })
+                return "break" as const
+              }
+              if (checkedExit !== 0 && current === checkedTree && lastCheckEdit === testKey) {
+                const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
+                if (route.fail("unresolved public check: " + checkedTree) === "stalled") {
+                  terminal = "repeated-failure"
+                  reason = "The available model route left the public check unresolved. " + checkDiagnostic
+                  return "break" as const
+                }
+                actionRetry = "The requested implementation remains incomplete at this checkpoint. The last public check failed. Inspect the public requirements and the responsible source file, then use a distinct permitted edit or write.\n" + checkDiagnostic
+                return "continue" as const
+              }
+            }
             if (repairSite && repairReadKey && repairState?.needsInspection && !workerVerdict?.blocked &&
                 !parts.some(p => p.type === "tool") && !visibleText(parts) && !retriedRepairReplies.has(repairReadKey)) {
               retriedRepairReplies.add(repairReadKey)
@@ -2822,14 +2950,14 @@ export const layer = Layer.effect(
               return "continue" as const
             }
             // kilocode_change start - a trusted policy refusal redirects work without approving the declined operation
-            const policyRefusal = controlledMode === "code" && parts.some(p => p.type === "tool" && p.state.status === "error" &&
-              p.state.metadata?.permissionDecision === "policy-denied")
+            const policyRefusal = controlledMode === "code" && codingPolicyRefusal(parts, sovereign)
             if (policyRefusal && !workerVerdict?.blocked) {
               const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider,lastUser.model)))
               const action = route.fail("operator policy refused an action without verified progress")
               if (action !== "stalled") {
                 const inspect = ["read","glob","grep"].filter(name => tools[name])
                 actionRetry = "The operator policy declined the previous request. It did not run. Leave that action denied and continue with a distinct permitted action."
+                if (sovereign) actionRetry += " Consult the task and permitted project instructions for the editable implementation and exact public check."
                 if (inspect.length) actionRetry += " Native inspection tools available here: " + inspect.join(", ") + "."
                 if (workerVerdict?.editableFiles.length) actionRetry += " Declared editable project files: " + workerVerdict.editableFiles.join(", ") + "."
                 if (workerVerdict) actionRetry += " Registered checks: " + workerVerdict.commands.join(", ") + "."
@@ -3041,6 +3169,13 @@ export const layer = Layer.effect(
                 return "continue" as const
               }
               if (receipt || next || stage || (file && debugRetries.has("opening"))) {
+                if (sovereign && needsCode && !reply && !workerVerdict?.blocked) {
+                  const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model)))
+                  if (route.advance()) {
+                    actionRetry = "The previous model exhausted its follow-up attempts. Continue the requested implementation using the recorded native observations and permitted project checks."
+                    return "continue" as const
+                  }
+                }
                 const end = Date.now()
                 yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: "repeated-failure", mode: controlledMode })
                 yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,

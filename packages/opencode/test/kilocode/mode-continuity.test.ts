@@ -3,7 +3,7 @@ import type { MessageV2 } from "@/session/message-v2"
 import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
-import { debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
+import { codingPolicyRefusal, debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
 import { pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
 
 function message(role: string, id: string, text: string, sessionID = "s", parentID = "u") {
@@ -202,4 +202,21 @@ test("persisted native approval belongs to the exact owner, question and display
     expect(approved([marked(amended),reply("s","owned",amended.files)])).toBeUndefined()
   }
   expect(debugApproval([user,marked(marker),message("user","next","Yes.")],"next","s")).toBeUndefined()
+})
+
+test("confined coding recovery recognizes only rule decisions on repair tools", () => {
+  const result = (tool: string, decision?: string, status: "error" | "completed" = "error"): MessageV2.Part[] => {
+    const state = { input: {}, metadata: { permissionDecision: decision }, time: { start: 0, end: 1 } }
+    return [{ type: "tool", id: PartID.ascending(), messageID: MessageID.ascending(), sessionID: SessionID.make("ses_fixture"),
+      callID: "call", tool, state: status === "error" ? { ...state, status, error: "rule-denied" }
+        : { ...state, status, title: "Completed", output: "" } }]
+  }
+  for (const tool of ["write", "edit", "bash"]) {
+    expect(codingPolicyRefusal(result(tool, "rule-denied"), true)).toBe(true)
+    expect(codingPolicyRefusal(result(tool, "rule-denied"), false)).toBe(false)
+    expect(codingPolicyRefusal(result(tool, "policy-denied"), false)).toBe(true)
+    expect(codingPolicyRefusal(result(tool), true)).toBe(false)
+  }
+  expect(codingPolicyRefusal(result("question", "rule-denied"), true)).toBe(false)
+  expect(codingPolicyRefusal(result("edit", "rule-denied", "completed"), true)).toBe(false)
 })

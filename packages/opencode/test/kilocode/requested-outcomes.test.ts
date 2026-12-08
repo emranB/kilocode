@@ -1,7 +1,9 @@
+import { cFunctionFragment } from "@/kilocode/sovereign/module-fragment"
+import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { pendingBuild, registeredBuild } from "@/kilocode/sovereign/edit-build"
+import { pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -136,4 +138,36 @@ test.skipIf(!process.env.SOVEREIGN_OUTCOME_REPLAY)("replays both native turns, i
       expect(miss.observed?.value).toBe(miss.value + ".")
     }
   }
+})
+
+test("registered public tests require explicit verification and a single-test declaration", () => {
+  expect(requestsPublicTest("Implement the change and run the supplied public check.")).toBe(true)
+  expect(requestsPublicTest("Implement the change but do not run the supplied public check.")).toBe(false)
+  expect(requestsPublicTest("Run the supplied test after I review the changes.")).toBe(false)
+  expect(requestsPublicTest("Describe the public checks.")).toBe(false)
+  expect(registeredPublicTest('{"success":{"test":"python -m unittest smoke"}}')).toBe("python -m unittest smoke")
+  for (const other of [
+    {success: {test: "node a.cjs", build: "node b.cjs"}},
+    {success: {test: "node a.cjs"}, parallel: {}},
+    {success: {test: []}},
+    {success: {build: "node a.cjs"}},
+  ]) expect(registeredPublicTest(JSON.stringify(other))).toBeUndefined()
+})
+
+test.skipIf(process.platform !== "linux")("verified Python repairs preserve a parseable source across malformed edit proposals", async () => {
+  const messages = [{info: {role: "user"}, parts: [{type: "text", text: "Implement the change and run the supplied public check."}]}] as MessageV2.WithParts[]
+  const good = "def convert(value):\n    return value\n"
+  const bad = "def convert(value):\nreturn value\n"
+  await expect(checkPythonRepair("convert.py", good, bad, messages)).rejects.toThrow("line 2")
+  await checkPythonRepair("convert.py", good, "def convert(value):\n    return 2 * value\n", messages)
+  await checkPythonRepair("convert.py", bad, "if True:\n", messages)
+  await checkPythonRepair("convert.py", good, bad, [])
+})
+
+test("a proposed standalone C function is identified against the previous module", async () => {
+  const original = '#include "units.h"\nvoid reset(int *p) { *p = 0; }\nint value(int input) { return input; }\n'
+  const proposed = "int value(int input) { return input + 1; }\n"
+  expect(await cFunctionFragment("units.c", original, proposed)).toEqual({name:"value", start:3, end:3})
+  expect(await cFunctionFragment("units.c", original, original.replace("return input;", "return input + 1;"))).toBeUndefined()
+  expect(await cFunctionFragment("units.c", original, "int new_value(void) { return 0; }")).toBeUndefined()
 })

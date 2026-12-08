@@ -17,6 +17,10 @@ import { assertMutablePath } from "@/kilocode/agent-manager/protection"
 import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
 import { replaceSource, sourceDigest } from "./source-edit"
 import { observedPage, replaceObservedLines } from "./observed-lines"
+import { cFunctionFragment } from "./module-fragment"
+import { requestsPublicTest } from "./edit-build"
+import { checkPythonRepair } from "./python-edit"
+import { checkJsxEdit } from "./jsx-edit"
 import { editSchema } from "./edit-contract"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
@@ -206,6 +210,18 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
         id === "write"
           ? (restored?.text ?? params.content!)
           : (selected?.after ?? replaceSource(before, params.oldString!, params.newString!, params.replaceAll))
+      if (id === "write" && !restored && binding.exists && inputs?.["sovereign.verify.json"] &&
+          binding.target.endsWith(".c") && ctx.messages.findLast(m => m.info.role === "user")?.parts.some(p =>
+            p.type === "text" && !p.synthetic && requestsPublicTest(p.text) &&
+            !/\b(?:remove|delete|extract|discard)\b/i.test(p.text))) {
+        const fragment = yield* Effect.promise(() => cFunctionFragment(binding.target, before, after).catch(() => undefined))
+        if (fragment) throw new Error("Proposed write contains only the existing function " + fragment.name +
+          " and would discard the module's includes and other definitions. Read the current file and replace its function at lines " +
+          fragment.start + " through " + fragment.end + ", or write the complete module including those definitions.")
+      }
+      if (!restored && binding.exists && inputs?.["sovereign.verify.json"])
+        yield* Effect.promise(() => checkPythonRepair(binding.target, before, after, ctx.messages))
+      if (!restored) checkJsxEdit(binding.target, before, after)
       const diff = trimDiff(createTwoFilesPatch(binding.target, binding.target, before, after))
       const filediff = buildFileDiff(binding.target, before, after)
       const metadata = {
