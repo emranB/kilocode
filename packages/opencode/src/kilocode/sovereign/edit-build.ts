@@ -301,6 +301,45 @@ export function publicUnitLocations(root: string, output: string, immutable: Rec
   if (cases.every(name => Object.hasOwn(locations,name))) return locations
 }
 
+export function unmetPublicExceptions(root: string, output: string, immutable: Record<string,string>) {
+  const locations = publicUnitLocations(root,output,immutable)
+  if (!locations) return
+  const unmet: {test:string;file:string;line:number;expects:string}[] = []
+  for (const group of output.split(/^(?=(?:ERROR|FAIL): )/m)) {
+    const name = /^FAIL: ([^\n]+)\n/.exec(group)?.[1].trim()
+    if (!name || !locations[name] || !/^AssertionError: [^\n]+ not raised(?:$| )/m.test(group)) continue
+    const expected = /^\s*(?:with\s+)?self\.assertRaises(?:Regex)?\(\s*([A-Za-z_]\w*(?:\.\w+)*)\s*[,)]/m.exec(group)?.[1]
+    if (expected) unmet.push({test:name,file:locations[name].file,line:locations[name].line,expects:expected})
+  }
+  return unmet.length ? unmet : undefined
+}
+
+// A public test observed a normal return where it expected a raised exception.
+// Offer the model existing exits from conditional branches in the diagnosed
+// function, including each distinct guarded occurrence of a repeated statement.
+export function conditionalPythonExits(source:string, diagnosis:readonly number[]) {
+  const lines = source.split(/\r?\n/)
+  const found = new Set<number>()
+  for (const location of diagnosis) {
+    let start = Math.min(location-1,lines.length-1)
+    while (start>=0 && !/^\s*(?:async )?def \w+\s*\(/.test(lines[start])) start--
+    if (start<0) continue
+    const base = lines[start].match(/^\s*/)![0].length
+    for (let i=start+1; i<lines.length; i++) {
+      if (!lines[i].trim() || /^\s*#/.test(lines[i])) continue
+      const indent = lines[i].match(/^\s*/)![0].length
+      if (indent<=base) break
+      if (!/^\s*(?:continue|pass|return(?:\s+[^#]+)?)\s*(?:#.*)?$/.test(lines[i])) continue
+      for (let j=i-1;j>start;j--) {
+        if (!lines[j].trim() || /^\s*#/.test(lines[j]) || lines[j].match(/^\s*/)![0].length>=indent) continue
+        if (/^\s*(?:if|elif|else|except)\b.*:\s*(?:#.*)?$/.test(lines[j])) {found.add(j+1);found.add(i+1)}
+        break
+      }
+    }
+  }
+  return found.size && found.size<=32 ? found : undefined
+}
+
 export function advancedPublicUnit(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
   if (!previous || !current || Object.keys(previous).length !== Object.keys(current).length) return false
   let advance = false

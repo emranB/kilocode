@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, documentedConversions, changedPublicStatements, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, documentedConversions, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -386,4 +386,13 @@ test("documented conversions retain exact published inputs and results from pinn
   expect(documentedConversions(docs,{})).toBeUndefined()
   expect(changedPublicStatements("def f():\n    return 10\n","def f():\n    return 20\n")).toEqual({line:2,current:"    return 10",alternative:"    return 20"})
   expect(changedPublicStatements("no change","no change")).toBeUndefined()
+})
+
+test("published assertRaises cases focus conditional exits inside their diagnosed Python function", () => {
+  const log = "F\nFAIL: test_rejects (cases.Spec)\n------\nTraceback (most recent call last):\n  File \"/p/cases.py\", line 8, in test_rejects\n    with self.assertRaises(ValueError):\nAssertionError: ValueError not raised\n-----\nRan 1 test in 0.001s\n\nFAILED (failures=1)"
+  expect(unmetPublicExceptions("/p",log,{"cases.py":"pin"})).toEqual([{test:"test_rejects (cases.Spec)",file:"cases.py",line:8,expects:"ValueError"}])
+  expect(unmetPublicExceptions("/p",log,{})).toBeUndefined()
+  expect(unmetPublicExceptions("/p",log.replace("ValueError not raised","unexpected value"),{"cases.py":"pin"})).toBeUndefined()
+  const code=["def parse(data):","    for x in data:","        if not x:","            continue","        if x < 0:","            continue","    return data","","def other():","    if True:","        pass"].join("\n")
+  expect([...conditionalPythonExits(code,[4])!]).toEqual([3,4,5,6])
 })
