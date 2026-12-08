@@ -113,10 +113,17 @@ export function checkedProposalContent(response: string, source: string, patch: 
   }
   if (!Array.isArray(value.edits) || !value.edits.length || value.edits.length > 4) return
   let next = source
+  const applied = new Map<string,string>()
   for (const edit of value.edits) {
-    if (!edit || typeof edit.before !== "string" || !edit.before || typeof edit.after !== "string" || edit.before === edit.after) return
+    if (!edit || typeof edit.before !== "string" || !edit.before || typeof edit.after !== "string") return
+    if (applied.has(edit.before)) {
+      if (applied.get(edit.before) !== edit.after) return
+      continue
+    }
     const start = next.indexOf(edit.before)
     if (start < 0 || next.indexOf(edit.before, start + 1) >= 0) return
+    if (edit.before === edit.after) continue
+    applied.set(edit.before,edit.after)
     next = next.slice(0, start) + edit.after + next.slice(start + edit.before.length)
   }
   if (next !== source && next.trim() && next.length <= 256000) return next
@@ -257,13 +264,13 @@ export function publicRegression(best: string[], current: string[]) {
   return best.length < current.length && best.every(name => current.includes(name))
 }
 
-export function exactSourceAnchors(source: string, focus?: number) {
+export function exactSourceAnchors(source: string, focus?: number | ReadonlySet<number>) {
   const lines = source.split(/\r?\n/)
   const sep = source.includes("\r\n") ? "\r\n" : "\n"
   if (lines.length > 300) return
   const found = new Set<string>()
   for (let i = 0; i < lines.length; i++) {
-    if (focus !== undefined && Math.abs(i+1-focus)>8) continue
+    if (typeof focus === "number" ? Math.abs(i+1-focus)>8 : focus && !focus.has(i+1)) continue
     if (!lines[i].trim() || /^\s*(?:\/\/|#|\/\*|\*)/.test(lines[i])) continue
     for (let back = 0; back <= Math.min(i,3); back++) {
       const text = lines.slice(i-back,i+1).join(sep)
@@ -288,4 +295,15 @@ export function nativePublicPhase(root: string, target: string, output: string, 
     const error = /^(.+?):\d+(?::\d+)?: (?:fatal )?error:/i.exec(row)
     if (error && path.resolve(root,error[1]) === target) return "compiler"
   }
+}
+
+export function publicTraceLines(file: string, diagnostic: string) {
+  const match = /Diagnostic replay of ([A-Za-z_][A-Za-z0-9_]*\.py): ([^\n]+)/.exec(diagnostic)
+  if (!match || path.basename(file) !== match[1]) return
+  const lines = new Set<number>()
+  for (const location of match[2].split(" -> ").slice(-16)) {
+    const hit = /^(?:<module>|[A-Za-z_][A-Za-z0-9_]*):(\d+)(?: \(return\))?$/.exec(location.trim())
+    if (hit) lines.add(Number(hit[1]))
+  }
+  return lines.size ? lines : undefined
 }

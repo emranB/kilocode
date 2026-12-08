@@ -5,18 +5,22 @@ import { requestsPublicTest } from "./edit-build"
 const diagnostic = `
 import ast, json, sys
 before, after = json.load(sys.stdin)
+def checked_tree(source):
+    tree = ast.parse(source)
+    compile(tree, "<source>", "exec", dont_inherit=True)
+    return tree
 try:
-    candidate = ast.parse(after)
+    candidate = checked_tree(after)
 except SyntaxError as error:
     try:
-        ast.parse(before)
+        checked_tree(before)
     except SyntaxError:
         pass
     else:
         print(f"{error.msg} at line {error.lineno}", end="")
 else:
     try:
-        previous = ast.parse(before)
+        previous = checked_tree(before)
     except SyntaxError:
         pass
     else:

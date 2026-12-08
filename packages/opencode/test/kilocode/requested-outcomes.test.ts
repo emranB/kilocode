@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -160,6 +160,7 @@ test.skipIf(process.platform !== "linux")("verified Python repairs preserve a pa
   const good = "def convert(value):\n    return value\n"
   const bad = "def convert(value):\nreturn value\n"
   await expect(checkPythonRepair("convert.py", good, bad, messages)).rejects.toThrow("line 2")
+  await expect(checkPythonRepair("convert.py", good, "if True:\n    return 2\n", messages)).rejects.toThrow("outside function")
   await checkPythonRepair("convert.py", good, "def convert(value):\n    return 2 * value\n", messages)
   await checkPythonRepair("convert.py", bad, "if True:\n", messages)
   await checkPythonRepair("convert.py", good, bad, [])
@@ -191,6 +192,9 @@ test("a source-bound checked correction is atomic, exact and may preserve the re
   const patch = (edits: unknown[]) => checkedProposalContent(JSON.stringify({edits}), source, true)
   expect(patch([{before:"false",after:"true"}])).toBe("function result() { return true }")
   expect(patch([{before:"false",after:"true"},{before:"absent",after:""}])).toBeUndefined()
+  expect(patch([{before:"function",after:"function"},{before:"false",after:"true"},{before:"false",after:"true"}])).toBe("function result() { return true }")
+  expect(patch([{before:"false",after:"true"},{before:"false",after:"zero"}])).toBeUndefined()
+  expect(patch([{before:"absent",after:"absent"},{before:"false",after:"true"}])).toBeUndefined()
   expect(checkedProposalContent('{"edits":[{"before":"x","after":"y"}]}', "xx", true)).toBeUndefined()
   expect(checkedProposalContent("invalid", source, false)).toBeUndefined()
   expect(checkedProposalContent(JSON.stringify({sourceCode:"def value():\n    return 2\n"}), "old\n", false)).toBe("def value():\n    return 2\n")
@@ -285,4 +289,11 @@ test("only a documented CLI imported by the public test can exercise an unsuppor
   expect(documentedUnsupportedCli(doc,"from item import convert",3)).toBeUndefined()
   expect(documentedUnsupportedCli({spec:doc.spec.replace("Reject unsupported versions.","")},"from item import convert",4)).toBeUndefined()
   expect(JSON.stringify(checkedProposalSchema(true,["    return 1"]))).toContain('"enum":["    return 1"]')
+})
+
+test("failure replay anchors only observed lines of the named public CLI", () => {
+  const trace = "Expected rejection. Diagnostic replay of check.py: <module>:11 -> run:3 -> run:4 (return) -> <module>:11 (return)\n"
+  expect([...publicTraceLines("/work/check.py",trace)!]).toEqual([11,3,4])
+  expect(publicTraceLines("/work/other.py",trace)).toBeUndefined()
+  expect(exactSourceAnchors("first()\n    second()\nthird()",new Set([2]))).toEqual(["    second()"])
 })

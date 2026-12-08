@@ -8,7 +8,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { publicTraceLines, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -2840,7 +2840,8 @@ export const layer = Layer.effect(
                 return "continue" as const
               }
               const diagnosis = sourceDiagnoses.get(diagnosisKey)
-              const anchors = !draft && hasCandidate && (rejectedSource || fault) ? exactSourceAnchors(current.content!,fault) : undefined
+              const trace = publicTraceLines(rewrite,checkDiagnostic ?? "")
+              const anchors = !draft && hasCandidate && (rejectedSource || fault || trace) ? exactSourceAnchors(current.content!,trace ?? fault) : undefined
               const anchorInput = anchors && JSON.stringify({request:taskText,publicReferences:repairContext.context,
                 file:path.relative(ctx.directory,rewrite),currentSource:numbered,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
                 lastRejected:rejectedSource || undefined,instruction:"Select the exact existing statement that causes this observed failure. Its before text must be one of the supplied source anchors. Replace it with the smallest working change. Keep indentation and retain any needed neighboring context."})
@@ -2860,6 +2861,11 @@ export const layer = Layer.effect(
               if (answer !== "compact" && handle.message.finish === "stop" && content) {
                 checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
                 return "continue" as const
+              }
+              if (checkedTree && !draft) {
+                const response = visibleText(parts).slice(0,1200)
+                rejectedSources.set(checkedTree + rewrite, "The last response produced no applicable source change. An unchanged replacement cannot fix the public failure. " +
+                  "Use one exact existing anchor and give it different corrected source. Previous response: " + response)
               }
               const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
               if (route.fail("incomplete checked source proposal at " + checkedTree) === "stalled") {
@@ -2991,7 +2997,7 @@ export const layer = Layer.effect(
                 checkDiagnostic = undefined
                 actionRetry = "The supplied public check passed on the current files. Review the original requirements and report the result, or finish any remaining implementation requirement."
               } else {
-                checkDiagnostic = (instrument ? "The unchanged public command failed with UndefinedBehaviorSanitizer enabled.\n" : sqlCheck ? "The public data failed a documented database schema requirement.\n" : "") + testPart.state.output.slice(-3600)
+                checkDiagnostic = (instrument ? "The unchanged public command failed with UndefinedBehaviorSanitizer enabled.\n" : sqlCheck ? "The unchanged registered unittest passed on this source. Preserve its successful cases. The documented target database version is " + sqlCheck.version + (sqlCheck.unsupportedCli ? ". Preserve that supported version while the documented CLI rejects unsupported version " + sqlCheck.unsupportedCli.version : "") + ". Supplemental public verification failed.\n" : "") + testPart.state.output.slice(-3600)
                 const failedCases = !instrument && !sqlCheck ? publicUnitFailures(testPart.state.output) : undefined
                 if (failedCases) checkDiagnostic = "Failing public cases (all other executed cases passed): " + failedCases.join(", ") + "\\n" + checkDiagnostic
                 actionRetry = (checkedExit === 0 ? "The starter already passed its public check. Complete the requested implementation." :
@@ -3009,7 +3015,7 @@ export const layer = Layer.effect(
                       rewriteFile = file
                       const phase = nativePublicPhase(ctx.directory, file, testPart.state.output, immutableInputs ?? {})
                       const baselinePassed = !!instrument || !!sqlCheck
-                      if ((failedCases || phase || baselinePassed) && latestMutation?.tool === "write" && latestMutation.state.status === "completed") {
+                      if ((failedCases || phase || baselinePassed || bestPublic.get(file)?.baselinePassed) && latestMutation?.tool === "write" && latestMutation.state.status === "completed") {
                         const {content,expectedSourceHash} = latestMutation.state.input
                         const candidate = yield* Effect.promise(() => captureFile(ctx.directory, relative, false).catch(() => undefined))
                         if (candidate?.file && candidate.content && candidate.content === content && candidate.content.length <= 64000 &&
