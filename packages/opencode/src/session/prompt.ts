@@ -2677,8 +2677,7 @@ export const layer = Layer.effect(
           const sqlEvidence = allowedTest && lastEdit && checkedExit === 0 && lastCheckEdit === testKey && immutableInputs
             ? sqliteRequirements(ctx.directory, allowedTest, turnTools, immutableInputs) : undefined
           const sqlCheck = sqlEvidence && schemaPlan && lastSchemaEdit !== testKey ? schemaPlan : undefined
-          const shouldTest = allowedTest && (instrument || sqlCheck || (testKey !== lastCheckEdit && testAttempts < 16)) &&
-            (lastEdit || turnTools.some(part => part.tool === "read" && part.state.status === "completed"))
+          const shouldTest = allowedTest && (instrument || sqlCheck || (testKey !== lastCheckEdit && testAttempts < 16))
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
           const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localBuild = localTest ?? (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
@@ -3059,7 +3058,7 @@ export const layer = Layer.effect(
               }
               const rejected = parts.findLast(p => p.type === "tool" && ["edit", "edit_lines", "write"].includes(p.tool) &&
                 p.state.status === "error" && !p.state.metadata?.permissionDecision &&
-                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed complete Python source contains only|Proposed write contains only)/i.test(p.state.error))
+                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed complete Python source contains only|Proposed C source ends before|Proposed write contains only)/i.test(p.state.error))
               if (rejected?.type === "tool" && rejected.state.status === "error" && typeof rejected.state.input.filePath === "string") {
                 const target = path.resolve(ctx.directory, rejected.state.input.filePath)
                 const relative = path.relative(ctx.directory, target)

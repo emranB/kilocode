@@ -1,5 +1,5 @@
 import { sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
-import { cFunctionFragment } from "@/kilocode/sovereign/module-fragment"
+import { inspectCModule } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
@@ -168,9 +168,9 @@ test.skipIf(process.platform !== "linux")("verified Python repairs preserve a pa
 test("a proposed standalone C function is identified against the previous module", async () => {
   const original = '#include "units.h"\nvoid reset(int *p) { *p = 0; }\nint value(int input) { return input; }\n'
   const proposed = "int value(int input) { return input + 1; }\n"
-  expect(await cFunctionFragment("units.c", original, proposed)).toEqual({name:"value", start:3, end:3})
-  expect(await cFunctionFragment("units.c", original, original.replace("return input;", "return input + 1;"))).toBeUndefined()
-  expect(await cFunctionFragment("units.c", original, "int new_value(void) { return 0; }")).toBeUndefined()
+  expect(await inspectCModule("units.c", original, proposed)).toEqual({kind:"fragment",name:"value", start:3, end:3})
+  expect(await inspectCModule("units.c", original, original.replace("return input;", "return input + 1;"))).toBeUndefined()
+  expect(await inspectCModule("units.c", original, "int new_value(void) { return 0; }")).toBeUndefined()
 })
 
 test("a checked proposal sees current complete native reads without rejected or stale candidates", () => {
@@ -257,4 +257,11 @@ test("only complete public unittest reports can establish a regression across na
   expect(publicRegression(["a"],["a","b"])).toBe(true)
   expect(publicRegression(["a"],["b","c"])).toBe(false)
   expect(publicRegression(["a","b"],["a","b"])).toBe(false)
+})
+
+test("a truncated generated C module keeps its previous parseable source", async () => {
+  const src = '#include "units.h"\nint unit(int x) { return x; }\n'
+  expect(await inspectCModule("units.c",src,'#include "units.h"\nint unit(int x) {\n if (x) {\n // unfinished')).toEqual({kind:"incomplete"})
+  expect(await inspectCModule("units.c",src,src.replace("return x;","/* { */ return x;"))).toBeUndefined()
+  expect(await inspectCModule("units.c",src,src + "#if ENABLED\nint extra() {\n#endif")).toBeUndefined()
 })
