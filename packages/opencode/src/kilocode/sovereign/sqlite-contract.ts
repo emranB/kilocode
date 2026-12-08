@@ -170,10 +170,32 @@ export function tracedVersionDecision(source:string, trace:ReadonlySet<number> |
   }
 }
 
-export function versionDecisionSchema(decision:VersionDecision):JSONSchema7 {
-  return {type:"object",required:["operators"],additionalProperties:false,properties:{operators:{
-    type:"array",minItems:1,maxItems:3,items:{type:"string",enum:integerComparisons.filter(op=>op!==decision.operator)},
-  }}}
+function sourceWithOperator(source:string, decision:VersionDecision, op:IntComparison) {
+  const separator=source.includes("\r\n")?"\r\n":"\n"
+  const lines=source.split(separator)
+  if (lines[decision.line-1]!==decision.prefix+decision.operator+decision.suffix) return
+  lines[decision.line-1]=decision.prefix+op+decision.suffix
+  return lines.join(separator)
+}
+
+export function versionDecisionGroups(source:string, decision:VersionDecision, seen:ReadonlySet<string>):IntComparison[][] {
+  const remaining=integerComparisons.filter(op=>{
+    const next=op!==decision.operator && sourceWithOperator(source,decision,op)
+    return next && !seen.has(next)
+  })
+  if (!remaining.length) return []
+  const count=Math.min(remaining.length,3)
+  const groups:IntComparison[][]=[]
+  const add=(selected:IntComparison[])=>{
+    if (selected.length===count) {groups.push(selected);return}
+    for (const op of remaining) if (!selected.includes(op)) add([...selected,op])
+  }
+  add([])
+  return groups
+}
+
+export function versionDecisionSchema(groups:IntComparison[][]):JSONSchema7 {
+  return {type:"object",required:["operators"],additionalProperties:false,properties:{operators:{type:"array",enum:groups}}}
 }
 
 export function versionDecisionExamples(decision:VersionDecision, plan:SqliteSchemaPlan) {
@@ -184,19 +206,11 @@ export function versionDecisionExamples(decision:VersionDecision, plan:SqliteSch
     instruction:"Choose up to three distinct replacement comparison operators for this executed guard. Select the operator that returns normally for the documented no-op and lets unsupported versions reach the following rejection. The original migration must continue for older supported versions. The host tests each choice; no other statement changes."}
 }
 
-export function proposedVersionDecisions(response:string,source:string,decision:VersionDecision,seen:Set<string>) {
+export function proposedVersionDecisions(response:string,source:string,decision:VersionDecision,groups:IntComparison[][]) {
   let value
   try{value=JSON.parse(response)}catch{return []}
-  if (!Array.isArray(value?.operators) || !value.operators.length || value.operators.length>3) return []
-  const separator=source.includes("\r\n")?"\r\n":"\n"
-  const result=new Set<string>()
-  for (const op of value.operators) {
-    if (!integerComparisons.includes(op) || op===decision.operator) continue
-    const lines=source.split(separator)
-    if (lines[decision.line-1]!==decision.prefix+decision.operator+decision.suffix) return []
-    lines[decision.line-1]=decision.prefix+op+decision.suffix
-    const next=lines.join(separator)
-    if (!seen.has(next)) result.add(next)
-  }
-  return [...result]
+  const group=groups.find(group=>Array.isArray(value?.operators) && value.operators.length===group.length &&
+    group.every((op,index)=>op===value.operators[index]))
+  if (!group) return []
+  return group.map(op=>sourceWithOperator(source,decision,op)).filter((next):next is string=>!!next)
 }

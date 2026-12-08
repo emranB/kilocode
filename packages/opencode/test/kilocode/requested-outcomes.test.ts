@@ -1,4 +1,4 @@
-import { tracedVersionDecision, proposedVersionDecisions, versionDecisionSchema, versionDecisionExamples, sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
+import { tracedVersionDecision, versionDecisionGroups, proposedVersionDecisions, versionDecisionSchema, versionDecisionExamples, sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
@@ -417,9 +417,18 @@ test("an executed return guard comparing a stored version permits only model-sel
   const guard=tracedVersionDecision(src,new Set([2,3,4]),failure,plan)!
   expect(guard.line).toBe(3)
   expect(versionDecisionExamples(guard,plan).cases?.[1].branches["=="]).toBe("continue past this guard")
-  expect(JSON.stringify(versionDecisionSchema(guard))).toContain("operators")
-  expect(proposedVersionDecisions('{"operators":[">=","==","=="]}',src,guard,new Set())).toEqual([src.replace(">=","==")])
-  expect(proposedVersionDecisions('{"operators":["raise RuntimeError()"]}',src,guard,new Set())).toEqual([])
+  const groups=versionDecisionGroups(src,guard,new Set())
+  expect(groups).toHaveLength(60)
+  expect(JSON.stringify(versionDecisionSchema(groups))).toContain("operators")
+  const checked=proposedVersionDecisions('{"operators":["<=",">","!="]}',src,guard,groups)
+  expect(checked).toHaveLength(3)
+  expect(checked[0]).toBe(src.replace(">=","<="))
+  expect(proposedVersionDecisions('{"operators":[">",">",">"]}',src,guard,groups)).toEqual([])
+  expect(proposedVersionDecisions('{"operators":["raise RuntimeError()"]}',src,guard,groups)).toEqual([])
+  const remaining=versionDecisionGroups(src,guard,new Set(checked))
+  expect(remaining).toHaveLength(2)
+  expect(remaining).toContainEqual(["<","=="])
+  expect(proposedVersionDecisions('{"operators":["<","=="]}',src,guard,remaining)).toContain(src.replace(">=","=="))
   expect(tracedVersionDecision(src,new Set([2,3]),failure,plan)).toBeUndefined()
   expect(tracedVersionDecision(src.replace("PRAGMA user_version","SELECT count(*) FROM items"),new Set([2,3,4]),failure,plan)).toBeUndefined()
 })
