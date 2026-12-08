@@ -1,3 +1,4 @@
+import { nativeFunctionScope, nativeBodyAlternatives, type NativeFunctionScope } from "@/kilocode/sovereign/module-fragment"
 import { registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
 import { receipt } from "@/kilocode/session/local-read" // kilocode_change
 import { intent, readable, removal } from "@/kilocode/sovereign/filesystem" // kilocode_change
@@ -1723,7 +1724,7 @@ export const layer = Layer.effect(
       const failedProposals = new Map<string,string>()
       let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations} | undefined
       const tracedBranches = new Map<string,Set<number>>()
-      let nativeFailure: {tree:string;file:string;source:string;sites:ReadonlySet<number>} | undefined
+      let nativeFailure: {tree:string;file:string;source:string;sites:ReadonlySet<number>;scope?:NativeFunctionScope} | undefined
       let privateCheck: {token:string;tree:string;file:string;sha:string;source:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
       const privateChecks = new Map<string,number>()
       const privateSources = new Map<string,Set<string>>()
@@ -2852,7 +2853,8 @@ export const layer = Layer.effect(
               const normalizedCheck = checkDiagnostic && publicCheckText(ctx.directory,checkDiagnostic)
               const nativeSites = nativeFailure && nativeFailure.tree === checkedTree && nativeFailure.file === rewrite && nativeFailure.source === current.content
                 ? nativeFailure.sites : undefined
-              const trace = publicTraceLines(rewrite,checkDiagnostic ?? "",cliFunctions) ?? nativeSites
+              const nativeScope = nativeSites ? nativeFailure?.scope : undefined
+              const trace = publicTraceLines(rewrite,checkDiagnostic ?? "",cliFunctions) ?? nativeScope?.lines ?? nativeSites
               const cases = trace && !nativeSites ? publicVersionCases(schemaPlan) : undefined
               const missingException = hasCandidate && checkDiagnostic?.includes("not raised") && rewrite.endsWith(".py")
                 ? unmetPublicExceptions(ctx.directory,checkDiagnostic,immutableInputs ?? {}) : undefined
@@ -2891,6 +2893,11 @@ export const layer = Layer.effect(
               const diagnosisFocus = proof?.failures && diagnosis?.lines.length ? new Set(diagnosis.lines.flatMap(line=>[line-1,line,line+1])) : undefined
               const anchors = !completeCandidate && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus)) ? exactSourceAnchors(current.content!,trace ?? fault ?? (traced && branchExits ? branchExits : branchExits ? new Set([...branchExits,...(diagnosisFocus ?? [])]) : diagnosisFocus)) : undefined
               const comparison = !!(repeat && anchors?.length && proof && immutableInputs && allowedTest && comparisons < (versionDecision ? 6 : 4) && (privateChecks.get(proof.tree) ?? 0)<2)
+              const bodyComparison = comparison ? nativeScope : undefined
+              const bodyInput = bodyComparison && JSON.stringify({request:taskText,publicReferences:repairContext.context,
+                sourceFile:path.relative(ctx.directory,rewrite),currentSource:observedSource,executedExceptionLines:[...nativeSites!],
+                enclosingConditionalLines:bodyComparison.guards,latestPublicCheck:normalizedCheck,diagnosis,
+                instruction:"Produce up to three distinct complete replacement bodies for this one C++ function. Include the outer braces. Its signature, helpers and every other function stay fixed. For each branch trace when the documented calls succeed and when they must reject. Check loop progress, ordering and every output case against the public requirements. Supply actual implementation code; the host verifies each complete proposal separately."})
               const decisionInput = comparison && versionDecision && decisionGroups?.length && proof?.sqliteSchema ? JSON.stringify({
                 sourceFile:path.relative(ctx.directory,rewrite),executedCode:observedSource,publicFailure:normalizedCheck,
                 documentedBehavior:versionDecisionExamples(versionDecision,proof.sqliteSchema),
@@ -2913,8 +2920,8 @@ export const layer = Layer.effect(
               checkedProposals.set(rewrite, attempt + 1)
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory,decisionInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + (rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : "")))) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
-                scopedEditSchema: comparison ? (decisionGroups?.length ? versionDecisionSchema(decisionGroups) : alternativePatchSchema(anchors!)) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(!!anchors || patchCurrent, anchors),
+                messages: [{ role: "user", content: publicCheckText(ctx.directory,bodyInput ?? decisionInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + (rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : "")))) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? (decisionGroups?.length ? versionDecisionSchema(decisionGroups) : alternativePatchSchema(anchors!)) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(!!anchors || patchCurrent, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
@@ -2924,7 +2931,7 @@ export const layer = Layer.effect(
                 const seen = privateSources.get(proof.tree) ?? new Set<string>()
                 privateSources.set(proof.tree,seen)
                 const contents = answer !== "compact" && handle.message.finish === "stop" ?
-                  (versionDecision && decisionGroups?.length ? proposedVersionDecisions(visibleText(parts),current.content!,versionDecision,decisionGroups) : distinctPatches(visibleText(parts),current.content!,anchors,seen)).filter(content=>!failedProposals.has(JSON.stringify([checkedTree,rewrite,content]))) : []
+                  (bodyComparison ? yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen)) : versionDecision && decisionGroups?.length ? proposedVersionDecisions(visibleText(parts),current.content!,versionDecision,decisionGroups) : distinctPatches(visibleText(parts),current.content!,anchors,seen)).filter(content=>!failedProposals.has(JSON.stringify([checkedTree,rewrite,content]))) : []
                 for (const source of contents) seen.add(source)
                 const relative = path.relative(ctx.directory,rewrite)
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
@@ -3179,7 +3186,8 @@ export const layer = Layer.effect(
                         if (candidate?.file && candidate.content && candidate.content === content && candidate.content.length <= 64000 &&
                             typeof expectedSourceHash === "string") {
                           if (sites && phase === "runtime") {
-                            nativeFailure = {tree:after,file,source:candidate.content,sites}
+                            const scope = yield* Effect.promise(() => nativeFunctionScope(file,candidate.content!,sites).catch(() => undefined))
+                            nativeFailure = {tree:after,file,source:candidate.content,sites,scope}
                             supplementalProof = {tree:after,passed:[]}
                           }
                           const last = checkedSourceLineage.get(file)

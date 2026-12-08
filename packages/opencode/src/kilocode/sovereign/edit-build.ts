@@ -260,6 +260,12 @@ export function checkedRegionContent(source: string, response: string, file?: st
         nonempty.some(line => line[stub[1].length] && !/\s/.test(line[stub[1].length]))) {
       body.unshift(selected[0])
     }
+    // A model may select the stub and its outer closing brace but supply just
+    // an indented body. Retain that scope delimiter when no replacement line closes it.
+    const nativeEnd = file && /\.(?:cc|cpp|cxx)$/.test(file) && selected.length === 2 &&
+      /^\s*throw\s+.*;\s*$/.test(selected[0]) && /^([ \t]*)}\s*$/.exec(selected[1])
+    if (nativeEnd && nonempty.length && nonempty.every(line =>
+      line.startsWith(nativeEnd[1]) && /^[ \t]/.test(line.slice(nativeEnd[1].length)))) body.push(selected[1])
     lines.splice(region.startLine-1,region.endLine-region.startLine+1,...body)
   }
   const next = lines.join(sep)

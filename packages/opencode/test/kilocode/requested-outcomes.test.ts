@@ -1,5 +1,5 @@
 import { tracedVersionDecision, versionDecisionGroups, proposedVersionDecisions, versionDecisionSchema, versionDecisionExamples, sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
-import { inspectCModule } from "@/kilocode/sovereign/module-fragment"
+import { inspectCModule, nativeFunctionScope, nativeBodyAlternatives } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
@@ -446,4 +446,18 @@ test("native exceptions identify executed throw sites only with a pinned public 
   const mixed = failure + "\nCheck failed at /w/check.py:12: expected\n/w/unit.cpp:6:9: error: undeclared"
   expect(nativeExceptionLines("/w","/w/unit.cpp",mixed,pinned,source)).toBeUndefined()
   expect(nativePublicPhase("/w","/w/unit.cpp",mixed,pinned,sites)).toBe("compiler")
+})
+
+test("C++ replacements retain a selected stub's outer brace and bind alternatives to its function", async () => {
+  const text = 'void previous() {}\nint convert(bool flag) {\n  if (!flag) {\n    throw std::runtime_error("Bad value");\n  }\n  return 4;\n}\nvoid later() {}\n'
+  const scope = await nativeFunctionScope("unit.cpp",text,new Set([4]))
+  expect(scope?.guards).toEqual([3])
+  expect(scope?.lines.has(1)).toBe(false)
+  const fixed = "{\n  if (flag) throw std::runtime_error(\"Bad value\");\n  return 4;\n}"
+  expect(await nativeBodyAlternatives("unit.cpp",text,scope!,JSON.stringify({bodies:[fixed,fixed,"{} void extra() {}"]}),new Set()))
+    .toEqual(["void previous() {}\nint convert(bool flag) "+fixed+"\nvoid later() {}\n"])
+  const stub = 'void run() {\n  throw std::runtime_error("implement me");\n}\n'
+  const edit = (body:string) => JSON.stringify({regions:[{startLine:2,endLine:3,sourceCode:body}]})
+  expect(checkedRegionContent(stub,edit("  if (ok) {\n    work();\n  }"),"unit.cpp")).toBe('void run() {\n  if (ok) {\n    work();\n  }\n}\n')
+  expect(checkedRegionContent(stub,edit("  work();\n}"),"unit.cpp")).toBe('void run() {\n  work();\n}\n')
 })
