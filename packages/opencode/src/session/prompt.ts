@@ -7,7 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { checkedProposalContent, checkedProposalSchema, checkedRepairContext, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1717,6 +1717,7 @@ export const layer = Layer.effect(
       let checkDiagnostic: string | undefined
       let testAttempts = 0
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
+      const publicReads = new Set<string>()
       const checkedProposals = new Map<string, number>()
       let rewriteFile: string | undefined
       let rewriteTries = 0
@@ -2676,7 +2677,29 @@ export const layer = Layer.effect(
           if (fieldSearch) probed.add(outcomeProbeKey(fieldSearch.input.pattern, turnTools))
           const outcomeStatus = unresolved.length ? "Requested outcomes at this checkpoint:\n" + outcomeGuidance(findings) +
             "\nUse the source location or locate the responsible artifact, compare the whole requested value, and correct each pending outcome before finishing." : undefined
-          const retryWrite = allowedTest && checkedExit !== 0 && rewriteFile && tools.write && !localBuild &&
+          let publicRead: { id: string; input: { filePath: string } } | undefined
+          if (allowedTest && checkedTree && checkedExit !== 0 && !lastEdit && !localBuild && tools.read && immutableInputs && !rewriteFile) {
+            const paths = publicSourcePaths(ctx.directory, [taskText, allowedTest, checkDiagnostic].join("\n"), turnTools, immutableInputs)
+            const editable: string[] = []
+            for (const file of paths) {
+              const absolute = path.join(ctx.directory, file)
+              if (!canReadDeclaration(absolute)) continue
+              const known = turnTools.some(part => part.tool === "read" && part.state.status === "completed" &&
+                typeof part.state.input.filePath === "string" && path.resolve(ctx.directory, part.state.input.filePath) === absolute)
+              if (!known) {
+                if (publicReads.has(file) || publicReads.size >= 12) continue
+                publicReads.add(file)
+                const existing = yield* Effect.promise(() => captureFile(ctx.directory, file, false).catch(() => undefined))
+                if (!existing?.file || existing.content === null || existing.content.length > 16000 ||
+                    (immutableInputs[file] && immutableInputs[file] !== existing.file.sha)) continue
+                publicRead = { id: ulid(), input: { filePath: absolute } }
+                break
+              }
+              if (!immutableInputs[file] && Permission.evaluate("edit", file, agent.permission, session.permission ?? []).action === "allow") editable.push(absolute)
+            }
+            if (!publicRead && editable.length === 1) rewriteFile = editable[0]
+          }
+          const retryWrite = allowedTest && !publicRead && checkedExit !== 0 && rewriteFile && tools.write && !localBuild &&
             !KiloSessionPromptQueue.hasFollowup(sessionID) ? rewriteFile : undefined
           const repairContext = retryWrite ? checkedRepairContext(ctx.directory, retryWrite, turnTools,
             Math.min(16000, Math.floor(model.limit.context / 2))) : undefined
@@ -2693,7 +2716,7 @@ export const layer = Layer.effect(
             "Original user request:\n" + taskText,
             repairContext.context,
             patchCurrent ? "Current source " + rewrite + "\n" + repairContext.source :
-              "Originally observed source and public interface for " + rewrite + "\n" + initialSource,
+              (repairContext.original !== undefined ? "Originally observed source and public interface for " : "Current source for ") + rewrite + "\n" + initialSource,
             "Latest public test of the current failed implementation:\n" + checkDiagnostic,
             patchCurrent ? "Correct the reported behavior with one to four small exact edits of the current source. Copy each before string literally and supply its replacement after string." :
               "Implement the documented contract from the original interface and public examples. Write a concise complete implementation. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Return complete source in the content field.",
@@ -2756,8 +2779,8 @@ export const layer = Layer.effect(
             const current = yield* Effect.promise(() => captureFile(ctx.directory, path.relative(ctx.directory, rewrite), false).catch(() => undefined))
             if (current?.file && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
               checkedProposals.set(rewrite, attempt + 1)
-              const answer = yield* handle.process({ recoveryThinking, agent, sessionID, model, user: { ...lastUser, model: selection },
-                permission: KiloSessionPrompt.guardPermissions({ agent, session }), system, tools: {},
+              const answer = yield* handle.process({ recoveryThinking, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
+                permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...system, "This is an internal code proposal stage. The field content must contain the literal bytes of a source file, never a report, markdown, explanation or summary. The host separately runs all tools and verification."], tools: {},
                 messages: [{ role: "user", content: focusedInput + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
                 scopedEditSchema: checkedProposalSchema(patchCurrent),
               })
@@ -2827,8 +2850,8 @@ export const layer = Layer.effect(
             localGrep: fieldSearch,
             localGlob: lookup || (search ? { id: ulid(), input: search } : undefined),
             localStop: ownedStop ? { callID: ulid(), processID: ownedStop } : undefined,
-            localRead: localBuild ? undefined : requiresSource ? { id: ulid(), input: { filePath: retryWrite! } } : readback ? {id: ulid(), input: {filePath: readback.file}} : promisedRead ? { id: ulid(), input: { filePath: promisedRead } } : directoryCall ? { id: directoryCall, input: { filePath: ctx.directory } } : repairRead ?? reread ??
-              (inspectNoChange && !declared.size ? { id: ulid(), input: { filePath: path.dirname(noChange.file) } } : undefined), // kilocode_change
+            localRead: localBuild ? undefined : publicRead ?? (requiresSource ? { id: ulid(), input: { filePath: retryWrite! } } : readback ? {id: ulid(), input: {filePath: readback.file}} : promisedRead ? { id: ulid(), input: { filePath: promisedRead } } : directoryCall ? { id: directoryCall, input: { filePath: ctx.directory } } : repairRead ?? reread ??
+              (inspectNoChange && !declared.size ? { id: ulid(), input: { filePath: path.dirname(noChange.file) } } : undefined)), // kilocode_change
             holdEditReport: !!previousInvalidTool || (!!noChange && !noChange.verified) || !!ownedStop || !!pending || packageFailures.length > 0 || serviceFailures.length > 0 || unresolved.some(row => row.artifact === "webpage"), // kilocode_change
             system,
             messages: focusedInput ? [{ role: "user", content: focusedInput }] : [

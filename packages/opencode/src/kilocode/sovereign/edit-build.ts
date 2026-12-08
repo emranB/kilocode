@@ -114,3 +114,26 @@ export function checkedProposalContent(response: string, source: string, patch: 
   }
   if (next !== source && next.trim() && next.length <= 256000) return next
 }
+
+// Discover literal local source references in the user's request and the
+// output of its approved test. Only digest-pinned files already read in this
+// turn can contribute further references such as a public header or caller.
+export function publicSourcePaths(root: string, material: string, parts: MessageV2.ToolPart[], pinned: Record<string, string>) {
+  const sources = new Set<string>()
+  const scan = (text: string) => {
+    for (const match of text.replaceAll(root + "/", "").matchAll(/(?<![\w./-])(?:[\w-]+\/)*[\w-]+\.(?:[cm]?[jt]sx?|py|[ch](?:pp|xx)?|rs|go|java|rb|sql|md)\b/gi)) {
+      const file = match[0]
+      if (sources.size < 32 && !file.split("/").some(component => component === ".." || component.startsWith("."))) sources.add(file)
+    }
+  }
+  scan(material)
+  for (const part of parts) {
+    if (part.tool !== "read" || part.state.status !== "completed" || typeof part.state.input.filePath !== "string") continue
+    const relative = path.relative(root, path.resolve(root, part.state.input.filePath))
+    const display = part.state.metadata.display
+    if (!sources.has(relative) || !pinned[relative] || display?.sourceHash !== pinned[relative] ||
+        display.type !== "file" || typeof display.text !== "string") continue
+    scan(display.text.slice(0, 16000))
+  }
+  return [...sources]
+}

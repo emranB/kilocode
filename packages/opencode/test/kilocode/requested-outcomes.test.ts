@@ -3,7 +3,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { checkedProposalContent, checkedRepairContext, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { checkedProposalContent, checkedRepairContext, publicSourcePaths, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -192,4 +192,13 @@ test("a source-bound checked correction is atomic, exact and may preserve the re
   expect(patch([{before:"false",after:"true"},{before:"absent",after:""}])).toBeUndefined()
   expect(checkedProposalContent('{"edits":[{"before":"x","after":"y"}]}', "xx", true)).toBeUndefined()
   expect(checkedProposalContent("invalid", source, false)).toBeUndefined()
+})
+
+test("initial checked repair follows only project source paths and matching native receipts", () => {
+  const doc = read("guide.md", "")
+  if (doc.state.status !== "completed") throw new Error("fixture")
+  doc.state.metadata = { display: {type:"file", sourceHash:"doc", text:"Implement units.c with units.h and skip ../sibling.py"} }
+  const material = "Read guide.md. " + cwd + "/checks/public.c:9. Outside /etc/private.py"
+  expect(publicSourcePaths(cwd, material, [doc], {"guide.md":"doc"})).toEqual(["guide.md","checks/public.c","units.c","units.h"])
+  expect(publicSourcePaths(cwd, material, [doc], {"guide.md":"changed"})).toEqual(["guide.md","checks/public.c"])
 })
