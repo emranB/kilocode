@@ -8,7 +8,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1724,6 +1724,8 @@ export const layer = Layer.effect(
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
+      const bestPublic = new Map<string, {cases:string[]; source:string}>()
+      const rejectedSources = new Map<string, string>()
       const sourceDiagnoses = new Map<string, ReturnType<typeof checkedDiagnosis>>()
       const checkedProposals = new Map<string, number>()
       let rewriteFile: string | undefined
@@ -2722,16 +2724,18 @@ export const layer = Layer.effect(
           const rewriteGuidance = rewrite && "Use the native write tool to replace the ENTIRE file " + rewrite +
             ". Provide complete source including imports, entry points and unchanged definitions. Implement all requested behavior and preserve the public interface. Review your solution against each requirement and test before submitting."
           const attempt = rewrite ? checkedProposals.get(rewrite) ?? 0 : 0
-          const patchCurrent = attempt % 3 === 1
+          const rejectedSource = rewrite && checkedTree ? rejectedSources.get(checkedTree + rewrite) : undefined
+          const patchCurrent = !!rejectedSource || attempt % 3 === 1
           const initialSource = repairContext?.original ?? repairContext?.source
           const focusedInput = rewrite && repairContext?.content && [
             "Original user request:\n" + taskText,
             repairContext.context,
             patchCurrent ? "Current source " + rewrite + "\n" + repairContext.source :
               (repairContext.original !== undefined ? "Originally observed source and public interface for " : "Current source for ") + rewrite + "\n" + initialSource,
+            rejectedSource && "An earlier change on this source was rejected. Use exact, unique before/after strings to fix the cause directly on the current source. Discard the invalid draft.\n" + rejectedSource,
             "Latest public test of the current failed implementation:\n" + checkDiagnostic,
             patchCurrent ? "Correct the reported behavior with one to four small exact edits of the current source. Copy each before string literally and supply its replacement after string." :
-              "Implement the documented contract from the original interface and public examples. Write a concise complete implementation. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Return the entire source file in the sourceCode field. Use the actual public API calls and inputs shown in the reference files.",
+              "Implement the documented contract from the original interface and public examples. Write concise executable code. Omit commentary. Check that all statements, functions and delimiters are complete before ending the file. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Return the entire source file in the sourceCode field. Use the actual public API calls and inputs shown in the reference files.",
           ].filter(Boolean).join("\n\n")
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
@@ -2831,10 +2835,10 @@ export const layer = Layer.effect(
                 return "continue" as const
               }
               const diagnosis = sourceDiagnoses.get(diagnosisKey)
-              const localRegions = !draft && hasCandidate && (diagnosis || fault) && attempt % 5 !== 4
+              const localRegions = !draft && !rejectedSource && hasCandidate && (diagnosis || fault) && attempt % 5 !== 4
               const regionInput = localRegions ? JSON.stringify({request:taskText,publicReferences:repairContext.context,
                 file:path.relative(ctx.directory,rewrite),source:numbered,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
-                instruction:"Repair the cause using the current implementation. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
+                instruction:"Repair the first failing public case with the smallest change that corrects its cause. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
               checkedProposals.set(rewrite, attempt + 1)
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...system, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program."], tools: {},
@@ -2979,6 +2983,8 @@ export const layer = Layer.effect(
                 actionRetry = "The supplied public check passed on the current files. Review the original requirements and report the result, or finish any remaining implementation requirement."
               } else {
                 checkDiagnostic = (instrument ? "The unchanged public command failed with UndefinedBehaviorSanitizer enabled.\n" : sqlCheck ? "The public data failed a documented database schema requirement.\n" : "") + testPart.state.output.slice(-3600)
+                const failedCases = !instrument && !sqlCheck ? publicUnitFailures(testPart.state.output) : undefined
+                if (failedCases) checkDiagnostic = "Failing public cases (all other executed cases passed): " + failedCases.join(", ") + "\\n" + checkDiagnostic
                 actionRetry = (checkedExit === 0 ? "The starter already passed its public check. Complete the requested implementation." :
                   "The supplied public check failed. Keep its original tests intact. Use the current implementation and the public task description to repair the cause, then verify again.") +
                   "\nCommand: " + allowedTest + "\n" + checkDiagnostic
@@ -2990,7 +2996,21 @@ export const layer = Layer.effect(
                     const relative = path.relative(ctx.directory, file)
                     if (relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) &&
                         !immutableInputs?.[relative] && canReadDeclaration(file) &&
-                        Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") rewriteFile = file
+                        Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
+                      rewriteFile = file
+                      if (failedCases) {
+                        const candidate = yield* Effect.promise(() => captureFile(ctx.directory, relative, false).catch(() => undefined))
+                        if (candidate?.file && candidate.content && candidate.content.length <= 64000) {
+                          const prior = bestPublic.get(file)
+                          if (prior && publicRegression(prior.cases, failedCases) && candidate.content !== prior.source) {
+                            checkedWrite = {filePath:file,content:prior.source,expectedSourceHash:candidate.file.sha}
+                            actionRetry = "Restore the previously checked implementation that passed more of these same public cases."
+                          } else if (!prior || failedCases.every(name => prior.cases.includes(name))) {
+                            bestPublic.set(file,{cases:failedCases,source:candidate.content})
+                          }
+                        }
+                      }
+                    }
                   }
                   const files = [...new Set(mutationFiles(turnTools))].slice(-3).join(", ")
                   actionRetry += "\nRecent edited implementation: " + files +
@@ -3048,7 +3068,8 @@ export const layer = Layer.effect(
                     Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
                   const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
                   const syntax = localWrite && rejected.callID === localWrite.id && /Python syntax error.*? at line (\d+)/i.exec(rejected.state.error)
-                  if (syntax && localWrite && Number(syntax[1]) > 0 && Number(syntax[1]) <= localWrite.input.content.split("\n").length) {
+                  if (localWrite && checkedTree) rejectedSources.set(checkedTree + target, rejected.state.error.slice(0,800))
+                  if (syntax && localWrite && rewriteTries === 0 && Number(syntax[1]) > 0 && Number(syntax[1]) <= localWrite.input.content.split("\n").length) {
                     rejectedDraft = { file: target, hash: localWrite.input.expectedSourceHash, text: localWrite.input.content,
                       line: Number(syntax[1]), error: rejected.state.error.slice(0, 800) }
                   }

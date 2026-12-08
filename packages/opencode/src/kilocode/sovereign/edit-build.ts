@@ -239,3 +239,20 @@ export function checkedRegionContent(source: string, response: string) {
   const next = lines.join(sep)
   if (next !== source && next.trim() && next.length <= 256000) return next
 }
+
+// A complete unittest result names each failed subcase. An incomplete or
+// truncated report cannot establish which public cases were preserved.
+export function publicUnitFailures(output: string): string[] | undefined {
+  const summary = /\nRan (\d+) tests? in [^\n]+\n\s*\nFAILED \(([^)\n]+)\)/.exec(output)
+  if (!summary || Number(summary[1]) < 1) return
+  const counts = summary[2].split(/,\s*/)
+  if (counts.some(count => !/^(?:errors|failures)=\d+$/.test(count))) return
+  const cases = [...output.matchAll(/^(?:ERROR|FAIL): (.+)$/gm)].map(match => match[1].trim())
+  if (!cases.length || cases.length > 64 || cases.some(name => name.length > 600) ||
+      new Set(cases).size !== cases.length || counts.reduce((sum, count) => sum + Number(count.split("=")[1]), 0) !== cases.length) return
+  return cases.sort()
+}
+
+export function publicRegression(best: string[], current: string[]) {
+  return best.length < current.length && best.every(name => current.includes(name))
+}

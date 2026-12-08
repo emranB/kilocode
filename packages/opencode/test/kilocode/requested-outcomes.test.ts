@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -247,4 +247,14 @@ test("SQLite requirement assertions require actual pinned public evidence and on
   guide.state.metadata={display:{sourceHash:"guide",text:docs["guide.md"]}}
   expect(sqliteRequirements(cwd,"python -m unittest public_suite",[module,guide],{"public_suite.py":"module","guide.md":"guide"})?.module).toBe("public_suite")
   expect(sqliteRequirements(cwd,"python -m unittest public_suite",[module,guide],{"public_suite.py":"changed","guide.md":"guide"})).toBeUndefined()
+})
+
+test("only complete public unittest reports can establish a regression across named cases", () => {
+  const summary = "\nRan 2 tests in 0.001s\n\nFAILED (failures=1, errors=1)\n"
+  const report = "FAIL: test_order (Checks) (row=4)\nERROR: test_reject (Checks)\n" + summary
+  expect(publicUnitFailures(report)).toEqual(["test_order (Checks) (row=4)","test_reject (Checks)"])
+  expect(publicUnitFailures("FAIL: test_order (Checks)\n" + summary)).toBeUndefined()
+  expect(publicRegression(["a"],["a","b"])).toBe(true)
+  expect(publicRegression(["a"],["b","c"])).toBe(false)
+  expect(publicRegression(["a","b"],["a","b"])).toBe(false)
 })
