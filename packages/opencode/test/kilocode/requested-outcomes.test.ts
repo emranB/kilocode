@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -348,4 +348,31 @@ test("private comparisons select only distinct checked replacements at the obser
   expect(distinctPatches(alt,source,["x = 1"],new Set())).toEqual(["x = 3\ny = 4\n"])
   expect(distinctPatches(alt,source,["x = 1"],new Set(["x = 3\ny = 4\n"]))).toEqual([])
   expect(JSON.stringify(alternativePatchSchema(["x = 1"]))).toContain('"maxItems":3')
+})
+
+test("region replacement preserves a selected Python stub signature for an indented body", () => {
+  const source = "class Clock:\n    async def tick(self, rate: int) -> int:\n        raise NotImplementedError()\n"
+  const change = (sourceCode:string) => JSON.stringify({regions:[{startLine:2,endLine:3,sourceCode}]})
+  expect(checkedRegionContent(source,change("        return rate + 1"),"clock.py")).toBe(source.replace("raise NotImplementedError()", "return rate + 1"))
+  expect(checkedRegionContent(source,change("    async def tick(self, rate: int) -> int:\n        return rate + 1"),"clock.py")).toBe(source.replace("raise NotImplementedError()", "return rate + 1"))
+  expect(checkedRegionContent(source,change("        return rate + 1"),"clock.txt")).not.toContain("def tick")
+  expect(checkedRegionContent(source.replace("raise NotImplementedError()", "return -1"),change("        return rate + 1"),"clock.py")).not.toContain("def tick")
+})
+
+test("a private unittest candidate can replace an error with an original assertion while preserving every other failing assertion", () => {
+  const output = (first:"ERROR"|"FAIL",line:number,other="self.assertEqual(other, 3)") => [
+    first+": test_one (suite.Probe)", "------", "Traceback (most recent call last):",
+    '  File "/project/suite.py", line 7, in test_one', first==="ERROR"?"    value=get()":"    self.assertEqual(value, 2)",
+    first==="ERROR"?"TypeError: invalid argument":"AssertionError: wrong value",
+    "======", "FAIL: test_two (suite.Probe)", "-----", "Traceback (most recent call last):",
+    '  File "/project/suite.py", line '+line+', in test_two', "    "+other, "AssertionError: wrong value",
+    "-----", "Ran 2 tests in 0.001s", "", first==="ERROR"?"FAILED (errors=1, failures=1)":"FAILED (failures=2)",
+  ].join("\n")
+  const locations=(text:string)=>publicUnitLocations("/project",text,{"suite.py":"pinned"})
+  const initial=locations(output("ERROR",15)),partial=locations(output("FAIL",15))
+  expect(advancedPublicUnit(initial,partial)).toBe(true)
+  expect(advancedPublicUnit(initial,locations(output("FAIL",12)))).toBe(false)
+  expect(advancedPublicUnit(partial,initial)).toBe(false)
+  expect(publicUnitLocations("/project",output("FAIL",15),{})).toBeUndefined()
+  expect(locations(output("FAIL",15,"candidate_code()"))).toBeUndefined()
 })

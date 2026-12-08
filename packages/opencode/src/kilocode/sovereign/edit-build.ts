@@ -228,7 +228,7 @@ export function checkedRegionsSchema(count: number): JSONSchema7 {
   }}}}
 }
 
-export function checkedRegionContent(source: string, response: string) {
+export function checkedRegionContent(source: string, response: string, file?: string) {
   let value
   try { value = JSON.parse(response) } catch { return }
   if (!Array.isArray(value?.regions) || !value.regions.length || value.regions.length > 4) return
@@ -241,7 +241,20 @@ export function checkedRegionContent(source: string, response: string) {
         typeof region.sourceCode !== "string" || region.sourceCode.length > 32000) return
     upper = region.startLine
     const replacement = region.sourceCode.replace(/\r?\n$/, "")
-    lines.splice(region.startLine-1,region.endLine-region.startLine+1,...(replacement ? replacement.split(/\r?\n/) : []))
+    const body: string[] = replacement ? replacement.split(/\r?\n/) : []
+    const selected = lines.slice(region.startLine-1,region.endLine)
+    // Keep a Python function declaration when the selected stub spans both
+    // the signature and body, but the replacement consists solely of a body.
+    const signature = file?.endsWith(".py") && selected.length === 2 &&
+      /^([ \t]*)(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(.*\)\s*(?:->\s*[^:]+)?\s*:\s*$/.exec(selected[0])
+    const stub = signature && /^([ \t]+)(?:pass|\.\.\.|raise\s+NotImplementedError(?:\(.*\))?)\s*$/.exec(selected[1])
+    const nonempty = body.filter(line => line.trim())
+    if (stub && stub[1].length > signature[1].length && nonempty.length &&
+        nonempty.every(line => line.startsWith(stub[1])) &&
+        nonempty.some(line => line[stub[1].length] && !/\s/.test(line[stub[1].length]))) {
+      body.unshift(selected[0])
+    }
+    lines.splice(region.startLine-1,region.endLine-region.startLine+1,...body)
   }
   const next = lines.join(sep)
   if (next !== source && next.trim() && next.length <= 256000) return next
@@ -258,6 +271,40 @@ export function publicUnitFailures(output: string): string[] | undefined {
   if (!cases.length || cases.length > 64 || cases.some(name => name.length > 600) ||
       new Set(cases).size !== cases.length || counts.reduce((sum, count) => sum + Number(count.split("=")[1]), 0) !== cases.length) return
   return cases.sort()
+}
+
+export type PublicUnitLocations = Record<string, {kind: "ERROR" | "FAIL"; file: string; line: number}>
+export function publicUnitLocations(root: string, output: string, immutable: Record<string,string>): PublicUnitLocations | undefined {
+  const cases = publicUnitFailures(output)
+  if (!cases) return
+  const locations: PublicUnitLocations = Object.create(null)
+  const groups = output.split(/^(?=(?:ERROR|FAIL): )/m).filter(group => /^(?:ERROR|FAIL): /.test(group))
+  for (const group of groups) {
+    const header = /^(ERROR|FAIL): ([^\n]+)\n/.exec(group)
+    if (!header) return
+    const name = header[2].trim()
+    const method = /^([A-Za-z_]\w*) \(/.exec(name)?.[1]
+    if (!method) return
+    const trace = [...group.matchAll(/^  File "([^"\n]+)", line (\d+), in ([A-Za-z_]\w*)\n([^\n]*)/gm)]
+      .find(match => match[3] === method && path.isAbsolute(match[1]) && Object.hasOwn(immutable,path.relative(root,match[1])))
+    if (!trace) return
+    if (header[1] === "FAIL" && (!/^\s*(?:self\.assert\w*\(|with self\.assert\w*\(|assert\s)/.test(trace[4]) ||
+        !/^AssertionError(?:$|:)/m.test(group))) return
+    locations[name] = {kind:header[1] as "FAIL" | "ERROR",file:path.relative(root,trace[1]),line:Number(trace[2])}
+  }
+  if (cases.every(name => Object.hasOwn(locations,name))) return locations
+}
+
+export function advancedPublicUnit(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
+  if (!previous || !current || Object.keys(previous).length !== Object.keys(current).length) return false
+  let advance = false
+  for (const [name, from] of Object.entries(previous)) {
+    const to = current[name]
+    if (!to || to.file !== from.file) return false
+    if (from.kind === "ERROR" && to.kind === "FAIL") advance = true
+    else if (to.kind !== from.kind || to.line !== from.line) return false
+  }
+  return advance
 }
 
 export function publicRegression(best: string[], current: string[]) {

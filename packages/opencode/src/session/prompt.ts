@@ -9,7 +9,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativePublicPhase, advancedPublicUnit, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1721,7 +1721,7 @@ export const layer = Layer.effect(
       let lastSchemaEdit: string | undefined
       let lastInstrumentedEdit: string | undefined
       const failedProposals = new Map<string,string>()
-      let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[]} | undefined
+      let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations} | undefined
       let privateCheck: {token:string;tree:string;file:string;sha:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
       const privateChecks = new Map<string,number>()
       const privateSources = new Map<string,Set<string>>()
@@ -1733,7 +1733,7 @@ export const layer = Layer.effect(
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
-      const bestPublic = new Map<string, {cases?:string[]; runtime:boolean; baselinePassed:boolean; supplemental?:string[]; source:string; tree:string}>()
+      const bestPublic = new Map<string, {cases?:string[]; locations?:PublicUnitLocations; runtime:boolean; baselinePassed:boolean; supplemental?:string[]; source:string; tree:string}>()
       const previousContractFailure = new Map<string,{tree:string; key:string}>()
       const checkedSourceLineage = new Map<string,string>()
       const rejectedSources = new Map<string, string>()
@@ -2917,7 +2917,7 @@ export const layer = Layer.effect(
                 }
                 return "continue" as const
               }
-              const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.line) : localRegions ? checkedRegionContent(current.content!,visibleText(parts)) : checkedProposalContent(visibleText(parts), current.content!, !!anchors || patchCurrent)
+              const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.line) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite) : checkedProposalContent(visibleText(parts), current.content!, !!anchors || patchCurrent)
               const previousFailure = content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content]))
               if (answer !== "compact" && handle.message.finish === "stop" && content && !previousFailure) {
                 proposedFrom = checkedTree ? {tree:checkedTree,file:rewrite,source:content} : undefined
@@ -3065,9 +3065,15 @@ export const layer = Layer.effect(
             let best=rows.find(row=>row.original.exit===0 && (!needsSupplement || row.supplemental?.exit===0))
             if (!best && offer.proof.failures) {
               let failing=offer.proof.failures
+              let locations=offer.proof.locations
               for (const row of rows) {
                 const next=publicUnitFailures(row.original.output)
-                if (next && publicRegression(next,failing)) {best=row;failing=next}
+                const nextLocations=publicUnitLocations(ctx.directory,row.original.output,immutableInputs ?? {})
+                if (next && (publicRegression(next,failing) || advancedPublicUnit(locations,nextLocations))) {
+                  best=row
+                  failing=next
+                  locations=nextLocations
+                }
               }
             }
             let bestSteps=offer.proof.passed
@@ -3119,7 +3125,8 @@ export const layer = Layer.effect(
               } else {
                 checkDiagnostic = (instrument ? "The unchanged public command failed under UndefinedBehaviorSanitizer. " + (/runtime error: signed integer overflow/.test(testPart.state.output) ? "Identify the operand types at the reported arithmetic operation. Identify whether widening an operand before the signed operation would cover the full input range. For 32-bit integers, a wider signed type can represent their sum or difference. Preserve the intended comparison and use the available public type declarations. " : "") + "\n" : sqlCheck ? "The unchanged registered unittest passed on this source. Preserve its successful cases. The documented target database version is " + sqlCheck.version + (sqlCheck.unsupportedCli ? ". The CLI takes a database file path as its argument. The version is stored inside the file in PRAGMA user_version. Preserve successful calls for the supported version while rejecting unsupported versions, including " + sqlCheck.unsupportedCli.version : "") + ". Supplemental public verification failed.\n" : "") + testPart.state.output.slice(-3600)
                 const failedCases = !instrument && !sqlCheck ? publicUnitFailures(testPart.state.output) : undefined
-                if (failedCases && lastEdit) supplementalProof={tree:after,passed:[],failures:failedCases}
+                const locations=failedCases ? publicUnitLocations(ctx.directory,testPart.state.output,immutableInputs ?? {}) : undefined
+                if (failedCases && lastEdit) supplementalProof={tree:after,passed:[],failures:failedCases,locations}
                 if (failedCases) checkDiagnostic = "Failing public cases (all other executed cases passed): " + failedCases.join(", ") + "\\n" + checkDiagnostic
                 actionRetry = (checkedExit === 0 ? "The starter already passed its public check. Complete the requested implementation." :
                   "The supplied public check failed. Keep its original tests intact. Use the current implementation and the public task description to repair the cause, then verify again.") +
@@ -3162,18 +3169,19 @@ export const layer = Layer.effect(
                             if (key) previousContractFailure.set(file,{tree:after,key})
                           }
                           const lostSupplement = prior?.supplemental && supplemental && publicRegression(supplemental,prior.supplemental)
-                          const lost = prior && (lostSupplement || (prior.baselinePassed && !baselinePassed) || (prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
+                          const lostAssertion = advancedPublicUnit(locations,prior?.locations)
+                          const lost = prior && (lostAssertion || lostSupplement || (prior.baselinePassed && !baselinePassed) || (prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
                           const difference = prior && lost ? yield* snapshots.diffFull(prior.tree,after) : []
                           const isolated = difference.length === 1 && typeof difference[0].file === "string" && path.resolve(ctx.worktree,difference[0].file) === file
                           if (prior && lost && isolated && candidate.content !== prior.source) {
-                            const regression = lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
+                            const regression = lostAssertion ? "An original public test that previously reached an assertion now exits earlier with an error." : lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
                               failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
                               "The previous implementation reached a public runtime assertion. This change failed to compile."
                             rejectedSources.set(prior.tree + file, regression + "\\nRejected change diagnostic: " + checkDiagnostic.slice(-1200))
                             checkedWrite = {filePath:file,content:prior.source,expectedSourceHash:candidate.file.sha}
                             actionRetry = "Restore the checked source before applying another repair. " + regression
                           } else if (baselinePassed || phase === "runtime" || (failedCases && (!prior?.cases || failedCases.every(name => prior.cases!.includes(name))))) {
-                            bestPublic.set(file,{cases:failedCases,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,tree:after})
+                            bestPublic.set(file,{cases:failedCases,locations,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,tree:after})
                           }
                         } else bestPublic.delete(file)
                       }
