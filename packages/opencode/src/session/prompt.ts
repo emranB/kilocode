@@ -7,7 +7,7 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
+import { completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativePublicPhase, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
@@ -1715,16 +1715,19 @@ export const layer = Layer.effect(
       let lastCheckEdit: string | undefined
       let checkedTree: string | undefined
       let schemaPlan: SqliteSchemaPlan | null | undefined
+      let cliFunctions: string[] = []
       let schemaPlanAttempts = 0
       let lastSchemaEdit: string | undefined
       let lastInstrumentedEdit: string | undefined
+      const failedProposals = new Map<string,string>()
+      let proposedFrom: {tree:string;file:string;source:string} | undefined
       let checkedExit: number | undefined
       let checkDiagnostic: string | undefined
       let testAttempts = 0
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
-      const bestPublic = new Map<string, {cases?:string[]; runtime:boolean; baselinePassed:boolean; source:string; tree:string}>()
+      const bestPublic = new Map<string, {cases?:string[]; runtime:boolean; baselinePassed:boolean; supplemental?:string[]; source:string; tree:string}>()
       const previousContractFailure = new Map<string,{tree:string; key:string}>()
       const checkedSourceLineage = new Map<string,string>()
       const rejectedSources = new Map<string, string>()
@@ -2810,7 +2813,10 @@ export const layer = Layer.effect(
             schemaPlan = answer !== "compact" && handle.message.finish === "stop" ? validatedSqlitePlan(visibleText(parts),sqlEvidence.docs) : undefined
             if (schemaPlan) {
               const unsupportedCli = documentedUnsupportedCli(sqlEvidence.docs,sqlEvidence.caller,schemaPlan.version)
-              if (unsupportedCli) schemaPlan = {...schemaPlan,unsupportedCli}
+              if (unsupportedCli) {
+                schemaPlan = {...schemaPlan,unsupportedCli}
+                cliFunctions = publicCliFunctions(sqlEvidence.caller,unsupportedCli.file)
+              }
             }
             if (!schemaPlan && ++schemaPlanAttempts >= 2) schemaPlan = null
             actionRetry = schemaPlan ? "Run the data-only public schema assertions on disposable snapshots." : "Review the documented schema properties against the available public source."
@@ -2849,7 +2855,7 @@ export const layer = Layer.effect(
                 return "continue" as const
               }
               const diagnosis = sourceDiagnoses.get(diagnosisKey)
-              const trace = publicTraceLines(rewrite,checkDiagnostic ?? "")
+              const trace = publicTraceLines(rewrite,checkDiagnostic ?? "",cliFunctions)
               const anchors = !completeCandidate && !draft && hasCandidate && (rejectedSource || fault || trace) ? exactSourceAnchors(current.content!,trace ?? fault) : undefined
               const anchorInput = anchors && JSON.stringify({request:taskText,publicReferences:repairContext.context,
                 file:path.relative(ctx.directory,rewrite),currentSource:numbered,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
@@ -2858,8 +2864,11 @@ export const layer = Layer.effect(
               const regionInput = localRegions ? JSON.stringify({request:taskText,publicReferences:repairContext.context,
                 file:path.relative(ctx.directory,rewrite),source:numbered,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
                 instruction:(!hasCandidate ? "Implement the incomplete source at its current location. Preserve the working functions and public entry points around it. " : "") + "Repair the first failing public case with the smallest change that corrects its cause. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
+              const strongest = completeCandidate ? bestPublic.get(rewrite) : undefined
               const completeInput = completeCandidate && JSON.stringify({request:taskText,publicReferences:repairContext.context,
                 file:path.relative(ctx.directory,rewrite),originalInterface:repairContext.original,currentImplementation:current.content,latestPublicCheck:normalizedCheck,
+                preserve:strongest && {originalPublicCommandPassed:strongest.baselinePassed,compiledToPublicAssertion:strongest.runtime,
+                  verifiedSupplemental:strongest.supplemental,remainingUnitCases:strongest.cases},
                 previousProposal:rejectedSource || undefined,instruction:"The local patch attempts did not yield a working change. Return the complete corrected implementation as sourceCode. Use the original public declarations and the actual public calls. Preserve behavior that passed. Keep the implementation concise and complete; omit explanatory comments."})
               completeCandidatePending = false
               checkedProposals.set(rewrite, attempt + 1)
@@ -2871,13 +2880,16 @@ export const layer = Layer.effect(
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
               const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.line) : localRegions ? checkedRegionContent(current.content!,visibleText(parts)) : checkedProposalContent(visibleText(parts), current.content!, !!anchors || patchCurrent)
-              if (answer !== "compact" && handle.message.finish === "stop" && content) {
+              const previousFailure = content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content]))
+              if (answer !== "compact" && handle.message.finish === "stop" && content && !previousFailure) {
+                proposedFrom = checkedTree ? {tree:checkedTree,file:rewrite,source:content} : undefined
                 checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
                 return "continue" as const
               }
               if (checkedTree && !draft) {
                 const response = visibleText(parts).slice(0,1200)
-                rejectedSources.set(checkedTree + rewrite, "The last response produced no applicable source change. An unchanged replacement cannot fix the public failure. " +
+                rejectedSources.set(checkedTree + rewrite, (previousFailure ? "The proposed source already failed this public workflow. Its actual check result was: " + previousFailure + ". Choose a different repair. " :
+                  "The last response produced no applicable source change. An unchanged replacement cannot fix the public failure. ") +
                   "Use one exact existing anchor and give it different corrected source. Previous response: " + response)
               }
               const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
@@ -3011,7 +3023,7 @@ export const layer = Layer.effect(
                 checkDiagnostic = undefined
                 actionRetry = "The supplied public check passed on the current files. Review the original requirements and report the result, or finish any remaining implementation requirement."
               } else {
-                checkDiagnostic = (instrument ? "The unchanged public command failed with UndefinedBehaviorSanitizer enabled.\n" : sqlCheck ? "The unchanged registered unittest passed on this source. Preserve its successful cases. The documented target database version is " + sqlCheck.version + (sqlCheck.unsupportedCli ? ". Preserve that supported version while the documented CLI rejects unsupported version " + sqlCheck.unsupportedCli.version : "") + ". Supplemental public verification failed.\n" : "") + testPart.state.output.slice(-3600)
+                checkDiagnostic = (instrument ? "The unchanged public command failed under UndefinedBehaviorSanitizer. " + (/runtime error: signed integer overflow/.test(testPart.state.output) ? "Identify the operand types at the reported arithmetic operation. A comparison or conversion after signed arithmetic cannot repair an overflow that already occurred. Preserve the intended comparison and make the intermediate operation defined across the input range. " : "") + "\n" : sqlCheck ? "The unchanged registered unittest passed on this source. Preserve its successful cases. The documented target database version is " + sqlCheck.version + (sqlCheck.unsupportedCli ? ". The CLI takes a database file path as its argument. The version is stored inside the file in PRAGMA user_version. Preserve successful calls for the supported version while rejecting unsupported versions, including " + sqlCheck.unsupportedCli.version : "") + ". Supplemental public verification failed.\n" : "") + testPart.state.output.slice(-3600)
                 const failedCases = !instrument && !sqlCheck ? publicUnitFailures(testPart.state.output) : undefined
                 if (failedCases) checkDiagnostic = "Failing public cases (all other executed cases passed): " + failedCases.join(", ") + "\\n" + checkDiagnostic
                 actionRetry = (checkedExit === 0 ? "The starter already passed its public check. Complete the requested implementation." :
@@ -3029,6 +3041,7 @@ export const layer = Layer.effect(
                       rewriteFile = file
                       const phase = nativePublicPhase(ctx.directory, file, testPart.state.output, immutableInputs ?? {})
                       const baselinePassed = !!instrument || !!sqlCheck
+                      const supplemental = sqlCheck ? completedSqliteChecks(testPart.state.output,sqlCheck) : undefined
                       if ((failedCases || phase || baselinePassed || bestPublic.get(file)?.baselinePassed) && latestMutation?.tool === "write" && latestMutation.state.status === "completed") {
                         const {content,expectedSourceHash} = latestMutation.state.input
                         const candidate = yield* Effect.promise(() => captureFile(ctx.directory, relative, false).catch(() => undefined))
@@ -3038,8 +3051,13 @@ export const layer = Layer.effect(
                           if (last && last !== expectedSourceHash) bestPublic.delete(file)
                           checkedSourceLineage.set(file,candidate.file.sha)
                           const prior = bestPublic.get(file)
+                          if (proposedFrom?.file === file && proposedFrom.source === candidate.content && failedProposals.size < 20) {
+                            const changed = yield* snapshots.diffFull(proposedFrom.tree,after)
+                            if (changed.length === 1 && changed[0].file && path.resolve(ctx.worktree,changed[0].file) === file)
+                              failedProposals.set(JSON.stringify([proposedFrom.tree,file,candidate.content]),checkDiagnostic.slice(-1300))
+                          }
                           if (baselinePassed) {
-                            const key = testPart.state.output.split("\n").findLast(line => /contract check failed|runtime error:/.test(line))?.trim()
+                            const key = testPart.state.output.split("\n").findLast(line => /contract check failed|runtime error:/.test(line))?.split(". Diagnostic replay of ")[0].trim()
                             const earlier = previousContractFailure.get(file)
                             if (key && earlier && earlier.tree !== after && earlier.key === key) {
                               const change = latestMutation.state.metadata?.filediff?.patch
@@ -3048,18 +3066,19 @@ export const layer = Layer.effect(
                             }
                             if (key) previousContractFailure.set(file,{tree:after,key})
                           }
-                          const lost = prior && ((prior.baselinePassed && !baselinePassed) || (prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
+                          const lostSupplement = prior?.supplemental && supplemental && publicRegression(supplemental,prior.supplemental)
+                          const lost = prior && (lostSupplement || (prior.baselinePassed && !baselinePassed) || (prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
                           const difference = prior && lost ? yield* snapshots.diffFull(prior.tree,after) : []
                           const isolated = difference.length === 1 && typeof difference[0].file === "string" && path.resolve(ctx.worktree,difference[0].file) === file
                           if (prior && lost && isolated && candidate.content !== prior.source) {
-                            const regression = prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
+                            const regression = lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
                               failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
                               "The previous implementation reached a public runtime assertion. This change failed to compile."
                             rejectedSources.set(prior.tree + file, regression + "\\nRejected change diagnostic: " + checkDiagnostic.slice(-1200))
                             checkedWrite = {filePath:file,content:prior.source,expectedSourceHash:candidate.file.sha}
                             actionRetry = "Restore the checked source before applying another repair. " + regression
                           } else if (baselinePassed || phase === "runtime" || (failedCases && (!prior?.cases || failedCases.every(name => prior.cases!.includes(name))))) {
-                            bestPublic.set(file,{cases:failedCases,runtime:phase === "runtime",baselinePassed,source:candidate.content,tree:after})
+                            bestPublic.set(file,{cases:failedCases,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,tree:after})
                           }
                         } else bestPublic.delete(file)
                       }

@@ -297,15 +297,21 @@ export function nativePublicPhase(root: string, target: string, output: string, 
   }
 }
 
-export function publicTraceLines(file: string, diagnostic: string) {
+export function publicTraceLines(file: string, diagnostic: string, preferred: readonly string[] = []) {
   const match = /Diagnostic replay of ([A-Za-z_][A-Za-z0-9_]*\.py): ([^\n]+)/.exec(diagnostic)
   if (!match || path.basename(file) !== match[1]) return
   const lines = new Set<number>()
+  const functions = new Set<number>()
+  const publicApi = new Set<number>()
   for (const location of match[2].split(" -> ").slice(-16)) {
-    const hit = /^(?:<module>|[A-Za-z_][A-Za-z0-9_]*):(\d+)(?: \(return\))?$/.exec(location.trim())
-    if (hit) lines.add(Number(hit[1]))
+    const hit = /^(<module>|[A-Za-z_][A-Za-z0-9_]*):(\d+)(?: \(return\))?$/.exec(location.trim())
+    if (!hit) continue
+    const line = Number(hit[2])
+    lines.add(line)
+    if (hit[1] !== "<module>") functions.add(line)
+    if (preferred.includes(hit[1])) publicApi.add(line)
   }
-  return lines.size ? lines : undefined
+  return publicApi.size ? publicApi : functions.size ? functions : lines.size ? lines : undefined
 }
 
 export function publicCheckText(root: string, output: string) {

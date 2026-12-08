@@ -74,3 +74,31 @@ export function documentedUnsupportedCli(documents: Record<string,string>, calle
       return {file:match[1]+".py",version:target+1,...(/\b(?:second|repeat(?:ed)?|subsequent)\s+(?:run|invocation)\s+(?:is|must be|should be|remains)\s+(?:a\s+)?no[- ]?op\b|\bidempotent\b/i.test(text) ? {repeatNoop:true as const} : {})}
   }
 }
+
+export function publicCliFunctions(caller: string, file: string) {
+  const module = /^([A-Za-z_][A-Za-z0-9_]*)\.py$/.exec(file)?.[1]
+  if (!module) return []
+  const imports = new RegExp("^\\s*from\\s+"+module+"\\s+import\\s+([^#\\n]+)","gm")
+  const names = new Set<string>()
+  for (const match of caller.matchAll(imports)) {
+    for (const entry of match[1].replace(/[()]/g,"").split(",")) {
+      const name = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?$/.exec(entry.trim())?.[1]
+      if (name) names.add(name)
+    }
+  }
+  return [...names]
+}
+
+export function completedSqliteChecks(output: string, plan: SqliteSchemaPlan) {
+  const rows = output.split(/\r?\n/)
+  const result: string[] = []
+  if (!rows.some(row => new RegExp("^Verified "+plan.constraints.length+" SQLite constraints in [1-8] public snapshot\\(s\\)$").test(row))) return result
+  result.push("schema")
+  if (plan.unsupportedCli?.repeatNoop && rows.includes("Public Python CLI preserved the target-version "+plan.version+" database on a second run")) {
+    result.push("repeat at version "+plan.version)
+    for (const version of [plan.version+1,plan.version+2]) {
+      if (rows.includes("Public Python CLI rejected database version "+version+" with a diagnostic and preserved its contents")) result.push("rejection at version "+version)
+    }
+  }
+  return result
+}

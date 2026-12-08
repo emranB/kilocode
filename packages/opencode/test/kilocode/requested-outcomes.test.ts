@@ -1,4 +1,4 @@
-import { documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
+import { completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
@@ -294,7 +294,7 @@ test("only a documented CLI imported by the public test can exercise an unsuppor
 
 test("failure replay anchors only observed lines of the named public CLI", () => {
   const trace = "Expected rejection. Diagnostic replay of check.py: <module>:11 -> run:3 -> run:4 (return) -> <module>:11 (return)\n"
-  expect([...publicTraceLines("/work/check.py",trace)!]).toEqual([11,3,4])
+  expect([...publicTraceLines("/work/check.py",trace)!]).toEqual([3,4])
   expect(publicTraceLines("/work/other.py",trace)).toBeUndefined()
   expect(exactSourceAnchors("first()\n    second()\nthird()",new Set([2]))).toEqual(["    second()"])
 })
@@ -304,4 +304,14 @@ test("structured public repairs preserve case details while removing transient r
     .toBe("File units.py\nRan 2 tests\nexpected 0.091s")
   expect(checkedEnvironment(["<env>\n  Platform: linux\n  Global config: /run1/config (same structure)\n</env>"]))
     .toEqual(["<env>\n  Platform: linux\n</env>"])
+})
+
+test("CLI repairs use the public entrypoint reached and preserve previously verified obligations", () => {
+  const trace = "Diagnostic replay of items.py: <module>:40 -> main:32 -> convert:4 -> convert:5 (return) -> main:32 (return)"
+  expect(publicCliFunctions("from items import convert as run, clean\nimport other","items.py")).toEqual(["convert","clean"])
+  expect([...publicTraceLines("items.py",trace,["convert"])!]).toEqual([4,5])
+  const plan = {version:2,constraints:[{table:"items",column:"n",kind:"nonnegative" as const}],unsupportedCli:{file:"items.py",version:3,repeatNoop:true as const}}
+  const schema = "Verified 1 SQLite constraints in 1 public snapshot(s)"
+  expect(completedSqliteChecks(schema,plan)).toEqual(["schema"])
+  expect(completedSqliteChecks(schema+"\nPublic Python CLI preserved the target-version 2 database on a second run",plan)).toEqual(["schema","repeat at version 2"])
 })
