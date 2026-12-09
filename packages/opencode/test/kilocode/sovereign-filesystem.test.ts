@@ -217,6 +217,14 @@ test("JavaScript checks respect CommonJS wrappers, existing incomplete source an
   expect(() => checkSyntax("entry.js", "", "@decorate class View {}")).not.toThrow()
 })
 
+test("a misplaced clause preserves the last parseable source", () => {
+  const source = "run(x => { if (x) { first() } else { second() } })"
+  const proposed = source.replace("} else", "} } else")
+  expect(() => checkSyntax("entry.mjs", source, proposed)).toThrow(/would break JavaScript/)
+  expect(() => checkSyntax("entry.mjs", proposed, source)).not.toThrow()
+  expect(() => checkSyntax("entry.mjs", source, source.replace("second()", "view.default()"))).not.toThrow()
+})
+
 test.if(process.platform === "linux")(
   "immutable input refuses a proposed mutation before target or diff approval",
   async () => {
