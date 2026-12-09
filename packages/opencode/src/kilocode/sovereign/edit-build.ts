@@ -185,7 +185,7 @@ export function requiresUndefinedBehaviorCheck(root: string, command: string, re
 }
 
 const draftRadius = 8
-const maxReplacementLength = 4096
+const diffPreviewLength = 4096
 
 // Line numbers in a rejected draft can differ from the file on disk.
 export function draftChangesNearError(saved: string, draft: string, line: number) {
@@ -205,7 +205,7 @@ export function draftChangesNearError(saved: string, draft: string, line: number
     }
   }
   const excerpt = changes.join("\n")
-  if (excerpt.length <= maxReplacementLength && changes.some(entry => /^[+-]/.test(entry))) return excerpt
+  if (excerpt.length <= diffPreviewLength && changes.some(entry => /^[+-]/.test(entry))) return excerpt
 }
 
 export function correctDraft(source: string, response: string, line: number) {
@@ -218,7 +218,7 @@ export function correctDraft(source: string, response: string, line: number) {
   for (const replacement of value.replacements) {
     if (!replacement || !Number.isSafeInteger(replacement.line) || replacement.line < 1 || replacement.line > lines.length ||
         Math.abs(replacement.line - line) > draftRadius || seen.has(replacement.line) || typeof replacement.source !== "string" ||
-        replacement.source.length > maxReplacementLength || /\r(?!\n)/.test(replacement.source)) return
+        /\r(?!\n)/.test(replacement.source)) return
     seen.add(replacement.line)
     // Assign to the original slot so earlier insertions cannot shift a later replacement.
     lines[replacement.line - 1] = replacement.source.replace(/\r?\n/g, newline)
@@ -239,7 +239,7 @@ export function draftCorrectionSchema(line: number, length: number): JSONSchema7
           type: "object", required: ["line", "source"], additionalProperties: false,
           properties: {
             line: { type: "integer", minimum: Math.max(1, line - draftRadius), maximum: Math.min(length, line + draftRadius) },
-            source: { type: "string", maxLength: maxReplacementLength, description: "Source replacing this draft line, including any additional lines needed." },
+            source: { type: "string", description: "Source replacing this draft line, including any additional lines needed." },
           },
         },
       },

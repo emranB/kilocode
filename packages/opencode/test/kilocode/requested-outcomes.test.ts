@@ -265,7 +265,8 @@ test("a parser retry can restore a dropped block without shifting later replacem
   expect(correctDraft(draft, payload([fallback, block]), 3)).toBe(saved)
   expect(correctDraft(draft, payload([block, block]), 3)).toBeUndefined()
   expect(correctDraft(draft, payload([{ line: 2, source: "bad\rline" }]), 3)).toBeUndefined()
-  expect(correctDraft(draft, payload([{ line: 1, source: "x".repeat(4097) }]), 3)).toBeUndefined()
+  const longLine = "message = " + JSON.stringify("x".repeat(8192))
+  expect(correctDraft(draft, payload([{ line: 3, source: longLine }]), 3)).toContain(longLine + "\r\n")
   expect(draftCorrectionSchema(30, 31)).toHaveProperty("properties.replacements.items.properties.line.maximum", 31)
 })
 
