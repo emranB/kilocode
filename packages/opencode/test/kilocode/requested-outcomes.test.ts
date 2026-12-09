@@ -368,6 +368,28 @@ test("a rejected JavaScript or JSX draft retains the actual parser line and exac
   }
 })
 
+test("checked regions preserve neighboring lines and report an ambiguous deletion", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const source = ["before", "section", "first value", "second value", "footer", "after", ""].join(newline)
+    let feedback: string | undefined
+    const apply = (startLine: number, endLine: number, sourceCode: string) =>
+      checkedRegionContent(source, JSON.stringify({regions: [{startLine, endLine, sourceCode}]}), "palette.txt", reason => { feedback = reason })
+    expect(apply(2, 5, "section" + newline + "first value")).toBeUndefined()
+    expect(feedback).toContain("delete neighboring lines")
+    expect(apply(2, 5, "footer")).toBeUndefined()
+    expect(apply(2, 5, "section" + newline)).toBeUndefined()
+    expect(apply(3, 4, "")).toBe(["before", "section", "footer", "after", ""].join(newline))
+    expect(apply(3, 4, "  ")).toBe(["before", "section", "  ", "footer", "after", ""].join(newline))
+    expect(apply(2, 4, "section updated")).toBe(["before", "section updated", "footer", "after", ""].join(newline))
+    expect(checkedRegionContent(source, JSON.stringify({regions:[
+      {startLine: 2, endLine: 5, sourceCode: "footer"}, {startLine: 6, endLine: 6, sourceCode: "changed"},
+    ]}))).toBeUndefined()
+  }
+  const mixed = "first\nrepeat\r\nremain\nend\r\n"
+  expect(checkedRegionContent(mixed, JSON.stringify({regions:[{startLine:2,endLine:3,sourceCode:"repeat"}]}))).toBeUndefined()
+  expect(checkedRegionContent(mixed, JSON.stringify({regions:[{startLine:2,endLine:2,sourceCode:"new"}]}))).toBe("first\nnew\r\nremain\nend\r\n")
+})
+
 test("failed restricted edits reopen distant regions of the same file across source revisions", () => {
   const scope = repairLocations()
   const source = Array.from({length: 80}, (_, i) => "value_" + i + "()").join("\n")

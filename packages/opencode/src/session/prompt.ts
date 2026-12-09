@@ -11,6 +11,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { rangeDeletionAdvice } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -2975,9 +2976,11 @@ export const layer = Layer.effect(
                 previousProposal:rejectedSource || undefined,instruction:"The local patch attempts did not yield a working change. Return the complete corrected implementation as sourceCode. Use the original public declarations and the actual public calls. Preserve behavior that passed. Keep the implementation concise and complete; omit explanatory comments."}))
               completeCandidatePending = false
               checkedProposals.set(rewrite, attempt + 1)
+              let repairInput = bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + (rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : "")))
+              if (rejectedSource === rangeDeletionAdvice && !repairInput.includes(rejectedSource)) repairInput += "\n" + rejectedSource
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory,bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + (rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : "")))) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                messages: [{ role: "user", content: publicCheckText(ctx.directory,repairInput) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
                 scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors!) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(!!anchors || patchCurrent, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -3004,7 +3007,8 @@ export const layer = Layer.effect(
                 }
                 return "continue" as const
               }
-              const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.line) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite) : checkedProposalContent(visibleText(parts), current.content!, !!anchors || patchCurrent)
+              let rangeIssue: string | undefined
+              const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.line) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite, reason => { rangeIssue = reason }) : checkedProposalContent(visibleText(parts), current.content!, !!anchors || patchCurrent)
               const previousSyntaxError = content && invalidSources.get(rewrite, current.file.sha, content)
               const previousFailure = previousSyntaxError || (content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content])))
               if (answer !== "compact" && handle.message.finish === "stop" && content && !previousFailure) {
@@ -3012,7 +3016,9 @@ export const layer = Layer.effect(
                 checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
                 return "continue" as const
               }
-              if (checkedTree && (!draft || previousSyntaxError)) {
+              if (checkedTree && rangeIssue) {
+                rejectedSources.set(checkedTree + rewrite, rangeIssue)
+              } else if (checkedTree && (!draft || previousSyntaxError)) {
                 const response = visibleText(parts).slice(0,1200)
                 rejectedSources.set(checkedTree + rewrite, (previousSyntaxError ? "The native parser already rejected exactly this source on the current file. Write a different proposal. " + previousSyntaxError + " " : previousFailure ? "The proposed source already failed this public workflow. Its actual check result was: " + previousFailure + ". Choose a different repair. " :
                   "The last response produced no applicable source change. An unchanged replacement cannot fix the public failure. ") +
@@ -3025,7 +3031,7 @@ export const layer = Layer.effect(
                 reason = "The available models did not return a complete source proposal for the failing public check."
                 return "break" as const
               }
-              actionRetry = "The proposed response was incomplete. Supply one JSON object containing the complete corrected source."
+              actionRetry = rangeIssue ?? "The proposed response was incomplete. Supply one JSON object containing the complete corrected source."
               return "continue" as const
             }
           }

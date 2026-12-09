@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { structuredPatch } from "diff"
 import type { JSONSchema7 } from "ai"
 import type { MessageV2 } from "@/session/message-v2"
+import { deletesBeyondReplacement, rangeDeletionAdvice } from "./observed-lines"
 import { mutationFiles } from "./verification-progress"
 
 function buildDirectory(command: unknown) {
@@ -340,12 +341,12 @@ export function repairLocations() {
   }
 }
 
-export function checkedRegionContent(source: string, response: string, file?: string) {
+export function checkedRegionContent(source: string, response: string, file?: string, rejected?: (reason: string) => void) {
   let value
   try { value = JSON.parse(response) } catch { return }
   if (!Array.isArray(value?.regions) || !value.regions.length || value.regions.length > 4) return
-  const sep = source.includes("\r\n") ? "\r\n" : "\n"
-  const lines = source.split(sep)
+  const lines = source.split("\n")
+  const crlf = source.includes("\r\n") && !/(?<!\r)\n/.test(source)
   let upper = lines.length + 1
   for (const region of value.regions.slice().sort((a: any,b: any) => (b?.startLine ?? 0) - (a?.startLine ?? 0))) {
     if (!region || !Number.isInteger(region.startLine) || !Number.isInteger(region.endLine) || region.startLine < 1 ||
@@ -354,7 +355,8 @@ export function checkedRegionContent(source: string, response: string, file?: st
     upper = region.startLine
     const replacement = region.sourceCode.replace(/\r?\n$/, "")
     const body: string[] = replacement ? replacement.split(/\r?\n/) : []
-    const selected = lines.slice(region.startLine-1,region.endLine)
+    const original = lines.slice(region.startLine-1,region.endLine)
+    const selected = original.map(line => line.replace(/\r$/, ""))
     // Keep a Python function declaration when the selected stub spans both
     // the signature and body, but the replacement consists solely of a body.
     const signature = file?.endsWith(".py") && selected.length === 2 &&
@@ -372,9 +374,19 @@ export function checkedRegionContent(source: string, response: string, file?: st
       /^\s*throw\s+.*;\s*$/.test(selected[0]) && /^([ \t]*)}\s*$/.exec(selected[1])
     if (nativeEnd && nonempty.length && nonempty.every(line =>
       line.startsWith(nativeEnd[1]) && /^[ \t]/.test(line.slice(nativeEnd[1].length)))) body.push(selected[1])
-    lines.splice(region.startLine-1,region.endLine-region.startLine+1,...body)
+    if (deletesBeyondReplacement(selected, body.join("\n"))) {
+      rejected?.(rangeDeletionAdvice)
+      return
+    }
+    const inserted = body.map((line, i) => {
+      // Keep the separator on rewritten lines when the source mixes LF and CRLF.
+      const terminated = i + 1 < body.length || region.endLine < lines.length
+      const prior = original[Math.min(i, original.length - 1)]
+      return terminated && (crlf || prior.endsWith("\r")) ? line + "\r" : line
+    })
+    lines.splice(region.startLine-1,region.endLine-region.startLine+1,...inserted)
   }
-  const next = lines.join(sep)
+  const next = lines.join("\n")
   if (next !== source && next.trim() && next.length <= 256000) return next
 }
 
