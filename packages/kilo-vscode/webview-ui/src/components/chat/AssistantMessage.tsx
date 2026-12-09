@@ -92,23 +92,20 @@ function PlanExitCard(props: { part: ToolPart; sessionID: string }) {
 }
 
 /**
- * Match a tool part to an active request (question or suggestion) by tool name
- * and callID/messageID. Returns the matched request or undefined.
+ * A running tool can ask its own question. Match requests to the exact originating call.
  */
 function matchToolRequest<T extends { tool?: { callID: string; messageID: string } }>(
   part: SDKPart,
-  name: string,
   requests: T[],
 ): T | undefined {
   if (part.type !== "tool") return undefined
   const tp = part as unknown as ToolPart
-  if (tp.tool !== name) return undefined
   return requests.find((r) => r.tool?.callID === tp.callID && r.tool?.messageID === tp.messageID)
 }
 
 /** A question tool part still executes until the backend returns its result. */
 function questionBusy(part: SDKPart): boolean {
-  if (part.type !== "tool") return false
+  if (part.type !== "tool" || part.tool !== "question") return false
   const status = (part as unknown as ToolPart).state?.status
   return status === "pending" || status === "running"
 }
@@ -328,12 +325,12 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
           const isUpstreamSuppressed =
             part.type === "tool" && UPSTREAM_SUPPRESSED_TOOLS.has((part as SDKPart & { tool: string }).tool)
 
-          // Active question tool parts render the interactive QuestionDock inline.
+          // Render tool-attached questions inline, including filesystem approvals.
           // The backend publishes question.replied before the tool part completes,
           // so the request is gone a beat before the answered card can render.
           // Hold the last matched request while the part is still busy so the dock
           // stays mounted instead of vanishing to an empty row and snapping back.
-          const liveQuestion = createMemo(() => matchToolRequest(part, "question", session.questions()))
+          const liveQuestion = createMemo(() => matchToolRequest(part, session.questions()))
           const [heldQuestion, setHeldQuestion] = createSignal<QuestionRequest>()
           createEffect(() => {
             const request = liveQuestion()
@@ -350,7 +347,9 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
 
           // Active suggestion tool parts render the interactive SuggestBar inline
           const activeSuggestion = createMemo(() =>
-            props.interactivePrompts === false ? undefined : matchToolRequest(part, "suggest", session.suggestions()),
+            props.interactivePrompts === false || part.type !== "tool" || part.tool !== "suggest"
+              ? undefined
+              : matchToolRequest(part, session.suggestions()),
           )
           const bash = createMemo(() => {
             if (part.type !== "tool") return
