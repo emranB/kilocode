@@ -17,7 +17,7 @@ test("a reported parent failure gets a bounded repair turn after outstanding che
   expect(failed.instruction).toContain("before asking for this check again")
   expect(untested.signature).not.toBe(failed.signature)
   expect(pendingCheckRecovery(commands, "check layout").signature).toBe(failed.signature)
-  const selection = {providerID: "ollama", modelID: "final"}
+  const selection = {providerID: "ollama", modelID: "final"} as MessageV2.User["model"]
   const route = recovery([selection])
   expect(route.fail(untested.signature)).toBe("diagnostic")
   expect(route.fail(failed.signature)).toBe("requirements")
