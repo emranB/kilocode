@@ -24,6 +24,18 @@ function req(input: Partial<PermissionRequest> = {}): PermissionRequest {
 }
 
 describe("run permission shared", () => {
+  // kilocode_change start - show the scope of the optional replay
+  test("shows the optional public return observation with the registered command", () => {
+    const command = "python3 -m unittest check_meter"
+    const description = "Observe the return in meter.py for check_meter.py:9."
+    const info = permissionInfo(req({permission: "bash", patterns: [command],
+      metadata: {command, description, traceReturn: {line: 9}, disableAlways: true}}))
+    expect(info.lines).toContain(description)
+    expect(info.lines.some(line => line.includes(command))).toBe(true)
+  })
+
+  // kilocode_change end
+
   test("replies immediately for allow once", () => {
     const out = permissionRun(createPermissionBodyState("perm-1"), "perm-1", "once")
 

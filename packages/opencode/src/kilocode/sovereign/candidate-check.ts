@@ -3,7 +3,7 @@ import { chmod, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/p
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { directory, openReadable, protectedName, relative } from "./filesystem"
-import { publicCheckText, publicUnitEvidence } from "./edit-build"
+import { advancedPublicUnit, publicCheckText, publicRegression, publicUnitEvidence, publicUnitFailures, publicUnitLocations, type PublicUnitLocations } from "./edit-build"
 import type { SqliteSchemaPlan } from "./sqlite-contract"
 import { workerFile } from "./worker-scope"
 
@@ -13,6 +13,7 @@ export type CandidateCheckPlan = CandidateCheckScope & {
   baseHash: string
   immutable: Readonly<Record<string, string>>
   contents: readonly string[]
+  returnAssertion?: {file: string; line: number; receipt: string}
   traceMissingException?: true
   sqliteSchema?: SqliteSchemaPlan
   instrumentation?: "undefined-behavior"
@@ -55,6 +56,12 @@ function validate(plan: CandidateCheckPlan) {
     (plan.sqliteSchema && plan.instrumentation)
   )
     throw new Error("Invalid candidate check scope")
+  if (plan.returnAssertion) {
+    const {file, line, receipt} = plan.returnAssertion
+    if (!plan.immutable[file] || !file.endsWith(".py") || !Number.isInteger(line) || line < 1 || line > 16384 ||
+        !receipt || !path.isAbsolute(receipt) || plan.traceMissingException || plan.sqliteSchema || plan.instrumentation ||
+        !/^[A-Za-z_]\w{0,63}\.py$/.test(plan.file)) throw new Error("Invalid public return assertion")
+  }
   workerFile(plan.file)
   const pins = Object.entries(plan.immutable)
   if (!pins.length || pins.length > 256 || Object.hasOwn(plan.immutable, plan.file))
@@ -130,6 +137,21 @@ async function verifyFile(stage: string, name: string, expected: string, signal:
   if (before.ctimeNs !== after.ctimeNs || after.nlink !== 1n || hash.digest("hex") !== expected)
     throw new Error("Candidate checkpoint changed: " + name)
   return after
+}
+
+export function improvedPublicCandidate(root: string, immutable: Record<string, string>, rows: CandidateCheckResult[],
+  failures: string[], locations?: PublicUnitLocations) {
+  let best: CandidateCheckResult | undefined
+  for (const row of rows) {
+    const next = row.original.unit?.failures ?? publicUnitFailures(row.original.output)
+    const nextLocations = row.original.unit?.locations ?? publicUnitLocations(root, row.original.output, immutable)
+    if (next && (publicRegression(next, failures) || advancedPublicUnit(locations, nextLocations))) {
+      best = row
+      failures = next
+      locations = nextLocations
+    }
+  }
+  return best
 }
 
 export function candidateDiagnostic(root: string, outcome: CandidateCheckOutcome) {

@@ -157,6 +157,17 @@ function asked(id: string, sessionID = "ses_1") {
 }
 
 describe("registerToggleAutoApprove", () => {
+  it("honors explicit global auto-approval for a public return observation", async () => {
+    config({globalValue: true})
+    const replies: unknown[] = []
+    const ctrl = registerToggleAutoApprove(context(), connection(client({reply: async args => replies.push(args)})).svc,
+      () => "/repo", () => ["/repo"])
+    const request = asked("return-observation")
+    request.properties.metadata = {traceReturn: {file: "meter.py", line: 9}, disableAlways: true}
+    expect(await ctrl.approve(request)).toBe(true)
+    expect(replies).toEqual([{requestID: "return-observation", directory: "/repo", reply: "once"}])
+  })
+
   it("restores the user setting, follows config changes, and writes toggles to the user setting", async () => {
     const env = config({ globalValue: true, workspaceValue: false })
     const replies: unknown[] = []

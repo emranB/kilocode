@@ -2,6 +2,7 @@
 
 import contextlib
 import ast
+import hashlib
 import array
 import ctypes
 import errno
@@ -736,9 +737,17 @@ def sqlite_verification(req, source, sock, tmp):
                         writable=False, file_limit=limit)
 
 
-def trace_unmet_exception(req, source, sock, tmp):
-    require(req.keys() == {"op", "args", "projectedCwd", "traceMissingException"}, "Invalid unittest trace")
-    args, file = req["args"], req["traceMissingException"]
+def trace_unittest(req, source, sock, tmp):
+    value_trace = "traceReturn" in req
+    key = "traceReturn" if value_trace else "traceMissingException"
+    require(req.keys() == {"op", "args", "projectedCwd", key}, "Invalid unittest trace")
+    scope = req[key]
+    if value_trace:
+        require(isinstance(scope, dict) and scope.keys() == {"file", "callerHash", "sourceHash", "line"}
+                and type(scope["line"]) is int and 0 < scope["line"] <= 16384
+                and all(isinstance(scope[k], str) and re.fullmatch("[a-f0-9]{64}", scope[k])
+                        for k in ("callerHash", "sourceHash")), "Invalid public return trace")
+    args, file = req["args"], scope["file"] if value_trace else scope
     require(isinstance(args, list) and len(args) == 1 and isinstance(args[0], str) and len(args[0]) <= 160
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", args[0]), "Invalid unittest module")
     require(isinstance(file, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}\.py", file), "Invalid trace target")
@@ -750,11 +759,15 @@ def trace_unmet_exception(req, source, sock, tmp):
     script = root / file
     require(public.is_file() and public.stat().st_size <= 65536 and script.is_file() and script != public,
             "Missing original unittest or implementation")
+    if value_trace:
+        require(script.stat().st_size <= 65536 and hashlib.sha256(script.read_bytes()).hexdigest() == scope["sourceHash"]
+                and hashlib.sha256(public.read_bytes()).hexdigest() == scope["callerHash"], "Unittest trace revisions changed")
     imports = ast.parse(public.read_bytes()).body
     require(any(isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == script.stem or
                 isinstance(node, ast.Import) and any(alias.name == script.stem for alias in node.names)
                 for node in imports), "Original unittest must import the diagnosed implementation")
-    return run_confined(req, root, ["/usr/bin/python3", "-I", "-B", "/run/unittest-trace.py", args[0], file],
+    return run_confined(req, root, ["/usr/bin/python3", "-I", "-B", "/run/unittest-trace.py", args[0], file,
+                                   *([str(scope["line"])] if value_trace else [])],
                         sock, runtime=["--ro-bind", HERE / "unittest_trace.py", "/run/unittest-trace.py"],
                         writable=False, file_limit=8 * 1024 * 1024)
 
@@ -768,8 +781,8 @@ def serve(sock, verify_only=False):
             isinstance(req, dict) and (req.get("op") == "verify") == verify_only,
             "Wrong workspace operation endpoint",
         )
-        if req.get("op") == "verify" and "traceMissingException" in req:
-            code = trace_unmet_exception(req, source, sock, Path(tmp))
+        if req.get("op") == "verify" and ("traceMissingException" in req or "traceReturn" in req):
+            code = trace_unittest(req, source, sock, Path(tmp))
             sock.sendall(WORD.pack(0) + WORD.pack(code))
             return
         if req.get("op") == "verify" and "sqliteSchema" in req:

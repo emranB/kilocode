@@ -1,5 +1,5 @@
 import { nativePublicApi, nativeFunctionScope, nativeBodyAlternatives, type NativeFunctionScope } from "@/kilocode/sovereign/module-fragment"
-import { candidateDiagnostic, registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
+import { candidateDiagnostic, improvedPublicCandidate, registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
 import { receipt } from "@/kilocode/session/local-read" // kilocode_change
 import { intent, readable, removal } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
@@ -10,7 +10,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { rangeDeletionAdvice } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
@@ -1738,7 +1738,9 @@ export const layer = Layer.effect(
       let lastInstrumentedEdit: string | undefined
       const failedProposals = new Map<string,string>()
       let invalidSources = parserRejections()
-      let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations} | undefined
+      let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations;returnAssertion?:{file:string;line:number;receipt:string}} | undefined
+      const returnProbes = new Set<string>()
+      let observedReturn: {tree: string; file: string; sha: string; caller: string; assertion: number; line: number} | undefined
       const tracedBranches = new Map<string,Set<number>>()
       const nativeApis = new Map<string,Awaited<ReturnType<typeof nativePublicApi>>>()
       let nativeFailure: {tree:string;file:string;source:string;sites:ReadonlySet<number>;scope?:NativeFunctionScope} | undefined
@@ -3038,7 +3040,10 @@ export const layer = Layer.effect(
               if (validationFeedback) editValidation = undefined
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback + validationFeedback) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback + validationFeedback +
+                  (observedReturn?.tree === checkedTree && observedReturn?.file === rewrite && observedReturn.sha === current.file.sha
+                    ? "\nA confined replay of the original failed assertion at " + observedReturn.caller + ":" + observedReturn.assertion +
+                      " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + "." : "")) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
                 scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.repair.lines) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(exactEdit, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -3059,8 +3064,12 @@ export const layer = Layer.effect(
                 for (const source of contents) seen.add(source)
                 const relative = path.relative(ctx.directory,rewrite)
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
+                  const probeKey = JSON.stringify([proof.tree, rewrite, current.file.sha])
+                  const returnAssertion = !missingException && !returnProbes.has(probeKey) && /^[A-Za-z_]\w{0,63}\.py$/.test(relative)
+                    ? proof.returnAssertion : undefined
+                  if (returnAssertion) returnProbes.add(probeKey)
                   const token=registerCandidateCheck({session:sessionID,user:lastUser.id,root:ctx.directory,file:relative,baseHash:current.file.sha,
-                    command:allowedTest,immutable:immutableInputs,contents,traceMissingException:missingException && !traced && /^[A-Za-z_]\w{0,63}\.py$/.test(relative) ? true : undefined,sqliteSchema:proof.sqliteSchema,instrumentation:proof.instrumentation})
+                    command:allowedTest,immutable:immutableInputs,contents,returnAssertion,traceMissingException:missingException && !traced && /^[A-Za-z_]\w{0,63}\.py$/.test(relative) ? true : undefined,sqliteSchema:proof.sqliteSchema,instrumentation:proof.instrumentation})
                   privateCheck={token,tree:proof.tree,file:rewrite,sha:current.file.sha,source:current.content!,contents,proof}
                   actionRetry="Evaluate the scoped source alternatives on copies before publishing a change."
                 } else {
@@ -3223,21 +3232,14 @@ export const layer = Layer.effect(
             const traceLines=receipt.state.metadata.executedSourceLines
             if (Array.isArray(traceLines) && traceLines.length && traceLines.length<=256 && traceLines.every(line=>Number.isInteger(line) && line>0 && line<=16384))
               tracedBranches.set(offer.tree+offer.file,new Set(traceLines))
+            const returnSite = receipt.state.metadata.returnSite
+            const caller = offer.proof.returnAssertion
+            if (caller && typeof returnSite === "number" && Number.isInteger(returnSite) && returnSite > 0 && returnSite <= offer.source.split("\n").length)
+              observedReturn = {tree: offer.tree, file: offer.file, sha: offer.sha, caller: caller.file, assertion: caller.line, line: returnSite}
             const needsSupplement=!!(offer.proof.sqliteSchema || offer.proof.instrumentation)
             let best=rows.find(row=>row.original.exit===0 && (!needsSupplement || row.supplemental?.exit===0))
-            if (!best && offer.proof.failures) {
-              let failing=offer.proof.failures
-              let locations=offer.proof.locations
-              for (const row of rows) {
-                const next=row.original.unit?.failures ?? publicUnitFailures(row.original.output)
-                const nextLocations=row.original.unit?.locations ?? publicUnitLocations(ctx.directory,row.original.output,immutableInputs ?? {})
-                if (next && (publicRegression(next,failing) || advancedPublicUnit(locations,nextLocations))) {
-                  best=row
-                  failing=next
-                  locations=nextLocations
-                }
-              }
-            }
+            if (!best && offer.proof.failures) best = improvedPublicCandidate(ctx.directory, immutableInputs ?? {}, rows,
+              offer.proof.failures, offer.proof.locations)
             let bestSteps=offer.proof.passed
             if (!best && offer.proof.sqliteSchema) for (const row of rows) {
               if (row.original.exit!==0 || !row.supplemental) continue
@@ -3334,7 +3336,12 @@ export const layer = Layer.effect(
                 checkDiagnostic = (instrument ? "The unchanged public command failed under UndefinedBehaviorSanitizer. " + "\n" : sqlCheck ? "The unchanged registered unittest passed on this source. Preserve its successful cases. The documented target database version is " + sqlCheck.version + (sqlCheck.unsupportedCli ? ". The CLI takes a database file path as its argument. The version is stored inside the file in PRAGMA user_version. Preserve successful calls for the supported version while rejecting unsupported versions, including " + sqlCheck.unsupportedCli.version : "") + ". Supplemental public verification failed.\n" : "") + testPart.state.output.slice(-3600)
                 const failedCases = !instrument && !sqlCheck ? publicUnitFailures(testPart.state.output) : undefined
                 const locations=failedCases ? publicUnitLocations(ctx.directory,testPart.state.output,immutableInputs ?? {}) : undefined
-                if (failedCases && lastEdit) supplementalProof={tree:after,passed:[],failures:failedCases,locations}
+                if (failedCases && lastEdit) {
+                  const assertion = publicEqualAssertion(ctx.directory, testPart.state.output, immutableInputs ?? {})
+                  const receipt = testPart.state.metadata.outputPath
+                  supplementalProof = {tree: after, passed: [], failures: failedCases, locations,
+                    returnAssertion: assertion && typeof receipt === "string" ? {...assertion, receipt} : undefined}
+                }
                 if (failedCases) checkDiagnostic = "Failing public cases (all other executed cases passed): " + failedCases.join(", ") + "\\n" + checkDiagnostic
                 actionRetry = (checkedExit === 0 ? "The starter already passed its public check. Complete the requested implementation." :
                   "The supplied public check failed. Keep its original tests intact. Use the current implementation and the public task description to repair the cause, then verify again.") +

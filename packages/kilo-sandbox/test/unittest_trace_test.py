@@ -24,14 +24,15 @@ def unrelated():
 
 @unittest.skipUnless(os.name == "posix", "requires the Unix workspace worker")
 class PublicTrace(unittest.TestCase):
-    def run_case(self, body, source=SOURCE, target="subject.py", expected_status=0):
+    def run_case(self, body, source=SOURCE, target="subject.py", expected_status=0, assertion=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "subject.py").write_text(source)
             (root / "public.py").write_text(
                 "import os,unittest\nclass Public(unittest.TestCase):\n    def test_result(self):\n" +
                 "".join("        " + line + "\n" for line in body.splitlines()))
-            result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "public", target], cwd=root,
+            result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "public", target,
+                                     *([str(assertion)] if assertion else [])], cwd=root,
                                     capture_output=True, text=True, timeout=7)
             self.assertEqual(result.returncode, expected_status, result.stderr)
             self.assertEqual(result.stderr, "")
@@ -41,6 +42,32 @@ class PublicTrace(unittest.TestCase):
             self.assertEqual(set(payload), {"file", "lines"})
             self.assertEqual(payload["file"], target)
             return payload["lines"]
+
+    def test_wrong_value_reports_only_the_distinct_executed_return(self):
+        subject = "def classify(value):\n    if value < 0:\n        return 1\n    return 2\n"
+        for value, observed in [(-1, 3), (0, 4)]:
+            body = "from subject import classify\nself.assertEqual(classify(" + str(value) + "), 7)"
+            self.assertEqual(self.run_case(body, subject, assertion=5), [observed])
+
+    def test_nested_helper_returns_are_distinct_from_the_compared_function(self):
+        source = ("def classify(value):\n    def helper():\n        return 42\n"
+                  "    if value:\n        return helper()\n    return 7\n")
+        self.assertEqual(self.run_case("from subject import classify\nself.assertEqual(classify(1), 0)",
+                                       source, assertion=5), [5])
+
+    def test_value_trace_omits_ambiguous_unreached_and_caught_assertions(self):
+        source = "def choose(value):\n    if value:\n        return 3\n    return 8\n"
+        cases = [
+            ("self.assertEqual(choose(0), choose(1))", 5),
+            ("actual = choose(0)\nself.assertEqual(actual, 0)", 6),
+            ("self.skipTest('skip')\nself.assertEqual(choose(0), 0)", 6),
+            ("with self.assertRaises(AssertionError):\n    self.assertEqual(choose(0), 0)", 6),
+            ("for key in (0, 1):\n    with self.subTest(key=key):\n        self.assertEqual(choose(key), 0)", 7),
+        ]
+        for body, line in cases:
+            with self.subTest(body=body):
+                self.assertEqual(self.run_case("from subject import choose\n" + body, source,
+                                               expected_status=1, assertion=line), [])
 
     def test_missing_assertion_reports_its_branch_and_early_return_only(self):
         lines = self.run_case("""\

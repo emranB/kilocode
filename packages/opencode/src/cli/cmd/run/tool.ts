@@ -970,7 +970,8 @@ function permBash(p: ToolPermissionProps<typeof BashTool>): ToolPermissionInfo {
   return {
     icon: "#",
     title: "Shell command",
-    lines: cmd ? [`$ ${cmd}`] : p.patterns.map((item) => `- ${item}`),
+    lines: [...(cmd ? [`$ ${cmd}`] : p.patterns.map((item) => `- ${item}`)),
+      ...(p.metadata.traceReturn && typeof p.metadata.description === "string" ? [p.metadata.description] : [])], // kilocode_change
   }
 }
 

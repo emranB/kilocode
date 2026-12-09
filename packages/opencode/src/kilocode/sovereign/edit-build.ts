@@ -531,6 +531,20 @@ export function publicUnitLocations(root: string, output: string, immutable: Rec
   if (cases.every(name => Object.hasOwn(locations,name))) return locations
 }
 
+export function publicEqualAssertion(root: string, output: string, immutable: Record<string, string>) {
+  const locations = publicUnitLocations(root, output, immutable)
+  if (!locations) return
+  for (const block of output.split(/^(?=(?:FAIL|ERROR): )/m)) {
+    const name = /^FAIL: ([^\n]+)\n/.exec(block)?.[1].trim()
+    const caller = name && locations[name]
+    if (!caller || caller.line < 1 || caller.line > 16384) continue
+    const frame = [...block.matchAll(/^  File "([^"\n]+)", line (\d+), in [^\n]+\n([^\n]*)/gm)]
+      .find(item => item[1] === path.resolve(root, caller.file) && Number(item[2]) === caller.line)
+    if (frame && /^\s*self\.assertEqual\([^\n]*?\b[A-Za-z_]\w*\s*\(/.test(frame[3]) && /^AssertionError:/m.test(block))
+      return {file: caller.file, line: caller.line}
+  }
+}
+
 // Keep failures from distinct test cases visible when a long traceback or diff dominates the raw log.
 function publicUnitReport(root: string, output: string, immutable: Record<string, string>) {
   const locations = publicUnitLocations(root, output, immutable)

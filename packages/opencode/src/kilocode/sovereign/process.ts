@@ -1,12 +1,13 @@
-import { nativeExceptionLines, tracedPublicLines, unmetPublicExceptions } from "./edit-build"
-import { candidateDiagnostic, claimCandidateCheck, evaluateCandidateCheck } from "./candidate-check"
+import { nativeExceptionLines, publicEqualAssertion, publicUnitEvidence, tracedPublicLines, unmetPublicExceptions } from "./edit-build"
+import { candidateDiagnostic, claimCandidateCheck, evaluateCandidateCheck, improvedPublicCandidate } from "./candidate-check"
 import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
 import { spawn } from "node:child_process"
 import { cp, open } from "node:fs/promises"
 import path from "node:path"
-import { Effect } from "effect"
+import { Cause, Effect } from "effect"
+import * as Permission from "@/permission"
 import { workspaceCommand } from "@kilocode/sandbox"
 import { directory, projection, relative } from "./filesystem"
 import type { Tool } from "@/tool/tool"
@@ -42,7 +43,7 @@ export type CheckObserver = (
 
 type Request =
   | PackageRequest
-  | { op: "verify"; args: string[]; traceMissingException?: string; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
+  | { op: "verify"; args: string[]; traceMissingException?: string; traceReturn?: {file: string; line: number; callerHash: string; sourceHash: string}; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
   | { op: "bash"; command: string }
   | {
       op: "glob" | "grep"
@@ -400,6 +401,19 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
               prior.state.status!=="completed" || !unmetPublicExceptions(root,prior.state.output,immutable))
             throw new Error("Tracing requires a missing exception in the preceding pinned public unittest")
         }
+        const assertion = plan.returnAssertion
+        let originalUnit: ReturnType<typeof publicUnitEvidence>
+        if (assertion) {
+          const prior = ctx.messages.filter(m => m.info.role === "assistant" && m.info.parentID === user.info.id)
+            .flatMap(m => m.parts).findLast(p => p.type === "tool" && p.tool === "bash" && p.state.status === "completed" &&
+              p.state.input.command === params.command && !p.state.input.candidateCheck && !p.state.input.sqliteSchema)
+          const checked = prior?.type === "tool" && prior.state.status === "completed" && prior.state.metadata.exit !== 0 &&
+            prior.state.metadata.outputPath === assertion.receipt && publicEqualAssertion(root, prior.state.output, immutable)
+          if (!module || assertion.file !== module.replaceAll(".", "/") + ".py" ||
+              !checked || checked.file !== assertion.file || checked.line !== assertion.line)
+            throw new Error("The return observation requires the original failed public assertion")
+          if (prior?.type === "tool" && prior.state.status === "completed") originalUnit = publicUnitEvidence(root, prior.state.output, immutable)
+        }
         const dir = yield* Effect.acquireRelease(Effect.promise(()=>directory(root,initial)),d=>Effect.promise(()=>d.handle.close()))
         yield* ctx.ask({permission:"bash",patterns:[params.command],always:[],metadata:{command:params.command,workdir:dir.target,
           confinement:"private source copies and registered public checks",candidateCheck:params.candidateCheck,
@@ -424,8 +438,33 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
           }
           return {rows,outputPath,executed}
         })
+        let returnSite: number | undefined
+        if (assertion && module && originalUnit && results.rows.length && results.rows.every(row => row.original.exit !== 0) &&
+            !improvedPublicCandidate(root, immutable, results.rows, originalUnit.failures, originalUnit.locations)) {
+          const traceReturn = {file: plan.file, line: assertion.line, callerHash: immutable[assertion.file], sourceHash: plan.baseHash}
+          const description = "Replay " + assertion.file + ":" + assertion.line + " on the original source. Report only " +
+            "the return line in " + plan.file + " that supplied the failed comparison. No values are recorded."
+          const approved = yield* ctx.ask({permission: "bash", patterns: [params.command], always: [],
+            metadata: {command: params.command, workdir: dir.target, description, confinement: "read-only public unittest return site",
+              traceReturn, caller: assertion.file, originalReceipt: assertion.receipt, disableAlways: true}}).pipe(Effect.as(true),
+            Effect.catchCause(cause => {
+              const error = Cause.squash(cause)
+              return error instanceof Permission.RejectedError || error instanceof Permission.DeniedError ||
+                error instanceof Permission.CorrectedError ? Effect.succeed(false) : Effect.failCause(cause)
+            }))
+          if (approved) returnSite = yield* Effect.promise(async signal => {
+            const active = AbortSignal.any([signal, ctx.abort, AbortSignal.timeout(CommandTimeout.clamp(params.timeout ?? 120000).timeout)])
+            // The replay can read its pinned caller and implementation. Other project files stay outside its projection.
+            const inputs = [path.join(root, assertion.file), path.join(root, plan.file)]
+            const traceScope = (file: string) => allowed(file) && inputs.some(input => input === file || input.startsWith(file + path.sep))
+            const trace = await run(dir, {op: "verify", args: [module], traceReturn}, active, ctx.sessionID, traceScope, MAX_LINES)
+              .catch(() => { signal.throwIfAborted(); ctx.abort.throwIfAborted(); return undefined })
+            const sites = trace?.exit === 0 && tracedPublicLines(trace.output, plan.file)
+            return sites && sites.length === 1 ? sites[0] : undefined
+          })
+        }
         return {title:"Compare proposed source using "+params.command,metadata:{exit:null,outputPath:results.outputPath,
-          candidateCheck:params.candidateCheck,candidateResults:results.rows,executedSourceLines:results.executed},output:results.rows.map(row => {
+          candidateCheck:params.candidateCheck,candidateResults:results.rows,executedSourceLines:results.executed,returnSite},output:results.rows.map(row => {
             const outcome = row.original.exit === 0 && row.supplemental ? row.supplemental : row.original
             return "Candidate " + (row.index + 1) + ": original exit " + row.original.exit +
               (row.supplemental ? ", supplemental exit " + row.supplemental.exit : "") +

@@ -48,6 +48,18 @@ test("rejects invalid targets, changed grant spellings, duplicate and no-op cont
     expect(() => registerCandidateCheck({ ...request, immutable: { [name]: sha(oracle) } })).toThrow()
 })
 
+test("return observations require a pinned caller, a receipt and an ordinary unittest comparison", () => {
+  const request = {...plan("/tmp/project"), file: "meter.py", command: "python3 -m unittest check_meter",
+    immutable: {"check_meter.py": sha("caller")}}
+  const assertion = {file: "check_meter.py", line: 9, receipt: "/tmp/check-results"}
+  const token = registerCandidateCheck({...request, returnAssertion: assertion})
+  expect(claimCandidateCheck(token, request).returnAssertion).toEqual(assertion)
+  for (const invalid of [{...assertion, file: "other.py"}, {...assertion, line: 0},
+      {...assertion, line: 16385}, {...assertion, receipt: ""}])
+    expect(() => registerCandidateCheck({...request, returnAssertion: invalid})).toThrow()
+  expect(() => registerCandidateCheck({...request, returnAssertion: assertion, traceMissingException: true})).toThrow()
+})
+
 test("expired one-use grants free their bounded registry slots", () => {
   const request = plan("/tmp/project")
   const start = performance.now() + 600_000

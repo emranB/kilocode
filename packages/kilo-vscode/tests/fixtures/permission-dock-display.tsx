@@ -99,6 +99,14 @@ check({ ...base, toolName: "bash", args: { command: "echo hi", description: `run
   escaped(hint, "Description hint")
 })
 
+// A separately approved diagnostic uses the normal shell card and its scope description.
+const traceDescription = "Replay check_meter.py:9 and report only the return line in meter.py."
+check({ ...base, always: [], toolName: "bash", args: { command: "python3 -m unittest check_meter",
+  description: traceDescription, disableAlways: true, traceReturn: { line: 9 } } }, (root) => {
+  assert.equal(text(root, '[data-slot="permission-hint"]'), traceDescription)
+  assert(text(root, '[data-slot="permission-command-code"]').includes("python3 -m unittest check_meter"))
+})
+
 // Ordinary command keeps its line breaks and escapes the control.
 check({ ...base, toolName: "bash", args: { command: `echo start\nprintf ${RAW}x\n` } }, (root) => {
   const code = text(root, '[data-slot="permission-command-code"]')
