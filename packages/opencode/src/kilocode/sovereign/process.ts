@@ -97,6 +97,7 @@ export async function run(
   checkpoint?: ReturnType<typeof sourceCheckpoint>,
   privateStage?: Stage,
   publicInputs?: ImmutableInputs,
+  deadline?: { milliseconds: number; expired: () => boolean },
 ) {
   const launch = workspaceCommand(
     request.op === "bash" || request.op === "package" || request.op === "verify"
@@ -121,8 +122,13 @@ export async function run(
     signal,
     killSignal: "SIGKILL",
   })
+  let timeoutMs: number | undefined
   const closed = new Promise<number | null>((resolve, reject) => {
-    proc.once("error", reject)
+    proc.once("error", error => {
+      // A deadline kills the child. Wait for close so its output is complete.
+      if (error.name === "AbortError" && deadline?.expired()) timeoutMs = deadline.milliseconds
+      else reject(error)
+    })
     proc.once("close", resolve)
   })
   let stalled: string | undefined
@@ -133,8 +139,9 @@ export async function run(
         })
       : undefined
   let exit = await closed.finally(() => endObservation?.())
-  signal.throwIfAborted()
-  if (stalled) {
+  if (timeoutMs !== undefined && deadline?.expired()) exit = 124
+  else signal.throwIfAborted()
+  if (stalled && timeoutMs === undefined) {
     await handle.write("\n" + stalled + "\n")
     exit = 124
   }
@@ -194,11 +201,13 @@ export async function run(
       ].join("\n")
     : ""
   const output =
+    (timeoutMs !== undefined ? "The command reached its " + timeoutMs + " ms time limit. Output captured before it stopped:\n" : "") +
     preview +
     diagnostic +
-    (truncated ? `\nFull output saved to: ${artifact.file} (read by lines or byteOffset/byteLimit)` : "")
+    (truncated || timeoutMs !== undefined ? `\nFull output saved to: ${artifact.file} (read by lines or byteOffset/byteLimit)` : "")
   const result = {
     exit,
+    ...(timeoutMs !== undefined && {timedOut: true, timeoutMs}),
     output,
     truncated,
     outputPath: artifact.file,
@@ -206,8 +215,9 @@ export async function run(
     returnedLines: text ? count : 0,
     contract,
   }
-  const saved = await checkpoint?.(stage.handle.fd, result).catch(() => undefined)
-  if (exit && owned && publicInputs && request.op === "verify" && !request.instrumentation && !request.sqliteSchema) {
+  // A deadline can interrupt a passing or failing check before its final result.
+  const saved = timeoutMs !== undefined ? undefined : await checkpoint?.(stage.handle.fd, result).catch(() => undefined)
+  if (timeoutMs === undefined && exit && owned && publicInputs && request.op === "verify" && !request.instrumentation && !request.sqliteSchema) {
     const trace = await cAssertionTrace("/proc/self/fd/" + stage.handle.fd, dir.target,
       ["node", ...request.args].join(" "), result, publicInputs, async () => {
         const timeout = AbortSignal.any([signal, AbortSignal.timeout(5000)])
@@ -533,21 +543,42 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         },
       })
       const timeout = CommandTimeout.clamp(params.timeout ?? 120000).timeout
-      const result = yield* Effect.promise((signal) =>
-        run(
-          dir,
-          development?.request ?? verification ?? { op: "bash", command: params.command },
-          AbortSignal.any([signal, ctx.abort, AbortSignal.timeout(timeout)]),
-          ctx.sessionID,
-          allowed,
-          MAX_LINES,
-          grant,
-          undefined,
-          verification && dir.target === root ? sourceCheckpoint(ctx, root, params.command.trim()) : undefined,
-          undefined,
-          verification && dir.target === root ? ctx.extra?.immutableInputs as ImmutableInputs | undefined : undefined,
-        ),
-      )
+      const result = yield* Effect.promise(async (signal) => {
+        const cancelled = AbortSignal.any([signal, ctx.abort])
+        const timer = AbortSignal.timeout(timeout)
+        const active = AbortSignal.any([cancelled, timer])
+        const deadline = !development || grant?.checkOnly
+          ? {milliseconds: timeout, expired: () => timer.aborted && !cancelled.aborted}
+          : undefined
+        try {
+          const completed = await run(
+            dir,
+            development?.request ?? verification ?? { op: "bash", command: params.command },
+            active,
+            ctx.sessionID,
+            allowed,
+            MAX_LINES,
+            grant,
+            undefined,
+            verification && dir.target === root ? sourceCheckpoint(ctx, root, params.command.trim()) : undefined,
+            undefined,
+            verification && dir.target === root ? ctx.extra?.immutableInputs as ImmutableInputs | undefined : undefined,
+            deadline,
+          )
+          cancelled.throwIfAborted()
+          return completed
+        } catch (error) {
+          if (!deadline?.expired() || !(error instanceof Error) || !["AbortError", "TimeoutError"].includes(error.name)) throw error
+          // Workspace projection can reach the deadline before a process exists.
+          const artifact = await createOutput(ctx.sessionID)
+          await using handle = artifact.handle
+          const notice = "The command reached its " + timeout + " ms time limit before a result was available."
+          await handle.writeFile(notice + "\n")
+          cancelled.throwIfAborted()
+          return {exit: 124, timedOut: true, timeoutMs: timeout, outputPath: artifact.file, truncated: false,
+            byteLength: Buffer.byteLength(notice) + 1, returnedLines: 1, output: notice + "\nFull output saved to: " + artifact.file}
+        }
+      })
       return {
         title: params.sqliteSchema ? params.command + (params.sqliteSchema.unsupportedCli ? " (schema and documented CLI rejection: " + params.sqliteSchema.unsupportedCli.file + ", database version " + params.sqliteSchema.unsupportedCli.version + ")" : " (SQLite schema requirements)") : params.instrumentation ? params.command + " (UndefinedBehaviorSanitizer)" : params.command,
         metadata: { ...result, ...(params.instrumentation && { instrumentation: params.instrumentation }), ...(params.sqliteSchema && {sqliteSchema:params.sqliteSchema}) },

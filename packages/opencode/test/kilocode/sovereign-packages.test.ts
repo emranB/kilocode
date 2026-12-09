@@ -300,6 +300,38 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
   },
 )
 
+test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)("an approved check deadline retains output while a caller abort cancels", async () => {
+  await using project = await packageOutput()
+  const command = "node pending.cjs"
+  await writeFile(path.join(project.root, "pending.cjs"), 'console.error("public palette comparison failed"); setInterval(() => {}, 1000)')
+  await writeFile(path.join(project.root, "sovereign.verify.json"), JSON.stringify({success: {test: command}}))
+  await provideTestInstance({directory: project.root, fn: async () => {
+    const approved: string[] = []
+    const ctx: Tool.Context = {
+      agent: "code", sessionID: SessionID.descending(), messageID: MessageID.ascending(), messages: [],
+      abort: new AbortController().signal, metadata: () => Effect.void,
+      filesystem: {root: project.root, read: () => true, choose: () => Effect.succeed("")},
+      ask: request => { approved.push(request.patterns[0]); return Effect.void },
+    }
+    const result = await Effect.runPromise(bash(project.root, {command, timeout: 1500}, ctx))
+    expect(approved).toEqual([command])
+    expect(result.metadata).toMatchObject({exit: 124, timedOut: true, timeoutMs: 1500})
+    expect(result.output).toContain("public palette comparison failed")
+    expect(result.output).toContain("1500 ms")
+    expect(result.output).toContain(result.metadata.outputPath)
+    expect(await readFile(result.metadata.outputPath, "utf8")).toContain("public palette comparison failed")
+    const cancelled = new AbortController()
+    const timer = setTimeout(() => cancelled.abort(), 350)
+    try {
+      await expect(Effect.runPromise(bash(project.root, {command, timeout: 2500}, {...ctx, abort: cancelled.signal}))).rejects.toThrow(/abort|cancel/i)
+    } finally {clearTimeout(timer)}
+    expect(approved).toEqual([command, command])
+    const short = await Effect.runPromise(bash(project.root, {command, timeout: 1}, ctx))
+    expect(short.metadata).toMatchObject({exit: 124, timedOut: true, timeoutMs: 1})
+    expect(short.output).toContain(short.metadata.outputPath)
+  }})
+})
+
 function profile(root: string, network: Profile["network"]): Profile {
   return {
     network,
