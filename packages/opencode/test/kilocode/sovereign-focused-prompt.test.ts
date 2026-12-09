@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { attempt } from "@/kilocode/sovereign/focused"
 import { verifyProject } from "@/kilocode/tool/background-process"
@@ -102,6 +102,18 @@ test("fresh scoped retry receives the rejected scratch edit only on its failing 
   }
 }, 15000)
 
+// Background requests can outlive the per-test fetch override. Give them a
+// private endpoint and wait for their request body before returning a response.
+const transport = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  async fetch(request) {
+    await request.arrayBuffer()
+    return new Response(null, { status: 503 })
+  },
+})
+afterAll(() => transport.stop(true))
+
 // Exercise the same /session/:id/message handler as the desktop. Only the provider transport is scripted.
 for (const scenario of [
   "repair",
@@ -140,7 +152,7 @@ for (const scenario of [
             ollama: {
               npm: "@ai-sdk/openai-compatible",
               options: {
-                baseURL: "http://127.0.0.1:11434/v1",
+                baseURL: new URL("/v1", transport.url).href,
                 ...(scenario === "structured-disabled" ? { supportsStructuredOutputs: false } : {}),
               },
               models: Object.fromEntries(
