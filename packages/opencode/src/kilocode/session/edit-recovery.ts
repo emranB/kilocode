@@ -1,6 +1,8 @@
 import path from "node:path"
 import { diffLines } from "diff"
 import { exactReplacementPresent } from "@/kilocode/session/exact-replacement"
+import { mutationFiles } from "@/kilocode/sovereign/verification-progress"
+import { captureFile } from "@/kilocode/sovereign/worker-checkpoint"
 import { observedPage } from "@/kilocode/sovereign/observed-lines"
 import type { MessageV2 } from "@/session/message-v2"
 
@@ -329,6 +331,32 @@ export function editGuidance(item: ReturnType<typeof pendingEdits>["pending"][nu
   const added = changes?.filter(row => row.added).slice(0, 4).map(row => preview(row.value))
   const summary = added?.length ? " The rejected proposal intended to introduce " + added.join(", ") + "." : ""
   return `The edit for ${JSON.stringify(item.path)} failed to match. Inspect the current file and choose a different exact oldString, or a permitted patch with fresh context.${summary} Rejected edit receipt: ${item.failureReceipt}. Preserve unrelated edits.`
+}
+
+// A later mutation warrants checking the new workspace even if its diff did not establish the rejected edit.
+export function laterEdit(parts: MessageV2.ToolPart[], pending: PendingEdit[]) {
+  const failures = new Set(pending.map(item => item.failureReceipt))
+  const first = parts.findIndex(part => failures.has(part.id))
+  if (first >= 0) return parts.slice(first + 1).findLast(part => mutationFiles([part]).length > 0)?.id
+}
+
+export async function replacementEvidence(root: string, pending: PendingEdit[], canRead: (file: string) => boolean) {
+  const results: string[] = []
+  const sources = new Map<string, Awaited<ReturnType<typeof captureFile>> | undefined>()
+  for (const item of pending) {
+    const name = path.relative(root, item.path)
+    if (!name || path.isAbsolute(name) || name === ".." || name.startsWith(".." + path.sep) || !canRead(item.path)) {
+      results.push("Rejected edit " + item.failureReceipt + ": no authorized source comparison.")
+      continue
+    }
+    if (!sources.has(name)) sources.set(name, await captureFile(root, name, false).catch(() => undefined))
+    const source = sources.get(name)
+    const status = source?.content == null || !item.replacement ? "literal comparison unavailable" :
+      source.content.includes(item.replacement) ? "submitted replacement text is present" : "submitted replacement text is absent"
+    results.push("Rejected edit " + item.failureReceipt + " in " + name +
+      (source?.file ? " at " + source.file.sha : "") + ": " + status + ".")
+  }
+  return results
 }
 
 export function editStatus(result: ReturnType<typeof pendingEdits>) {
