@@ -1934,7 +1934,9 @@ export const layer = Layer.effect(
           candidate = tree ?? candidate
           const agent = yield* agents.get(lastUser.agent)
           if (agent) {
-            const runVerification = Effect.fnUntraced(function* (beforeCheck: string | undefined, fresh: boolean) {
+            const runVerification = Effect.fnUntraced(function* (initialSnapshot: string | undefined, fresh: boolean) {
+              let beforeCheck = initialSnapshot
+              let beforeIntegration: string | undefined
               const started = Date.now()
               const part = {
                 id: PartID.ascending(), sessionID, messageID: assistantID,
@@ -1956,7 +1958,10 @@ export const layer = Layer.effect(
                   permission, agents, sessions, agent, session,
                   request: { ...request, sessionID, tool: { messageID: assistantID, callID: part.callID } },
                 }).pipe(Effect.asVoid, Effect.orDie),
-              }, partial ? [partial] : checks ?? [], undefined, !!partial).pipe(Effect.onInterrupt(() => sessions.updatePart({ ...part, state: { status: "error",
+              }, partial ? [partial] : checks ?? [], undefined, !!partial, recovery || confirmedDebug ? () => Effect.gen(function* () {
+                beforeIntegration = initialSnapshot
+                beforeCheck = yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" })
+              }) : undefined).pipe(Effect.onInterrupt(() => sessions.updatePart({ ...part, state: { status: "error",
                 input: args, error: "Verification cancelled", time: { start: started, end: Date.now() } } }).pipe(Effect.provideService(InstanceRef, ctx))),
                 Effect.catchCause((cause) => isInterrupted(cause) ? Effect.interrupt : Effect.succeed({
                 title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
@@ -1969,11 +1974,11 @@ export const layer = Layer.effect(
                 yield* sessions.updatePart({ ...part, state: { status: "completed", input: args,
                   title: "Workspace changed during verification",
                   output: "The workspace changed while these checks ran. Their results do not verify the current revision.\\n" + result.output,
-                  metadata: { beforeCheck, afterCheck, supersededResult: result.metadata },
+                  metadata: { beforeIntegration, beforeCheck, afterCheck, supersededResult: result.metadata },
                   time: { start: started, end: Date.now() },
                 } })
               }
-              return { part, started, args, result, afterCheck, changed }
+              return { part, started, args, result, beforeIntegration, beforeCheck, afterCheck, changed }
             })
             let run = yield* runVerification(tree, false)
             if (run.changed) {
@@ -1990,7 +1995,8 @@ export const layer = Layer.effect(
                 return false
               }
             }
-            const { part, started, args, result, afterCheck } = run
+            tree = run.beforeCheck
+            const { part, started, args, result, beforeIntegration, afterCheck } = run
             // A command may change files while running. Keep both boundaries and
             // do not attribute its outcome to an unverified final snapshot.
             const testedSnapshot = tree === afterCheck ? tree : undefined
@@ -2015,7 +2021,7 @@ export const layer = Layer.effect(
             const receipt = {
               ...part,
               state: { ...result, ...(partial && partialResult?.passed ? { title: "Declared " + partial.name + " passed" } : {}),
-                metadata: { ...result.metadata, testedSnapshot, beforeCheck: tree, afterCheck, edits, ...(boundaryHint && { readBoundaryHint: boundaryHint }), planRevision, model: recovery?.model?.modelID },
+                metadata: { ...result.metadata, testedSnapshot, beforeIntegration, beforeCheck: tree, afterCheck, edits, ...(boundaryHint && { readBoundaryHint: boundaryHint }), planRevision, model: recovery?.model?.modelID },
                 input: args, status: "completed" as const, time: { start: started, end: Date.now() } },
             }
             const historyWithCheck = msgs.map(message => message.info.id === assistantID

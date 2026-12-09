@@ -313,6 +313,7 @@ export function verifyProject(
   approved?: NonNullable<Effect.Success<typeof projectChecks>>,
   isolated?: string,
   partial = false,
+  afterIntegration?: () => Effect.Effect<void>,
 ): Effect.Effect<{title: string; output: string; metadata: Meta}> {
   return Effect.gen(function* () {
     if (yield* sandboxed) return invalid("verify_project", "Project verification is unavailable while the sandbox is enabled")
@@ -343,6 +344,8 @@ export function verifyProject(
         metadata: { checks, ...resumed.metadata },
       }
     }
+    // A retained branch can update the workspace before the actual project checks start.
+    if (resumed?.title === "Verified parallel changes applied" && afterIntegration) yield* afterIntegration()
     for (const { name, command } of configured) {
       const lookup = ctx.extra?.verifiedCheck as ((name: string, command: string) => Effect.Effect<Check | undefined>) | undefined
       if (lookup && !partial && !isolated && !resumed) {
