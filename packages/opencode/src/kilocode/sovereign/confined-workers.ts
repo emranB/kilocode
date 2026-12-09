@@ -530,11 +530,13 @@ export function confinedWorkers(
         yield* Effect.promise(() => event("unchanged-batch", { checkpoint, priorReceipt: priorFailure.receipt }))
         return {
           title: "Previous worker result at the current checkpoint",
-          output: priorFailure.output,
+          output: "Saved worker report for the unchanged checkpoint. No new checks ran.\n" + priorFailure.output,
           metadata: {
             parallel: {
               status: priorFailure.status,
+              reused: true,
               receipt: priorFailure.receipt,
+              editableFiles: [...writes],
               checkpoint,
               directory: root,
               commands: [...new Set(Object.values(plan.checks).map((args) => args.join(" ")))],

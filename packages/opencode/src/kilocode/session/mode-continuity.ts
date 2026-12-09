@@ -32,6 +32,20 @@ export function simulatedTool(parts: MessageV2.Part[], available: ReadonlySet<st
   return match[2]
 }
 
+// Older stored calls identify a cache hit by its native title. New calls also
+// carry an explicit flag. Only the failed verifier can issue this receipt.
+function savedWorkerReport(part: MessageV2.ToolPart, root: string) {
+  const state = part.state
+  if (part.tool !== "background_process" || state.status !== "completed" || state.input.action !== "verify_parallel") return
+  const report = state.metadata?.parallel
+  if (!report || (report.reused !== true && state.title !== "Previous worker result at the current checkpoint") ||
+      !["branch-failed", "integration-failed"].includes(report.status) ||
+      typeof report.directory !== "string" || !path.isAbsolute(report.directory) || path.resolve(report.directory) !== path.resolve(root) ||
+      typeof report.checkpoint !== "string" || !/^[0-9a-f]{64}$/.test(report.checkpoint) ||
+      typeof report.receipt !== "string" || !report.receipt) return
+  return JSON.stringify([report.checkpoint, report.receipt])
+}
+
 // Keep a failed parent check attached to its command and observed source tree.
 // A success for another check cannot certify it. A new tree or worker result
 // needs its own evidence.
@@ -50,7 +64,7 @@ export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV
       const state = part.state
       if (state.status === "error" && (state.metadata?.permissionDecision || /user rejected|permission[^\n]*denied|cancell?ed|aborted/i.test(state.error))) return
       if (state.status !== "completed") continue
-      if ((part.tool === "background_process" && state.input.action === "verify_parallel") ||
+      if ((part.tool === "background_process" && state.input.action === "verify_parallel" && !savedWorkerReport(part, root)) ||
           (part.tool === "question" && state.metadata?.dismissed)) return
       if (part.tool !== "bash" || state.input.candidateCheck || state.input.instrumentation || state.input.sqliteSchema) continue
       const row = receipts.find(row => row.partID === part.id)
@@ -97,11 +111,23 @@ export function pendingCheckRecovery(commands: readonly string[], failedCommand?
 // turn needs fresh checks. Reads and denied or unchanged edits preserve receipts.
 export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: string, root: string) {
   let pending: { commands: string[]; editableFiles: string[]; blocked: boolean; repeated?: string; failedRepair?: string } | undefined
+  let reused: string | undefined
+  let reuseCount = 0
+  const inspected = new Set<string>()
+  const attempted = new Map<string, string>()
   let failedActions = 0
   const passed = new Set<string>()
   const observations = new Map<string, number>()
   const session = history.find(message => message.info.role === "user" && message.info.id === userID)?.info.sessionID
   const directory = path.resolve(root)
+  function directCheck(command: string, exit: number, diagnostic: string) {
+    const result = Hash.fast(JSON.stringify([exit, diagnostic]))
+    if (attempted.get(command) !== result) reuseCount = 0
+    attempted.set(command, result)
+    if (exit === 0) passed.add(command)
+    else passed.delete(command)
+  }
+
   for (const message of history) {
     if (message.info.role !== "assistant" || message.info.parentID !== userID || (session && message.info.sessionID !== session)) continue
     for (const part of message.parts) {
@@ -117,6 +143,16 @@ export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: stri
             path.resolve(verdict.directory) !== directory || !Array.isArray(verdict.commands)) continue
         const commands: string[] = verdict.commands.filter((c: unknown): c is string => typeof c === "string" && !!c.trim())
         const files: string[] = Array.isArray(verdict.editableFiles) ? verdict.editableFiles.filter((f: unknown) => typeof f === "string") : []
+        const saved = savedWorkerReport(part, root)
+        if (saved && pending) {
+          reuseCount = reused === saved ? reuseCount + 1 : 1
+          reused = saved
+          continue
+        }
+        reused = saved
+        reuseCount = saved ? 1 : 0
+        inspected.clear()
+        attempted.clear()
         pending = {commands:[...new Set([...(pending?.commands ?? []), ...commands])],
           editableFiles:[...new Set([...(pending?.editableFiles ?? []), ...files])].slice(0,32), blocked:false}
         failedActions = 0
@@ -136,6 +172,10 @@ export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: stri
             state.metadata.workerEdits.some(row => row?.outcome === "applied")))) {
         passed.clear()
         observations.clear()
+        inspected.clear()
+        attempted.clear()
+        reuseCount = 0
+        reused = undefined
         failedActions = 0
       }
       const observation = Hash.fast(JSON.stringify([part.tool, state.input, state.status === "completed" ? state.output : state.error]))
@@ -150,22 +190,34 @@ export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: stri
             (part.tool === "bash" && /^Unsupported confined/i.test(state.error)))))) {
         if (++failedActions >= 2) pending.failedRepair = part.tool
       }
-      if (part.tool !== "bash" || typeof cmd !== "string") continue
+      if (part.tool === "read" && state.status === "completed" && typeof state.input.filePath === "string") {
+        const file = path.relative(directory, path.resolve(directory, state.input.filePath)).split(path.sep).join("/")
+        if (pending.editableFiles.includes(file) && count === 1) {
+          inspected.add(file)
+          reuseCount = 0
+        }
+      }
+      if (part.tool !== "bash" || typeof cmd !== "string" || state.input.candidateCheck || state.input.instrumentation || state.input.sqliteSchema) continue
       const workdir = typeof state.input.workdir === "string" ? state.input.workdir : "."
       if (path.resolve(directory, workdir) !== directory) continue
       if (state.status === "completed" && Array.isArray(state.metadata?.checks)) {
         for (const result of state.metadata.checks) {
           if (!result || !pending.commands.includes(result.command)) continue
-          if (result.exit === 0) passed.add(result.command)
-          else passed.delete(result.command)
+          if (typeof result.exit === "number") directCheck(result.command, result.exit, typeof result.diagnostic === "string" ? result.diagnostic : "")
         }
+      } else if (pending.commands.includes(cmd)) {
+        if (state.status === "completed" && typeof state.metadata?.exit === "number") directCheck(cmd, state.metadata.exit, state.output)
+        else passed.delete(cmd)
       }
-      if (!pending.commands.includes(cmd)) continue
-      if (state.status === "completed" && state.metadata?.exit === 0) passed.add(cmd)
-      else passed.delete(cmd)
     }
   }
-  return pending && (!pending.commands.length || !pending.commands.every(c => passed.has(c))) ? pending : undefined
+  if (!pending || (pending.commands.length && pending.commands.every(command => passed.has(command)))) return
+  const cached = reused && reuseCount > 0 ? {
+    attempts: reuseCount,
+    unreadFiles: pending.editableFiles.filter(file => !inspected.has(file)),
+    untriedCommands: pending.commands.filter(command => !attempted.has(command)),
+  } : undefined
+  return {...pending, cached}
 }
 
 export function requestsWorkspaceWork(text: string) {

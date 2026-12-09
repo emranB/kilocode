@@ -73,6 +73,18 @@ test("a parent check keeps its own failed receipt until the same source passes o
   worker.parts[1] = {...workerPart, tool: "background_process"}
   expect(find(worker, failed)).toMatchObject({command: "check colors", exit: 1})
   expect(find(failed, worker)).toBeUndefined()
+  const cached = structuredClone(worker)
+  const part = cached.parts[1]
+  if (part.type !== "tool" || part.state.status !== "completed") throw new Error("Expected a completed worker")
+  part.state.title = "Previous worker result at the current checkpoint"
+  part.state.metadata = {parallel: {status: "branch-failed", reused: true, checkpoint: "1".repeat(64),
+    directory: root, receipt: "/receipts/first.json"}}
+  expect(find(failed, cached)).toMatchObject({command: "check colors", output: "invalid color"})
+  expect(find(failed, cached, worker)).toBeUndefined()
+  expect(find(failed, cached, denied)).toBeUndefined()
+  part.state.metadata.parallel.directory = "/another-project"
+  expect(find(failed, cached)).toBeUndefined()
+
 })
 
 function message(role: string, id: string, text: string, sessionID = "s", parentID = "u") {
@@ -191,6 +203,45 @@ test("a failed worker verdict requires all exact project checks after the last e
   expect(pending(api,browser)).toBeUndefined()
   expect(pending(api,browser,receipt("edit",{filePath:"app.js"},{diff:"changed"}))).toBeDefined()
   expect(pending(api,browser,receipt("edit",{filePath:"app.js"},{diff:"changed"}),api,browser)).toBeUndefined()
+})
+
+test("saved worker reports retain parent checks, direct reads and denials on the same checkpoint", () => {
+  const root = "/project"
+  const commands = ["node palette.cjs", "node sketch.cjs"]
+  const files = ["tone.txt", "shape.txt"]
+  const receipt = (tool: string, input: object, metadata: object, title = "") => ({
+    ...message("assistant", "a", ""), parts: [{type: "tool", tool, state: {status: "completed", input, metadata, title, output: "public result"}}],
+  }) as MessageV2.WithParts
+  const batch = (reused: boolean, number = 1, legacy = false) =>
+    receipt("background_process", {action: "verify_parallel"}, {parallel: {
+      status: "branch-failed", directory: root, commands, editableFiles: files, checkpoint: "a".repeat(64),
+      receipt: "/receipts/" + number, ...(!legacy && reused && {reused: true}),
+    }}, legacy ? "Previous worker result at the current checkpoint" : "Worker verification failed")
+  const publicCheck = (command: string, exit: number) => receipt("bash", {command, workdir: "."}, {exit})
+  const read = receipt("read", {filePath: "/project/tone.txt"}, {})
+  const denial = {...message("assistant", "a", ""), parts: [{type: "tool", tool: "edit", state: {
+    status: "error", input: {}, error: "The user rejected permission",
+  }}]} as MessageV2.WithParts
+  const history = (...parts: MessageV2.WithParts[]) => pendingWorkerChecks([batch(false), ...parts], "u", root)
+  const saved = batch(true)
+  expect(history(publicCheck(commands[0], 0), read, saved)?.cached).toMatchObject({
+    attempts: 1, unreadFiles: [files[1]], untriedCommands: [commands[1]],
+  })
+  expect(history(saved, saved, read, saved)?.cached?.attempts).toBe(1)
+  expect(history(saved, read, saved, read, saved)?.cached?.attempts).toBe(2)
+  expect(history(saved, publicCheck(commands[0], 1), saved)?.cached?.attempts).toBe(1)
+  const changed = publicCheck(commands[0], 1)
+  const changedPart = changed.parts[0]
+  if (changedPart.type !== "tool" || changedPart.state.status !== "completed") throw new Error("Expected a public check")
+  changedPart.state.output = "another behavior failed"
+  expect(history(publicCheck(commands[0], 1), saved, changed, saved)?.cached?.attempts).toBe(1)
+  expect(history(saved, read, saved, receipt("read", {filePath: "/project/tone.txt", offset: 10}, {}), saved)?.cached?.attempts).toBe(1)
+  expect(history(saved, saved, batch(false, 2))?.cached).toBeUndefined()
+  expect(history(saved, saved, batch(true, 2))?.cached?.attempts).toBe(1)
+  expect(history(denial, saved)?.blocked).toBe(true)
+  expect(history(read, receipt("edit", {filePath: files[0]}, {diff: "changed"}), saved)?.cached?.unreadFiles).toEqual(files)
+  expect(history(publicCheck(commands[0], 0), batch(true, 1, true), publicCheck(commands[1], 0))).toBeUndefined()
+  expect(history(publicCheck(commands[0], 0), saved, batch(false, 2), publicCheck(commands[1], 0))).toBeDefined()
 })
 
 test("published worker verification stays bound to its turn, root and last workspace change", () => {

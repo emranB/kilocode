@@ -2712,8 +2712,9 @@ export const layer = Layer.effect(
           }
           const inspectParentChecks = sovereign && controlledMode === "code" && requestsWorkspaceWork(taskText) &&
             !!immutableInputs?.["sovereign.verify.json"] && canReadDeclaration(manifestPath)
-          if (inspectParentChecks && projectChecks === undefined && turnTools.some(part => part.tool === "bash" &&
-              part.state.status === "completed" && typeof part.state.metadata?.exit === "number" && part.state.metadata.exit !== 0)) {
+          if (inspectParentChecks && projectChecks === undefined && turnTools.some(part => part.state.status === "completed" && (
+              (part.tool === "bash" && typeof part.state.metadata?.exit === "number" && part.state.metadata.exit !== 0) ||
+              (part.tool === "background_process" && part.state.input.action === "verify_parallel")))) {
             projectChecks = yield* Effect.promise(() => captureFile(ctx.directory, "sovereign.verify.json", false)
               .then(file => file.content && file.file?.sha === immutableInputs!["sovereign.verify.json"]
                 ? registeredParentChecks(file.content) ?? null : null).catch(() => null))
@@ -2819,7 +2820,7 @@ export const layer = Layer.effect(
           const previousBatch = priorStep?.parts.findLast(part => part.type === "tool" && part.tool === "background_process" &&
             part.state.status === "completed" && part.state.input.action === "verify_parallel") // kilocode_change
           const resumableReceipt = previousBatch?.type === "tool" && previousBatch.state.status === "completed" &&
-            previousBatch.state.metadata?.parallel?.resumable === true && previousBatch.state.metadata.parallel.receipt // kilocode_change
+            previousBatch.state.metadata?.parallel?.resumable === true && !previousBatch.state.metadata.parallel.reused && previousBatch.state.metadata.parallel.receipt // kilocode_change
           const resumePlan = dispatchedParallelPlan && typeof resumableReceipt === "string" &&
             !resumedParallelReceipts.has(resumableReceipt) && resumedParallelReceipts.size < 3 && tools.background_process &&
             !KiloSessionPromptQueue.hasFollowup(sessionID) && availablePlan && requestedParallelPlan(taskText, availablePlan) &&
@@ -3448,6 +3449,26 @@ export const layer = Layer.effect(
               return "break" as const
             }
             // kilocode_change end
+            const cached = workerVerdict?.cached
+            if (cached && !workerVerdict.blocked && parts.some(part => part.type === "tool" && part.tool === "background_process" &&
+                part.state.status === "completed" && part.state.metadata?.parallel?.reused === true)) {
+              const check = tools.bash && cached.untriedCommands.find(command => projectChecks?.has(command) &&
+                Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action !== "deny")
+              const file = tools.read && cached.unreadFiles.find(name => canReadDeclaration(path.resolve(ctx.directory, name)))
+              const next = check ? "Request this untried published check from the project root: " + JSON.stringify(check) + "." :
+                file ? "Read the declared implementation file " + JSON.stringify(file) + ", which the parent has not inspected at this checkpoint." :
+                "Use the available parent tools and the recorded direct diagnostics for a distinct permitted correction, or report the concrete blocker."
+              if (cached.attempts >= 2) {
+                const route = yield* parentRepairRoute(lastUser.model)
+                if (!route.advance()) {
+                  terminal = "repeated-failure"
+                  reason = "The same saved worker receipt was requested again without new parent evidence. The project remains unverified. " + next
+                  return "break" as const
+                }
+              }
+              actionRetry = "The last worker call reused its saved receipt. Another default dispatch at this checkpoint will return that report. " + next
+              return "continue" as const
+            }
             if ((workerVerdict?.repeated || workerVerdict?.failedRepair) && !workerVerdict.blocked &&
                 parts.some(p => p.type === "tool") && !handle.message.error) {
               const route = yield* parentRepairRoute(lastUser.model)
@@ -3528,6 +3549,11 @@ export const layer = Layer.effect(
                     workerRetry.instruction
                   if (pendingWorker) actionRetry += " Outstanding project verification: " + pendingWorker.commands.join(", ") + "."
                   return "continue" as const
+                }
+                if (pendingWorker?.cached && !pendingWorker.blocked) {
+                  terminal = "repeated-failure"
+                  reason = "The available model route stopped with a saved worker receipt and outstanding project checks: " + pendingWorker.commands.join(", ")
+                  return "break" as const
                 }
                 const now = Date.now()
                 yield* sessions.updatePart({type:"text", id:PartID.ascending(), sessionID, messageID:msg.id,
