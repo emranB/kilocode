@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import type { MessageV2 } from "../../src/session/message-v2"
-import { checkedEditRevision, observedPage, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
+import { checkedEditRevision, observedPage, projectEditReplays, rejectedEditRevision, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
 import { sourceDigest } from "../../src/kilocode/sovereign/source-edit"
 import { editGuidance, pendingEdits } from "../../src/kilocode/session/edit-recovery"
 
@@ -73,7 +73,7 @@ test("exact edits across models bind to the read and detect changes outside its 
   expect(page?.start).toBe(2)
   expect(checkedEditRevision(page, bytes)).toBe(hash)
   expect(checkedEditRevision(page, bytes, hash)).toBe(hash)
-  expect(() => checkedEditRevision(page, bytes, "b".repeat(64))).toThrow("Omit expectedSourceHash")
+  expect(() => checkedEditRevision(page, bytes, "b".repeat(64))).toThrow("differs from the authorized read")
   const changed = Buffer.concat([bytes, Buffer.from(" outside the page")])
   expect(() => checkedEditRevision(page, changed)).toThrow("file changed")
   expect(() => checkedEditRevision(page, changed, sourceDigest(changed))).toThrow("file changed")
@@ -81,6 +81,34 @@ test("exact edits across models bind to the read and detect changes outside its 
   expect(() => checkedEditRevision(undefined, bytes, "wrong")).toThrow("Read the current file")
   expect(observedPage(messages(user, {...e4b, info: {...e4b.info, sessionID: "other"}}), root, target)).toBeUndefined()
   expect(observedPage(messages(user, e4b, turn({...read, tool: "edit_lines"})), root, target)).toBeUndefined()
+})
+
+test("refreshes a stale source page without replaying its accepted edit or sending the replacement twice", () => {
+  const original = "duplicate"
+  const replacement = "long replacement ".repeat(100)
+  const input = { filePath: target, oldString: original, newString: replacement, expectedSourceHash: hash }
+  const accepted = { id: "accepted", type: "tool", tool: "edit", state: {
+    status: "completed", input, metadata: { filepath: target, observedRead: "page", filediff: { patch: "native diff" } },
+  } }
+  const error = (f: () => unknown) => { try { f() } catch (e) { return String((e as Error).message) } return "" }
+  const stale = error(() => checkedEditRevision(undefined, Buffer.from("new file"), hash))
+  const rejected = { id: "rejected", type: "tool", tool: "edit", state: { status: "error", input, error: stale } } as MessageV2.ToolPart
+  const history = messages(user, turn(read, accepted, rejected))
+  const repair = rejectedEditRevision(history, root, rejected)
+  expect(String(repair?.accepted)).toBe("accepted")
+  expect(repair?.read?.filePath).toBe(target)
+  expect(repair?.read?.limit).toBeLessThanOrEqual(48)
+  expect(rejectedEditRevision(messages(user, turn(rejected)), root, rejected)).toBeUndefined()
+  const projected = projectEditReplays(history, new Map([["rejected", "accepted"]]))
+  expect(JSON.stringify(projected).split(replacement)).toHaveLength(2)
+  expect(JSON.stringify(history).split(replacement)).toHaveLength(3)
+
+  const mismatched = { ...rejected, state: { ...rejected.state, status: "error",
+    error: error(() => checkedEditRevision(observedPage(messages(user, turn(read)), root, target), bytes, "a".repeat(64))),
+  } } as MessageV2.ToolPart
+  const current = rejectedEditRevision(messages(user, turn(read, mismatched)), root, mismatched)
+  expect(current?.read).toBeUndefined()
+  expect(current?.page.receipt).toBe("page")
 })
 
 test("restating a range boundary preserves adjacent content unless it is explicitly deleted", () => {
