@@ -49,6 +49,20 @@ test("a parent check keeps its own failed receipt until the same source passes o
   expect(find(step("check colors", 1, "source-A", {candidateCheck: "private"}))).toBeUndefined()
   expect(find(step("check colors", 1, "source-A", {workdir: "branch"}))).toBeUndefined()
   expect(find(failed, step("compound", 0, "source-A", {}, {checks: [{command: "check colors", exit: 0}]}))).toBeUndefined()
+  const sequence = step("check form && check colors", 2, "source-A", {}, {checks: [
+    {command: "check form", exit: 0},
+    {command: "check colors", exit: 2, diagnostic: "ambiguous palette", outputPath: "colors.log"},
+  ]})
+  for (const history of [[sequence], [failed, sequence]]) {
+    expect(find(...history)).toMatchObject({
+      command: "check colors", exit: 2, output: "ambiguous palette", outputPath: "colors.log",
+    })
+  }
+  expect(find(sequence, step("check colors", 0))).toBeUndefined()
+  const older = step("check form && check colors", 2, "source-A", {}, {checks: [
+    {command: "check colors", exit: 2, outputPath: "old-colors.log"},
+  ]})
+  expect(find(older)).toMatchObject({command: "check colors", exit: 2, output: "", outputPath: "old-colors.log"})
   expect(lastParentFailure([failed], {...user, sessionID: SessionID.make("ses_another")}, root, commands)).toBeUndefined()
   const denied = step("check colors", 1)
   denied.parts[1] = {...denied.parts[1], type: "tool", tool: "bash", state: {status: "error", input: {}, error: "The user rejected permission"}} as MessageV2.ToolPart

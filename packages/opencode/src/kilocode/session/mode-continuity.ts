@@ -55,13 +55,25 @@ export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV
       if (part.tool !== "bash" || state.input.candidateCheck || state.input.instrumentation || state.input.sqliteSchema) continue
       const row = receipts.find(row => row.partID === part.id)
       if (!row || row.workdir !== path.resolve(root) || row.snapshot !== snapshot) continue
-      if (Array.isArray(state.metadata?.checks)) {
-        for (const result of state.metadata.checks) if (result?.exit === 0 && commands.has(result.command)) seen.add(result.command)
-        continue
+      // A sequence has one output log per command. Its combined transcript
+      // can include other checks, including commands reserved for workers.
+      const checks = Array.isArray(state.metadata.checks)
+        ? state.metadata.checks
+        : [{ ...row, diagnostic: state.output }]
+      for (const check of checks.toReversed()) {
+        if (typeof check?.command !== "string" || typeof check.exit !== "number" || !Number.isSafeInteger(check.exit)) continue
+        if (!commands.has(check.command) || seen.has(check.command)) continue
+        seen.add(check.command)
+        if (check.exit === 0) continue
+        return {
+          command: check.command,
+          snapshot,
+          callID: part.callID,
+          exit: check.exit,
+          output: typeof check.diagnostic === "string" ? check.diagnostic : "",
+          outputPath: typeof check.outputPath === "string" ? check.outputPath : undefined,
+        }
       }
-      if (!commands.has(row.command) || seen.has(row.command)) continue
-      seen.add(row.command)
-      if (row.exit !== 0) return {command: row.command, snapshot, callID: part.callID, exit: row.exit, output: state.output, outputPath: row.outputPath}
     }
   }
 }

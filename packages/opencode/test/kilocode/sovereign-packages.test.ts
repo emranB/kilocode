@@ -231,6 +231,9 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
         const failed = await execute()
         expect(approved).toEqual([commands[0]])
         expect(failed.metadata.exit).not.toBe(0)
+        expect(failed.metadata).toMatchObject({ checks: [{
+          command: commands[0], exit: failed.metadata.exit, diagnostic: expect.stringMatching(/box\.take|TypeError/),
+        }] })
         expect(failed.output).toContain("check.mjs:5 box.take()")
         expect(failed.output).toContain("check.mjs:4 const box = build()")
         expect(failed.output).toContain("mailbox.mjs:1 export async function createMailbox()")

@@ -334,12 +334,14 @@ export function bash(root: string, params: BashParams, ctx: Tool.Context): Effec
           sequence.commands.join(", "),
       )
     const { commands } = sequence
-    const checks: { command: string; exit: number | null; outputPath: string }[] = []
+    const checks: { command: string; exit: number | null; outputPath: string; diagnostic?: string }[] = []
     const output: string[] = []
     for (const command of commands) {
       ctx.abort.throwIfAborted()
       const result = yield* singleCommand(root, { ...params, command }, ctx)
-      checks.push({ command, exit: result.metadata.exit, outputPath: result.metadata.outputPath })
+      const { exit, outputPath } = result.metadata
+      const diagnostic = exit ? candidateDiagnostic(root, { exit, output: result.output }) : undefined
+      checks.push({ command, exit, outputPath, diagnostic })
       output.push(command + "\n" + result.output)
       if (result.metadata.exit !== 0) break
     }
