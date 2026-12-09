@@ -5,6 +5,7 @@ import { Tool } from "@/tool/tool"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { containsPath } from "@/project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
+import { Instance } from "@/kilocode/instance"
 import { KiloSession } from "@/kilocode/session"
 import { SessionID } from "@/session/schema"
 import { PositiveInt } from "@opencode-ai/core/schema"
@@ -243,7 +244,13 @@ function verify(params: Params, info: BackgroundProcess.Info, configured = false
     clamp(params.timeout, MONITOR_TIMEOUT_MIN_MS, MONITOR_TIMEOUT_MAX_MS, MONITOR_TIMEOUT_MS)
   const deadline = timeout === undefined ? undefined : Date.now() + timeout
   const watchdog = configured ? failedTestWatchdog(info.command, undefined, info.cwd) : undefined
-  return Effect.gen(function* () {
+  return Effect.scoped(Effect.gen(function* () {
+    const instance = yield* InstanceState.context
+    // Cancellation can run after the caller leaves the workspace context.
+    yield* Effect.addFinalizer(() => Effect.promise(() => Instance.restore(instance, async () => {
+      const current = await BackgroundProcess.get(info.id)
+      if (current && !STOPPED.includes(current.status)) await BackgroundProcess.stop(info.id)
+    })))
     while (true) {
       const current = yield* Effect.promise(() => BackgroundProcess.get(info.id))
       const stalled = current && !STOPPED.includes(current.status) && current.outputBytes !== undefined
@@ -268,10 +275,7 @@ function verify(params: Params, info: BackgroundProcess.Info, configured = false
       }
       yield* Effect.sleep("200 millis")
     }
-  }).pipe(Effect.ensuring(Effect.promise(async () => {
-    const current = await BackgroundProcess.get(info.id)
-    if (current && !STOPPED.includes(current.status)) await BackgroundProcess.stop(info.id)
-  })))
+  }))
 }
 
 const Checks = Schema.Struct({

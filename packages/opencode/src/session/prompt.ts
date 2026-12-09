@@ -1900,7 +1900,7 @@ export const layer = Layer.effect(
         }
         const automaticChecks = parts.filter((part) => isVerification(part) && part.state.input.automatic === true)
         const confirmedDebug = lastUser.agent === "debug" && approvedDebugUser === lastUser.id
-        const tree = (recovery || confirmedDebug) ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" }) : undefined
+        let tree = (recovery || confirmedDebug) ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" }) : undefined
         const changedTree = !!recovery && !!tree && tree !== candidate
         if (changedTree && candidate) changedThinkingCheckpoint = tree
         const fromWorker = trigger === "delegated-edits"
@@ -1933,33 +1933,63 @@ export const layer = Layer.effect(
           candidate = tree ?? candidate
           const agent = yield* agents.get(lastUser.agent)
           if (agent) {
-            const started = Date.now()
-            const part = {
-              id: PartID.ascending(), sessionID, messageID: assistantID,
-              type: "tool" as const, tool: "background_process", callID: ulid(),
+            const runVerification = Effect.fnUntraced(function* (beforeCheck: string | undefined, fresh: boolean) {
+              const started = Date.now()
+              const part = {
+                id: PartID.ascending(), sessionID, messageID: assistantID,
+                type: "tool" as const, tool: "background_process", callID: ulid(),
+              }
+              const args = { action: "verify_project", automatic: true, ...(partial ? {phase: partial.name === "build" ? "after-edit" : "after-edit-" + partial.name} : {}) }
+              yield* sessions.updatePart({ ...part, state: { status: "running", input: args, time: { start: started } } })
+              // Tool history is chronological; the stored session stream returns newest first.
+              const history = hasParallelPlan
+                ? (yield* MessageV2.stream(sessionID).pipe(Effect.provideService(Database.Service, database))).reverse()
+                : msgs
+              const result = yield* verifyProject({
+                sessionID, messageID: assistantID, agent: agent.name, callID: part.callID,
+                abort: AbortSignal.any([]), messages: history, extra: { shell: (yield* config.get()).shell, immutableInputs, verifiedCheck: fresh ? undefined : verifiedCheck(assistantID) },
+                metadata: (value) => sessions.updatePart({
+                  ...part, state: { status: "running", input: args, ...value, time: { start: started } },
+                }).pipe(Effect.asVoid),
+                ask: (request) => KiloSessionPrompt.askPermission({
+                  permission, agents, sessions, agent, session,
+                  request: { ...request, sessionID, tool: { messageID: assistantID, callID: part.callID } },
+                }).pipe(Effect.asVoid, Effect.orDie),
+              }, partial ? [partial] : checks ?? [], undefined, !!partial).pipe(Effect.onInterrupt(() => sessions.updatePart({ ...part, state: { status: "error",
+                input: args, error: "Verification cancelled", time: { start: started, end: Date.now() } } }).pipe(Effect.provideService(InstanceRef, ctx))),
+                Effect.catchCause((cause) => isInterrupted(cause) ? Effect.interrupt : Effect.succeed({
+                title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
+              })))
+              const afterCheck = (recovery || confirmedDebug) ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" }) : undefined
+              const completed = "checks" in result.metadata ? result.metadata.checks : undefined
+              const changed = beforeCheck !== afterCheck && (result.title === "Project verification passed" ||
+                !!completed?.length && completed.every(check => typeof check.command === "string"))
+              if (changed) {
+                yield* sessions.updatePart({ ...part, state: { status: "completed", input: args,
+                  title: "Workspace changed during verification",
+                  output: "The workspace changed while these checks ran. Their results do not verify the current revision.\\n" + result.output,
+                  metadata: { beforeCheck, afterCheck, supersededResult: result.metadata },
+                  time: { start: started, end: Date.now() },
+                } })
+              }
+              return { part, started, args, result, afterCheck, changed }
+            })
+            let run = yield* runVerification(tree, false)
+            if (run.changed) {
+              if (KiloSessionPromptQueue.hasFollowup(sessionID)) return false
+              const nextSnapshot = run.afterCheck
+              if (nextSnapshot) {
+                tree = nextSnapshot
+                run = yield* runVerification(tree, true)
+              }
+              if (run.changed) {
+                terminal = "check-blocked"
+                reason = nextSnapshot ? "The workspace changed during both verification attempts. Run the project checks again on a stable revision." :
+                  "The workspace changed during verification and the new revision was unavailable. Run the project checks again on a stable revision."
+                return false
+              }
             }
-            const args = { action: "verify_project", automatic: true, ...(partial ? {phase: partial.name === "build" ? "after-edit" : "after-edit-" + partial.name} : {}) }
-            yield* sessions.updatePart({ ...part, state: { status: "running", input: args, time: { start: started } } })
-            // Tool history is chronological; the stored session stream returns newest first.
-            const history = hasParallelPlan
-              ? (yield* MessageV2.stream(sessionID).pipe(Effect.provideService(Database.Service, database))).reverse()
-              : msgs
-            const result = yield* verifyProject({
-              sessionID, messageID: assistantID, agent: agent.name, callID: part.callID,
-              abort: AbortSignal.any([]), messages: history, extra: { shell: (yield* config.get()).shell, immutableInputs, verifiedCheck: verifiedCheck(assistantID) },
-              metadata: (value) => sessions.updatePart({
-                ...part, state: { status: "running", input: args, ...value, time: { start: started } },
-              }).pipe(Effect.asVoid),
-              ask: (request) => KiloSessionPrompt.askPermission({
-                permission, agents, sessions, agent, session,
-                request: { ...request, sessionID, tool: { messageID: assistantID, callID: part.callID } },
-              }).pipe(Effect.asVoid, Effect.orDie),
-            }, partial ? [partial] : checks ?? [], undefined, !!partial).pipe(Effect.onInterrupt(() => sessions.updatePart({ ...part, state: { status: "error",
-              input: args, error: "Verification cancelled", time: { start: started, end: Date.now() } } })),
-              Effect.catchCause((cause) => isInterrupted(cause) ? Effect.interrupt : Effect.succeed({
-              title: "Project verification failed", output: String(Cause.squash(cause)), metadata: {},
-            })))
-            const afterCheck = (recovery || confirmedDebug) ? yield* snapshots.track({ sessionID, messageID: assistantID, snapshotInitialization: "wait" }) : undefined
+            const { part, started, args, result, afterCheck } = run
             // A command may change files while running. Keep both boundaries and
             // do not attribute its outcome to an unverified final snapshot.
             const testedSnapshot = tree === afterCheck ? tree : undefined
@@ -2062,12 +2092,12 @@ export const layer = Layer.effect(
               }
               if (result.title === "Project verification passed") {
                 failure = undefined
-                const checkedTree = afterCheck
+                const checkedTree = testedSnapshot
                 if (checkedTree) {
                   checkpoint = checkedTree
                   candidate = checkedTree
                 }
-                yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, model: recovery.model?.modelID, checkpoint })
+                yield* Effect.logInfo("sovereign verified", { "session.id": sessionID, model: recovery.model?.modelID, checkpoint: testedSnapshot })
               }
               if (spec) {
                 terminal = result.title === "Project verification passed" ? "verified" : "check-blocked"

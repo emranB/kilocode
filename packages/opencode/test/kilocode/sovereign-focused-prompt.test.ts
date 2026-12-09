@@ -3,6 +3,7 @@ import { afterAll, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { attempt } from "@/kilocode/sovereign/focused"
 import { verifyProject } from "@/kilocode/tool/background-process"
+import type { MessageV2 } from "@/session/message-v2"
 import { MessageID, SessionID } from "@/session/schema"
 import type { Tool } from "@/tool/tool"
 import { Server } from "@/server/server"
@@ -120,6 +121,8 @@ for (const scenario of [
   "progress",
   "cycle",
   "concurrent",
+  "verification-change",
+  "verification-churn",
   "blocked",
   "deny-edit",
   "overflow",
@@ -135,6 +138,7 @@ for (const scenario of [
   test(
     "normal Code focused repair: " + scenario,
     async () => {
+      const moving = scenario === "verification-change" || scenario === "verification-churn"
       const structured = scenario.startsWith("structured")
       const target = "value.cjs"
       const build = "node --check value.cjs"
@@ -216,6 +220,16 @@ for (const scenario of [
             ? 'const n = require("./value.cjs"); console.error("PUBLIC_SAMPLE n=0"); if(n > 0)console.error("PUBLIC_SAMPLE n=1"); if(n===0 || process.argv.includes("--full") && n!==2){console.error("Check failed at smoke.cjs:"+(n+1)+": expected two");process.exit(1)}'
             : `if (require("./value.cjs") !== 2) {require("node:fs").writeSync(2, ${JSON.stringify(failure + "\n")});process.exitCode=1}`,
         )
+        if (moving) {
+          // The verifier reads one revision and a background change lands before it returns.
+          await Bun.write(directory + "/smoke.cjs", [
+            'const fs = require("node:fs")',
+            'const seen = fs.readFileSync("value.cjs", "utf8")',
+            'console.log("Observed source:", seen.trim())',
+            (scenario === "verification-change" ? 'if (!seen.includes("changed")) ' : '') +
+              'fs.appendFileSync("value.cjs", "// changed during verification\\n")',
+          ].join("\n"))
+        }
         await Bun.write(
           directory + "/sovereign.verify.json",
           JSON.stringify({
@@ -371,6 +385,27 @@ for (const scenario of [
         await turn
         const messages = await request("/session/" + id + "/message")
         const transcript = JSON.stringify(messages)
+        if (moving) {
+          const states = (messages as MessageV2.WithParts[]).flatMap(row => row.parts).flatMap(part =>
+            part.type === "tool" && part.tool === "background_process" && part.state.status === "completed" &&
+              part.state.input.action === "verify_project" ? [part.state] : [])
+          expect(states).toHaveLength(2)
+          expect(states[0].title).toBe("Workspace changed during verification")
+          expect(states[0].metadata.beforeCheck).not.toBe(states[0].metadata.afterCheck)
+          expect(states[0].metadata.testedSnapshot).toBeUndefined()
+          expect(states[0].metadata.checks).toBeUndefined()
+          expect(states[0].metadata.supersededResult.checks.at(-1).raw).toContain("Observed source: module.exports = 0")
+          expect(states[1].metadata.beforeCheck).toBe(states[0].metadata.afterCheck)
+          expect(states[1].output).toContain("// changed during verification")
+          if (scenario === "verification-change") {
+            expect(states[1].title).toBe("Project verification passed")
+            expect(states[1].metadata.testedSnapshot).toBe(states[1].metadata.afterCheck)
+          } else {
+            expect(states[1].title).toBe("Workspace changed during verification")
+            expect(transcript).toContain("workspace changed during both verification attempts")
+            expect(transcript).not.toContain("All required project checks passed")
+          }
+        }
         if (scenario === "repair") {
           expect(probes).toEqual([tiers[0], tiers[0], tiers[1], tiers[1]])
           expect(transcript).toContain("Focused repair verified")
@@ -415,6 +450,7 @@ for (const scenario of [
           scenario === "overflow" ||
           scenario === "focused-overflow"
             ? prefix + "module.exports = 2\n"
+            : moving ? seed + "// changed during verification\n".repeat(scenario === "verification-change" ? 1 : 2)
             : scenario === "concurrent"
               ? kept
               : seed
