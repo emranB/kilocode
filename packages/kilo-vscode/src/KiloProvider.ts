@@ -5,6 +5,7 @@ import { inModelSuite, modelSuite } from "@opencode-ai/core/util/sovereign-routi
 import { readModelSuite } from "./shared/sovereign-model-suite"
 import * as path from "path"
 import { dockerEndpoint } from "./services/cli-backend/launched-backend"
+import { recoverManagedTunnel } from "./services/cli-backend/managed-tunnel"
 import { homedir } from "node:os"
 import { existsSync, readFileSync } from "fs"
 import * as vscode from "vscode"
@@ -1654,7 +1655,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           }
           break
         case "connectSovereignBackend":
-          void this.connectSovereignBackend(message.endpoint)
+          void this.connectSovereignBackend(message.endpoint, true)
           break
         case "disconnectSovereignBackend":
           if (this.backend.status !== "connecting") {
@@ -3119,7 +3120,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     } : null })
   }
 
-  private async connectSovereignBackend(address?: string): Promise<void> {
+  private async connectSovereignBackend(address?: string, userInitiated = false): Promise<void> {
     if (!this.managedBackend || this.backend.status === "connecting") return
     const previous = this.backend
     if ([...this.sessionStatusMap.values()].some(status => status !== "idle")) {
@@ -3140,7 +3141,16 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       const options = config?.provider?.ollama?.options
       const configured = ollamaEndpoint(typeof options?.baseURL === "string" ? options.baseURL : "http://127.0.0.1:11434")
       endpoint = address ? ollamaEndpoint(address) : configured
-      await ollamaInstalledModels(endpoint, endpoint === configured && typeof options?.apiKey === "string" ? options.apiKey : undefined)
+      const apiKey = endpoint === configured && typeof options?.apiKey === "string" ? options.apiKey : undefined
+      try {
+        await ollamaInstalledModels(endpoint, apiKey)
+      } catch (error) {
+        if (!userInitiated || !vscode.workspace.isTrusted || vscode.env.appName !== "Sovereign IDE" ||
+          client !== this.client || !(await recoverManagedTunnel(error, endpoint, vscode.env.appRoot))) {
+          throw new Error("Ollama inventory unavailable.", { cause: error })
+        }
+        await ollamaInstalledModels(endpoint, apiKey)
+      }
       if (client !== this.client) throw new Error("The agent connection changed. Try connecting again.")
       const context = this.extensionContext
       if (address && context) {
