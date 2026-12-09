@@ -9,11 +9,11 @@ import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput } from "./immutable-inputs"
 import { browserParserFailure } from "./check-contract"
-import { applyPrivateStatement, contextRepair, privateStatement, type RejectedStatement } from "./private-statement"
+import { applyPrivateStatement, privateStatement, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
-import { equivalentOperationGroup, operationSelection } from "./operation-selection"
+import { equivalentOperationGroup } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
-import { applicationWriteExceptions, privateWriterAlternative, type WriteObservation } from "./application-observations"
+import { applicationWriteExceptions, type WriteObservation } from "./application-observations"
 import type { Tool } from "@/tool/tool"
 import { directory, type Authority } from "./filesystem"
 import { createOutput, outputPath } from "./output"
@@ -49,13 +49,6 @@ type FailedCheck = {
   outputPath?: string
   contract?: Awaited<ReturnType<typeof checkCandidate>>["contract"]
 }
-type ActionPreview = {
-  candidate: string
-  command: string
-  exit: number | null
-  outputPath?: string
-  diagnostic: string
-}
 type CheckObservation = {
   candidate: string
   command: string
@@ -71,7 +64,6 @@ type Draft = Receipt & {
   diagnostic: string
   rejectedEdit?: unknown
   rejectedStatement?: RejectedStatement
-  preview?: ActionPreview
   observations?: CheckObservation[]
   diagnoses?: Record<string, unknown>
   triedIndependent?: boolean
@@ -87,13 +79,7 @@ type BatchFailure = {
   output: string
   status: "branch-failed" | "integration-failed"
 }
-type OwnerFailure = NonNullable<ReturnType<typeof ownedIntegrationFailure>> & {
-  verifiedOperation?: NonNullable<ReturnType<typeof operationSelection>> & {
-    file: string
-    checks: number
-    candidate: string
-  }
-}
+type OwnerFailure = NonNullable<ReturnType<typeof ownedIntegrationFailure>>
 export type WorkerPublication = {
   user: string
   call: string
@@ -359,14 +345,16 @@ async function checkCandidate(
     undefined,
     observe,
   )
+  const exceptions = applicationWriteExceptions(result.output, files, writable)
   return {
-    passed: result.exit === 0,
+    passed: result.exit === 0 && !exceptions.length,
     command: command.join(" "),
     exit: result.exit,
     outputPath: result.outputPath,
     outputBytes: result.byteLength,
-    diagnostic: result.output.slice(0, 2400),
-    applicationExceptions: applicationWriteExceptions(result.output, files, writable),
+    diagnostic: exceptions.length ? "Observed application write errors: " + JSON.stringify(exceptions).slice(0, 1100) +
+      "\n" + result.output.slice(0, 1200) : result.output.slice(0, 2400),
+    applicationExceptions: exceptions,
     contract: result.contract,
   }
 }
@@ -665,7 +653,6 @@ export function confinedWorkers(
             let latestCheck = draft?.latestCheck
             let rejectedEdit = draft?.rejectedEdit
             let rejectedStatement = draft?.rejectedStatement
-            let preview = draft?.preview
             const observations = [...(draft?.observations ?? [])]
             const cleared = new Set(draft?.cleared ?? [])
             const diagnoses = { ...draft?.diagnoses }
@@ -736,71 +723,7 @@ export function confinedWorkers(
                   rejectedStatement.end === statement.end
                     ? rejectedStatement
                     : undefined
-                const contextual =
-                  statement && previousStatement && !previousStatement.triedContext
-                    ? contextRepair(statement, files, previousStatement, currentCandidate)
-                    : undefined
-                if (statement && previousStatement && contextual) {
-                  abort.throwIfAborted()
-                  try {
-                    await verifyAuthority("dispatch")
-                  } catch (cause) {
-                    throw new WorkerAuthorityFailure(String(cause), { cause })
-                  }
-                  previousStatement.triedContext = true
-                  statement.refactor = contextual
-                  await event("private-context-candidate", {
-                    branch: branch.name,
-                    source: currentCandidate,
-                    file: statement.file,
-                    from: statement.from,
-                    to: statement.to,
-                    modelProposal: hash(previousStatement.body),
-                    replacement: hash(contextual.after),
-                  })
-                }
                 if (statement) triedStatement = true
-                let actionCheck: ActionPreview | undefined
-                if (statement?.refactor?.callback) {
-                  const approved = commands.find((args) => args.join(" ") === latestCheck?.command)
-                  if (!approved) throw new Error("The code action has no approved private check.")
-                  const alternative = applyPrivateStatement(statement, files, { codeAction: statement.refactor.id })
-                  const alternateFiles = {
-                    ...files,
-                    ...Object.fromEntries(alternative.map((r) => [r.path, r.content])),
-                  }
-                  const id = hash(alternateFiles)
-                  if (preview?.candidate !== id || preview.command !== approved.join(" ")) {
-                    abort.throwIfAborted()
-                    try {
-                      await verifyAuthority("dispatch")
-                    } catch (cause) {
-                      throw new WorkerAuthorityFailure(String(cause), { cause })
-                    }
-                    const verdict = await checkCandidate(
-                      alternateFiles,
-                      approved,
-                      ctx,
-                      abort,
-                      inputs,
-                      engine.observeFailedTest,
-                      branch.files,
-                    )
-                    preview = {
-                      candidate: id,
-                      command: verdict.command,
-                      exit: verdict.exit,
-                      outputPath: verdict.outputPath,
-                      diagnostic: verdict.contract?.failure ?? verdict.diagnostic.slice(-650),
-                    }
-                    await event("private-action-preview", {
-                      branch: branch.name,
-                      action: statement.refactor.id,
-                      ...preview,
-                    })
-                  }
-                  actionCheck = preview
-                }
                 const modelRequest = {
                   model: extra.workerCatalog![selected].id,
                   think,
@@ -819,7 +742,6 @@ export function confinedWorkers(
                   independent,
                   statement,
                   previousStatement,
-                  actionCheck,
                   integrationIssue: previous && !draft && !latestCheck ? integrationIssue : undefined,
                   signal: abort,
                   beforeRequest: async (body: string, purpose = "proposal", wireModel = selected) => {
@@ -855,46 +777,7 @@ export function confinedWorkers(
                     void event("timing", { branch: branch.name, model: selected, timing })
                   },
                 }
-                let reviewedOperation
-                const option = modelRequest.integrationIssue?.verifiedOperation
-                if (option && index === 0 && files[option.file]?.split(option.before).length === 2) {
-                  const choice = await engine.reviewVerifiedAlternative(
-                    modelRequest,
-                    {
-                      request: branch.request,
-                      nativeFailure: integrationIssue?.sites.map(({ file, line, code, meaning }) => ({
-                        file,
-                        line,
-                        code,
-                        meaning,
-                      })),
-                      checkedScope: {
-                        file: option.file,
-                        receiverMethod: option.method,
-                        original: option.before,
-                        proposed: option.after,
-                      },
-                      possibleExecutionPaths: option.paths,
-                      original: "Combined project verification failed.",
-                      preview: { passedRegisteredChecks: option.checks, applicationWriteExceptions: 0 },
-                    },
-                    "integration-operation-review",
-                  )
-                  await event("integration-operation-decision", {
-                    branch: branch.name,
-                    model: selected,
-                    candidate: option.candidate,
-                    selected: choice?.keepCandidate === true,
-                    reason: choice?.reason,
-                  })
-                  if (choice?.keepCandidate === true)
-                    reviewedOperation = {
-                      files: [{ path: option.file, edits: [{ oldString: option.before, newString: option.after }] }],
-                    }
-                }
-                const value =
-                  reviewedOperation ??
-                  (contextual ? { codeAction: contextual.id } : await engine.ollamaProposal(modelRequest))
+                const value = await engine.ollamaProposal(modelRequest)
                 const proposal: { path: string; content: string }[] = statement
                   ? applyPrivateStatement(statement, files, value)
                   : engine.validateProposal(value, branch.files, files, repair, rejectedEdit, parserLine, true)
@@ -928,7 +811,6 @@ export function confinedWorkers(
                   throw new Error(
                     "That proposal already lost checked progress at this checkpoint. Edit the retained candidate differently.",
                   )
-                const writeIssues: WriteObservation[] = []
                 for (const command of commands) {
                   const check = await checkCandidate(
                     updated,
@@ -939,7 +821,6 @@ export function confinedWorkers(
                     engine.observeFailedTest,
                     branch.files,
                   )
-                  if (check.passed) writeIssues.push(...check.applicationExceptions)
                   await event("branch-check", { branch: branch.name, model: selected, ...check })
                   if (!check.passed) {
                     const proposedCheck = {
@@ -1053,95 +934,9 @@ export function confinedWorkers(
                     throw new Error(check.diagnostic || "Branch verification failed")
                   }
                 }
-                const writer = writeIssues
-                  .map((issue) => ({ issue, alternative: privateWriterAlternative(updated, branch.files, issue) }))
-                  .find((row) => row.alternative)
-                if (writer?.alternative) {
-                  const change = writer.alternative,
-                    previewFiles = { ...updated, [change.file]: change.content }
-                  const verdicts = []
-                  for (const command of [...commands, ...commands]) {
-                    abort.throwIfAborted()
-                    try {
-                      await verifyAuthority("dispatch")
-                    } catch (cause) {
-                      throw new WorkerAuthorityFailure(String(cause), { cause })
-                    }
-                    const checked = await checkCandidate(
-                      previewFiles,
-                      command,
-                      ctx,
-                      abort,
-                      inputs,
-                      engine.observeFailedTest,
-                      branch.files,
-                    )
-                    verdicts.push({
-                      command: checked.command,
-                      exit: checked.exit,
-                      applicationExceptions: checked.applicationExceptions,
-                      outputPath: checked.outputPath,
-                    })
-                    if (!checked.passed || checked.applicationExceptions.length) break
-                  }
-                  await event("private-write-review", {
-                    branch: branch.name,
-                    observed: writer.issue,
-                    preview: hash(previewFiles),
-                    verdicts,
-                  })
-                  if (
-                    verdicts.length === commands.length * 2 &&
-                    verdicts.every((v) => v.exit === 0 && !v.applicationExceptions.length)
-                  ) {
-                    const chosen = await engine.reviewVerifiedAlternative(
-                      modelRequest,
-                      {
-                        request: branch.request,
-                        requirements: branch.context
-                          .filter((f) => /\.(md|txt|rst)$/i.test(f))
-                          .slice(0, 2)
-                          .map((f) => ({
-                            path: f,
-                            lines: original[f]
-                              ?.split(/\r?\n/)
-                              .filter((s) =>
-                                /concurr|serializ|data loss|durab|persist|atomic|simultaneous|overlap/i.test(s),
-                              )
-                              .slice(0, 6),
-                          })),
-                        previousCheckpoint: {
-                          publicAssertions: "passed",
-                          nativeWriteFailures: writer.issue.occurrences,
-                          observation: writer.issue,
-                        },
-                        proposedCheckpoint: {
-                          publicAssertions: "passed twice",
-                          nativeWriteFailures: 0,
-                          mutation: writer.issue.operation,
-                          behavior:
-                            "Each original mutation and its error reporting are preserved. Calls to this local writer execute in invocation order.",
-                          before: change.original,
-                          after: change.replacement,
-                          awaitedCallSites: change.callSites,
-                        },
-                      },
-                      "write-reliability-review",
-                    )
-                    await event("private-write-decision", {
-                      branch: branch.name,
-                      selected: chosen?.keepCandidate === true,
-                      reason: chosen?.reason,
-                    })
-                    if (chosen?.keepCandidate === true) {
-                      proposedEdits[change.file] = change.content
-                      updated[change.file] = change.content
-                    }
-                  }
-                }
                 const recordReviews = publicRecordReviews(updated, branch.files, branch.context, branch.request)
                 if (recordReviews.length) {
-                  const decisions: boolean[] = []
+                  const decisions: (string | undefined)[] = []
                   // The authorized starting tier reviews the resource contract independently of repair-tier drafts.
                   const reviewer = model
                   const reviewerEntry = extra.workerCatalog![reviewer]
@@ -1167,7 +962,7 @@ export function confinedWorkers(
                   for (const review of recordReviews) {
                     abort.throwIfAborted()
                     const verdict = await engine.reviewPublicRecord({ ...reviewOptions, review })
-                    decisions.push(verdict.selected === true)
+                    decisions.push(verdict.replacement)
                     await event("public-record-decision", {
                       branch: branch.name,
                       model: reviewer,
@@ -1175,7 +970,6 @@ export function confinedWorkers(
                       file: review.file,
                       kind: review.kind,
                       before: review.before,
-                      after: review.after,
                       ...verdict,
                     })
                   }
@@ -1256,7 +1050,6 @@ export function confinedWorkers(
                 diagnostic,
                 rejectedEdit,
                 rejectedStatement,
-                preview,
                 observations,
                 diagnoses,
                 triedIndependent,
@@ -1398,60 +1191,7 @@ export function confinedWorkers(
           for (const { branch } of branches) {
             const issue = ownedIntegrationFailure(check.contract, branch.files, combined)
             if (!issue) continue
-            const owner: OwnerFailure = issue
-            owners[branch.name] = owner
-            for (const site of issue.sites) {
-              const option = site.adjacentCalls && operationSelection(site.adjacentCalls, site.code, site.line)
-              const current = combined[site.file]
-              if (!option || typeof current !== "string" || current.split(option.before).length !== 2) continue
-              const preview = { ...combined, [site.file]: current.replace(option.before, () => option.after) }
-              const verdicts: {
-                label: string
-                passed: boolean
-                applicationExceptions: WriteObservation[]
-                outputPath?: string
-              }[] = []
-              for (const [label, args] of Object.entries(plan.checks)) {
-                ctx.abort.throwIfAborted()
-                yield* Effect.promise(() => verifyAuthority("dispatch"))
-                const verdict = yield* runWorker((signal) =>
-                  checkCandidate(
-                    preview,
-                    args,
-                    ctx,
-                    AbortSignal.any([signal, ctx.abort]),
-                    inputs,
-                    engine.observeFailedTest,
-                    [...writes],
-                  ),
-                )
-                verdicts.push({
-                  label,
-                  passed: verdict.passed,
-                  applicationExceptions: verdict.applicationExceptions,
-                  outputPath: verdict.outputPath,
-                })
-                if (!verdict.passed || verdict.applicationExceptions.length) break
-              }
-              const candidate = hash(preview),
-                passed =
-                  verdicts.length === Object.keys(plan.checks).length &&
-                  verdicts.every((v) => v.passed && !v.applicationExceptions.length)
-              yield* Effect.promise(() =>
-                event("integration-operation-preview", {
-                  branch: branch.name,
-                  candidate,
-                  file: site.file,
-                  method: option.method,
-                  frame: site.line,
-                  paths: option.paths,
-                  passed,
-                  verdicts,
-                }),
-              )
-              if (passed) owner.verifiedOperation = { ...option, file: site.file, checks: verdicts.length, candidate }
-              break
-            }
+            owners[branch.name] = issue
           }
           const targeted = Object.keys(owners).length > 0
           const signature = JSON.stringify([

@@ -21,12 +21,17 @@ test("validates scoped selections against the original source and returns only a
   const choices = review()
   expect(choices.map((r) => r.kind)).toEqual(["input-type", "returned-record"])
   expect(choices[1].collection?.otherResults).toEqual(["return inventory"])
-  const updated = applyRecordReviews(files, choices, [true, true])["field.mjs"]
+  expect(choices.every(review => !Object.hasOwn(review, "after"))).toBe(true)
+  const proposed = ['typeof input.sample === "string" ? input.sample.trim() : ""',
+    '({ utc: "now", station: reading.station, sample: reading.sample })']
+  const updated = applyRecordReviews(files, choices, proposed)["field.mjs"]
   expect(updated).toContain('typeof input.sample === "string" ? input.sample.trim() : ""')
-  expect(updated).toContain('return { station: reading.station, utc: "now", sample: reading.sample };')
+  expect(updated).toContain('return ({ utc: "now", station: reading.station, sample: reading.sample });')
+  expect(applyRecordReviews(files, choices, [undefined, "{ privateKey: data }"])).toEqual({})
+  expect(applyRecordReviews(files, choices, [undefined, "({}); writeSomething(); ({})"])).toEqual({})
   expect(files["field.mjs"]).toBe(code)
-  expect(applyRecordReviews(files, choices, [false, false])).toEqual({})
-  expect(() => applyRecordReviews({ ...files, "field.mjs": code + "\n// current" }, choices, [true, true])).toThrow(
+  expect(applyRecordReviews(files, choices, [])).toEqual({})
+  expect(() => applyRecordReviews({ ...files, "field.mjs": code + "\n// current" }, choices, proposed)).toThrow(
     "source changed",
   )
 })

@@ -4,6 +4,7 @@ import { chmod, link, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } 
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
+  candidateDiagnostic,
   claimCandidateCheck,
   evaluateCandidateCheck,
   registerCandidateCheck,
@@ -90,6 +91,53 @@ async function box(allowed: (file: string) => boolean = () => true) {
     },
   }
 }
+
+test.if(process.platform === "linux")("a non-unittest compile failure keeps its middle diagnostic and full log path", async () => {
+  await using b = await box()
+  const output = ["compiling widgets", ".".repeat(6500), "lib/widget.cc:35: error: mismatched arguments",
+    ".".repeat(6500), "build finished with status 1"].join("\n")
+  const rows = await evaluateCandidateCheck(b.request, b.fd, async () => ({
+    exit: 1, output, outputPath: "/logs/compile.log",
+  }), b.stop.signal)
+  const result = rows[0].original
+  const message = candidateDiagnostic(b.request.root, result)
+  expect(message).toContain("compiling widgets")
+  expect(message).toContain("widget.cc:35: error: mismatched arguments")
+  expect(message).toContain("build finished with status 1")
+  expect(message.length).toBeLessThanOrEqual(1100)
+  expect(result.outputPath).toBe("/logs/compile.log")
+})
+
+test.if(process.platform === "linux")("private checks retain each pinned failure and its own full output receipt", async () => {
+  await using b = await box()
+  const cases = [
+    ["test_one", "north", "south"],
+    ["test_two", "first", "second"],
+  ]
+  const logs = ["one.log", "two.log", "three.log"]
+  const blocks = cases.map(([name, actual, expected], i) => [
+    "FAIL: " + name + " (suite.Example)", "------", "Traceback (most recent call last):",
+    '  File "' + path.join(b.request.root, "check.cjs") + '", line ' + (i + 8) + ", in " + name,
+    "    self.assertEqual(current, desired)",
+    "AssertionError: " + actual + " != " + expected, "long diff detail\n".repeat(360),
+  ].join("\n"))
+  const output = blocks.join("\n") + "\nRan 2 tests in 0.20s\n\nFAILED (failures=2)\n"
+  let calls = 0
+  const rows = await evaluateCandidateCheck(b.request, b.fd, async () => ({
+    exit: 1, output, outputPath: logs[calls++],
+  }), b.stop.signal)
+  expect(rows.map(row => row.original.outputPath)).toEqual(logs)
+  for (const { original } of rows) {
+    expect(Buffer.byteLength(original.output)).toBeLessThanOrEqual(4000)
+    expect(original.unit?.failures).toEqual(["test_one (suite.Example)", "test_two (suite.Example)"])
+    const diagnostic = candidateDiagnostic(b.request.root, original)
+    expect(diagnostic.length).toBeLessThan(1800)
+    expect(diagnostic).toContain("check.cjs:8")
+    expect(diagnostic).toContain("north != south")
+    expect(diagnostic).toContain("check.cjs:9")
+    expect(diagnostic).toContain("first != second")
+  }
+})
 
 test.if(process.platform === "linux")(
   "checks original then supplemental, stops at first full pass and restores original inode and permissions",

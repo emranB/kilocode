@@ -205,8 +205,8 @@ export function protectedName(name: string) {
   return protectedNames.has(key) || key.startsWith(".sovereign-")
 }
 
-async function entries(root: string, name: string, op: Operation) {
-  if (process.platform === "win32" && (removal(op) || op === "edit")) {
+async function entries(root: string, name: string) {
+  if (process.platform === "win32") {
     const win = await import("./windows")
     return win.entries(root, name)
   }
@@ -231,7 +231,7 @@ export async function candidates(root: string, spec: Intent) {
   let visited = 0
   while (pending.length) {
     const name = pending.pop()!
-    for (const entry of await entries(root, name, spec.operation)) {
+    for (const entry of await entries(root, name)) {
       if (++visited > 50000) return [] // require an explicit parent when the search is incomplete
       if (protectedName(entry.name) || entry.name.includes("\\")) continue
       const child = path.join(name, entry.name)
@@ -327,12 +327,13 @@ async function bindRemoval(root: string, operation: Removal, name: string) {
 export async function bind(root: string, operation: Operation, input: string) {
   const name = relative(root, input)
   if (!name || components(name).some(protectedName)) throw new Error("Protected workspace target")
-  if (process.platform === "win32" && operation === "edit")
-    return (await import("./windows")).bindEdit(path.join(root, name))
-  if (removal(operation)) {
-    if (process.platform === "win32") return (await import("./windows")).bind(root, operation, name)
-    return bindRemoval(root, operation, name)
+  if (process.platform === "win32") {
+    const win = await import("./windows")
+    if (removal(operation)) return win.bind(root, operation, name)
+    if (operation === "edit") return win.bindEdit(path.join(root, name))
+    return win.bindWrite(path.join(root, name), operation)
   }
+  if (removal(operation)) return bindRemoval(root, operation, name)
   const parent = await directory(root, path.dirname(name))
   try {
     const target = path.join(parent.target, path.basename(name))

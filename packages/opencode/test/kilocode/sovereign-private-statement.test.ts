@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { applyPrivateStatement, contextRepair, privateStatement } from "@/kilocode/sovereign/private-statement"
+import { applyPrivateStatement, privateStatement } from "@/kilocode/sovereign/private-statement"
 import { ownedIntegrationFailure } from "@/kilocode/sovereign/integration-observation"
 
-test("a checked unresolved builtin call binds the enclosing statement, preserves adjacent work, and validates the selected action", () => {
+test("a checked unresolved builtin call binds the enclosing statement, preserves adjacent work, and accepts a model-written replacement", () => {
   const file = "unit.mjs",
     source = [
       "import {open} from 'node:fs/promises'",
@@ -28,9 +28,9 @@ test("a checked unresolved builtin call binds the enclosing statement, preserves
   }
   const target = privateStatement(files, [file], evidence)!
   expect([target.from, target.to, target.name]).toEqual([5, 7, "save"])
-  expect(target.refactor?.after).toBe("builtinFs2")
-  const proposed = applyPrivateStatement(target, files, { codeAction: "import-checked-builtin" })[0].content
-  expect(proposed).toContain("builtinFs2.close(1,resolve)")
+  expect(target).not.toHaveProperty("refactor")
+  const proposed = applyPrivateStatement(target, files, { body: "    await close(file)", imports: ["import { close } from './bridge.mjs'"] })[0].content
+  expect(proposed).toContain("await close(file)")
   expect(proposed).toContain("await prepare(path)")
   expect(proposed).toContain("await finish(path)")
   expect(() => applyPrivateStatement(target, { [file]: "stale" }, { codeAction: "import-checked-builtin" })).toThrow()
@@ -81,54 +81,6 @@ test("a combined check reports only a confirmed owned frame and paths already pr
   ).toBeUndefined()
 })
 
-test("an explicitly selected edit can recover exact copied statement context from a private duplicate-binding failure", () => {
-  const file = "view.js",
-    snapshot = "checked"
-  const source =
-    "function paint(node,data) {\n const el = createNode();\n el.id = data.id;\n el.innerHTML='<input><label>'+data.name+'</label>';\n node.append(el);\n}"
-  const files = { [file]: source }
-  const evidence = {
-    failure: "locator timeout",
-    sites: [],
-    nameSources: [
-      {
-        role: "checkbox",
-        accessibleName: "",
-        control: { tag: "input", children: [] },
-        labels: [{ tag: "label", children: [] }],
-        labelledBy: [],
-        hasAriaLabel: false,
-      },
-    ],
-  }
-  const statement = privateStatement(files, [file], evidence)!
-  const rejected = {
-    snapshot,
-    file,
-    start: statement.start,
-    end: statement.end,
-    failure: "SyntaxError: Identifier 'el' has already been declared",
-    imports: [],
-    body: "const el = createNode();\nel.id = data.id;\nel.textContent=data.name;\nnode.append(el);",
-  }
-  const offer = contextRepair(statement, files, rejected, snapshot)
-  expect(offer?.after).toBe("el.textContent=data.name;")
-  expect(applyPrivateStatement({ ...statement, refactor: offer }, files, { codeAction: offer!.id })[0].content).toBe(
-    source.replace(statement.previousStatement, "el.textContent=data.name;"),
-  )
-  expect(
-    contextRepair(
-      statement,
-      files,
-      { ...rejected, body: rejected.body.replace("createNode()", "createNode(data)") },
-      snapshot,
-    ),
-  ).toBeUndefined()
-  expect(contextRepair(statement, files, { ...rejected, failure: "runtime error" }, snapshot)).toBeUndefined()
-  expect(contextRepair(statement, files, { ...rejected, snapshot: "stale" }, snapshot)).toBeUndefined()
-  expect(contextRepair(statement, files, { ...rejected, imports: ["import x from 'other'"] }, snapshot)).toBeUndefined()
-})
-
 test("observed element names select only a unique source statement and preserve sibling event wiring", () => {
   const js =
     "export function show(node,item) {\n  node.className='row'\n  node.innerHTML='<a>'+item+'</a><label>data</label>'\n  subscribe(node)\n}"
@@ -153,48 +105,4 @@ test("observed element names select only a unique source statement and preserve 
     js.replace(target.previousStatement, "node.textContent=item"),
   )
   expect(privateStatement({ ...files, "other.js": js }, ["view.js", "other.js"], facts)).toBeUndefined()
-})
-
-test("a synchronous factory can privately test an initialization barrier only for an async callback reading its owned assigned state", async () => {
-  const file = "search.mjs"
-  const source = [
-    "export function makeSearch(makeSource) {",
-    "  let cache = 'old';",
-    "  const rebuild = async () => { cache = await makeSource(); };",
-    "  rebuild();",
-    "  const query = async () => { return cache; };",
-    "  return Object.freeze(query);",
-    "}",
-  ].join("\n")
-  const facts = {
-    failure: "first query returned old value",
-    sites: [],
-    ignoredLocalPromises: [
-      {
-        producer: "makeSearch",
-        asyncDeclaration: { file, line: 3, text: source.split("\n")[2] },
-        callWhosePromiseIsDiscarded: { file, line: 4, text: "rebuild();" },
-      },
-    ],
-  }
-  const files = { [file]: source }
-  const statement = privateStatement(files, [file], facts)!
-  expect(statement.refactor?.callback?.shared).toEqual(["cache"])
-  const candidate = applyPrivateStatement(statement, files, { codeAction: "await-owned-initialization" })[0].content
-  const load = async (js: string) =>
-    (await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"))).makeSearch
-  const { promise, resolve } = Promise.withResolvers<string>()
-  expect(await (await load(source))(() => promise)()).toBe("old")
-  const run = (await load(candidate))(() => promise)
-  expect(typeof run).toBe("function")
-  const actual = run()
-  resolve("new")
-  expect(await actual).toBe("new")
-  for (const other of [
-    source.replace("return cache;", "return 'independent';"),
-    source.replace("async () => { return cache;", "async (cache) => { return cache;"),
-    source.replace("return Object.freeze(query);", "return Object.freeze({query});"),
-  ])
-    expect(privateStatement({ [file]: other }, [file], facts)).toBeUndefined()
-  expect(privateStatement(files, [], facts)).toBeUndefined()
 })

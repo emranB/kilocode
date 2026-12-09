@@ -1,5 +1,5 @@
 import { nativeExceptionLines, tracedPublicLines, unmetPublicExceptions } from "./edit-build"
-import { claimCandidateCheck, evaluateCandidateCheck } from "./candidate-check"
+import { candidateDiagnostic, claimCandidateCheck, evaluateCandidateCheck } from "./candidate-check"
 import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
@@ -390,7 +390,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
               {op:"bash",command:params.command} : {op:"verify",args:[node![1]],...(supplemental && {instrumentation:"undefined-behavior" as const})}
             const result=await run(dir,req,active,ctx.sessionID,allowed,MAX_LINES,undefined,undefined,undefined,stage)
             outputPath=result.outputPath
-            return {exit:result.exit,output:result.output}
+            return {exit:result.exit,output:result.output,outputPath:result.outputPath}
           },active)
           let executed:number[]|undefined
           if (plan.traceMissingException && module && rows.length && rows.every(row=>row.original.exit!==0)) {
@@ -401,8 +401,13 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
           return {rows,outputPath,executed}
         })
         return {title:"Compare proposed source using "+params.command,metadata:{exit:null,outputPath:results.outputPath,
-          candidateCheck:params.candidateCheck,candidateResults:results.rows,executedSourceLines:results.executed},output:results.rows.map(row=>
-          "Candidate "+(row.index+1)+": original exit "+row.original.exit+(row.supplemental ? ", supplemental exit "+row.supplemental.exit : "")).join("\n")}
+          candidateCheck:params.candidateCheck,candidateResults:results.rows,executedSourceLines:results.executed},output:results.rows.map(row => {
+            const outcome = row.original.exit === 0 && row.supplemental ? row.supplemental : row.original
+            return "Candidate " + (row.index + 1) + ": original exit " + row.original.exit +
+              (row.supplemental ? ", supplemental exit " + row.supplemental.exit : "") +
+              (outcome.exit === 0 ? "" : "\n" + candidateDiagnostic(root, outcome)) +
+              (outcome.outputPath ? "\nFull output: " + outcome.outputPath : "")
+          }).join("\n")}
       }
       const development = packageCommand(params.command, initial)
       const module = params.sqliteSchema && sqliteModule(params.command.trim())

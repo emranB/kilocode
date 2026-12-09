@@ -1,5 +1,5 @@
 import { nativePublicApi, nativeFunctionScope, nativeBodyAlternatives, type NativeFunctionScope } from "@/kilocode/sovereign/module-fragment"
-import { registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
+import { candidateDiagnostic, registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
 import { receipt } from "@/kilocode/session/local-read" // kilocode_change
 import { intent, readable, removal } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
@@ -9,8 +9,8 @@ import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
-import { sqliteEvidence, tracedVersionDecision, versionDecisionGroups, versionDecisionSchema, versionDecisionExamples, proposedVersionDecisions, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, changedPublicStatements, documentedConversions, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -2873,11 +2873,6 @@ export const layer = Layer.effect(
               const expectedFailure = missingException && {cases:missingException,
                 instruction:"These exact assertions in the original public caller expected an exception. The observed call completed normally. Identify the distinct branches taken by each failing input. Preserve the previously passing inputs. Include a candidate that fixes every implicated branch together; a normal return, skipping an item, or swallowing an exception leaves this assertion failing."}
               const validation = universalValidation(repairContext.context)
-              const conversionContext = rewrite.endsWith(".py") && allowedTest && immutableInputs
-                ? sqliteRequirements(ctx.directory,allowedTest,turnTools,immutableInputs) : undefined
-              const conversions = conversionContext && documentedConversions(conversionContext.docs,immutableInputs)
-              const inputContract = conversions && {accepted:conversions,
-                instruction:"The original documentation explicitly accepts these input forms and gives their converted values. Follow the stated conversion before applying rules that require the resulting type. Preserve the accepted record and all documented rejection cases."}
               const focus = trace ?? fault
               const observedSource = checkedSourceWindow(lines,focus)
               if (!completeCandidate && !draft && !sourceDiagnoses.has(diagnosisKey) && sourceDiagnoses.size < 10) {
@@ -2886,7 +2881,7 @@ export const layer = Layer.effect(
                   permission: KiloSessionPrompt.guardPermissions({agent,session}),system:[...repairSystem,
                     "Diagnose the reported public check against the source. Identify the specific failing invocation, the intended public behavior, and the source statements that must change. Preserve successful calls. Constrain the diagnosis to available requirements and evidence."],
                   tools:{},messages:[{role:"user",content:JSON.stringify({request:taskText,project:repairContext.context,
-                    sourceFile:path.relative(ctx.directory,rewrite),currentSource:hasCandidate && focus ? observedSource : numbered,documentedInput:inputContract,requiredFailure:expectedFailure,universalValidation:validation,publicFailure:normalizedCheck,reportedSourceLine:fault,documentedCases:cases})}],
+                    sourceFile:path.relative(ctx.directory,rewrite),currentSource:hasCandidate && focus ? observedSource : numbered,requiredFailure:expectedFailure,universalValidation:validation,publicFailure:normalizedCheck,reportedSourceLine:fault,documentedCases:cases})}],
                   scopedEditSchema:checkedDiagnosisSchema(lines.length),
                 })
                 if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -2899,35 +2894,28 @@ export const layer = Layer.effect(
               const proof = supplementalProof?.tree === checkedTree ? supplementalProof : undefined
               const traced = checkedTree && tracedBranches.get(checkedTree+rewrite) || undefined
               const branchExits = missingException && diagnosis?.lines.length ? conditionalPythonExits(current.content!,diagnosis.lines,traced) : undefined
-              const versionDecision=proof?.sqliteSchema && tracedVersionDecision(current.content!,trace,checkDiagnostic,proof.sqliteSchema)
-              const decisionGroups=versionDecision ? versionDecisionGroups(current.content!,versionDecision,privateSources.get(checkedTree!) ?? new Set()) : undefined
-              const repeat = !!versionDecision || !!rejectedSource || attempt>=3 || !!branchExits
+              const repeat = !!trace || !!rejectedSource || attempt>=3 || !!branchExits
               const diagnosisFocus = proof?.failures && diagnosis?.lines.length ? new Set(diagnosis.lines.flatMap(line=>[line-1,line,line+1])) : undefined
               const anchors = !completeCandidate && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus)) ? exactSourceAnchors(current.content!,trace ?? fault ?? (traced && branchExits ? branchExits : branchExits ? new Set([...branchExits,...(diagnosisFocus ?? [])]) : diagnosisFocus)) : undefined
-              const comparison = !!(repeat && anchors?.length && proof && immutableInputs && allowedTest && comparisons < (versionDecision ? 6 : 4) && (privateChecks.get(proof.tree) ?? 0)<2)
+              const comparison = !!(repeat && anchors?.length && proof && immutableInputs && allowedTest && comparisons < 4 && (privateChecks.get(proof.tree) ?? 0)<2)
               const bodyComparison = comparison ? nativeScope : undefined
               const bodyInput = bodyComparison && JSON.stringify({request:taskText,
                 sourceFile:path.relative(ctx.directory,rewrite),requiredSignature:bodyComparison.signature,publicRequirements:repairContext.documents,publicApi:nativeApi,
                 publicFailure:normalizedCheck?.split("\n").slice(0,4).join("\n"),
-                instruction:"Independently implement this function from the immutable requirements, declarations and helper definitions. Derive the input representation from each helper return and its field definitions. Derive the output representation separately from the output contract. Count exactly the events named in the contract. Give up to three distinct complete function bodies enclosed in braces, with no surrounding explanation. Preserve the declared signature."})
-              const decisionInput = comparison && versionDecision && decisionGroups?.length && proof?.sqliteSchema ? JSON.stringify({
-                sourceFile:path.relative(ctx.directory,rewrite),executedCode:observedSource,publicFailure:normalizedCheck,
-                documentedBehavior:versionDecisionExamples(versionDecision,proof.sqliteSchema),
-                response:"Select one ordered group from the schema. Its distinct operators are checked one by one. Previously evaluated operators have been excluded.",
-              }) : undefined
+                instruction:"Independently implement this function from the immutable requirements, declarations and helper definitions. Give up to three distinct complete function bodies enclosed in braces, with no surrounding explanation. Preserve the declared signature."})
               const anchorInput = anchors && JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                file:path.relative(ctx.directory,rewrite),currentSource:traced && branchExits ? checkedSourceWindow(lines,branchExits) : observedSource,executedConditionalExits:traced && branchExits ? [...branchExits] : undefined,latestPublicCheck:normalizedCheck,diagnosis:inputContract && !expectedFailure ? {sourceLines:diagnosis?.lines} : diagnosis,documentedInput:inputContract,requiredFailure:expectedFailure,reportedSourceLine:fault,documentedCases:cases,
-                lastRejected:rejectedSource || undefined,comparison:comparison ? "Supply two or three distinct candidate repairs for this same observed source. Each alternative is a complete independent set of exact before/after edits. Each must satisfy every documented example. The host tests each on a disposable copy. Include a genuinely different strategy if the preceding edit failed. Retain any guard lines copied into the before text to distinguish repeated statements. Read input data from the caller; never insert literal test fixtures into the implementation." : undefined,instruction:(cases ? "Compare which branch each documented case takes in the existing source. Select a correction whose condition distinguishes the successful case from the rejected cases. Verify all cases against the proposed change. " : "") + "Select the exact existing statement that causes this observed failure. Its before text must be one of the supplied source anchors. Replace it with the smallest working change. Keep indentation and retain any needed neighboring context."})
+                file:path.relative(ctx.directory,rewrite),currentSource:traced && branchExits ? checkedSourceWindow(lines,branchExits) : observedSource,executedConditionalExits:traced && branchExits ? [...branchExits] : undefined,latestPublicCheck:normalizedCheck,diagnosis,requiredFailure:expectedFailure,reportedSourceLine:fault,documentedCases:cases,
+                lastRejected:rejectedSource || undefined,comparison:comparison ? "Supply two or three distinct candidate repairs for this same observed source. Each alternative is a complete independent set of exact before/after edits. Each must satisfy every documented example. The host tests each on a disposable copy. Include a genuinely different strategy if the preceding edit failed. Retain any guard lines copied into the before text to distinguish repeated statements. Read input data from the caller; never insert literal test fixtures into the implementation." : undefined,instruction:"Select the exact existing statement that causes this observed failure. Its before text must be one of the supplied source anchors. Replace it with the smallest working change. Keep indentation and retain any needed neighboring context."})
               const localRegions = !completeCandidate && !draft && !anchors && !rejectedSource && (diagnosis || fault) && (hasCandidate || !attempt)
               const regionInput = localRegions ? JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                file:path.relative(ctx.directory,rewrite),source:numbered,documentedInput:inputContract,requiredFailure:expectedFailure,universalValidation:validation,latestPublicCheck:normalizedCheck,diagnosis:inputContract && !expectedFailure ? {sourceLines:diagnosis?.lines} : diagnosis,reportedSourceLine:fault,
+                file:path.relative(ctx.directory,rewrite),source:numbered,requiredFailure:expectedFailure,universalValidation:validation,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
                 instruction:(!hasCandidate ? "Implement the incomplete source at its current location. Preserve the working functions and public entry points around it. " : "") + "Repair the first failing public case with the smallest change that corrects its cause. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
               const strongest = completeCandidate ? bestPublic.get(rewrite) : undefined
               const completeInput = completeCandidate && (nativeApi?.incomplete ? JSON.stringify({request:taskText,
                 publicRequirements:repairContext.documents,publicApi:nativeApi,originalInterface:repairContext.original,
                 publicFailure:freshNative ? undefined : normalizedCheck?.split("\n").slice(0,5).join("\n"),
-                instruction:"Implement the originally declared C++ functions from their requirements and the supplied API definitions. Derive input representations from helper return values, parameters and fields. Derive output representations separately. Determine which events count toward completion from the documented contract. Produce a complete source file containing the original includes and every original function. Keep the implementation concise."}) : JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                file:path.relative(ctx.directory,rewrite),originalInterface:repairContext.original,documentedInput:inputContract,requiredFailure:expectedFailure,universalValidation:validation,currentImplementation:current.content,latestPublicCheck:normalizedCheck,
+                instruction:"Implement the originally declared C++ functions from their requirements and the supplied API definitions. Produce a complete source file containing the original includes and every original function. Keep the implementation concise."}) : JSON.stringify({request:taskText,publicReferences:repairContext.context,
+                file:path.relative(ctx.directory,rewrite),originalInterface:repairContext.original,requiredFailure:expectedFailure,universalValidation:validation,currentImplementation:current.content,latestPublicCheck:normalizedCheck,
                 preserve:strongest && {originalPublicCommandPassed:strongest.baselinePassed,compiledToPublicAssertion:strongest.runtime,
                   verifiedSupplemental:strongest.supplemental,remainingUnitCases:strongest.cases},
                 previousProposal:rejectedSource || undefined,instruction:"The local patch attempts did not yield a working change. Return the complete corrected implementation as sourceCode. Use the original public declarations and the actual public calls. Preserve behavior that passed. Keep the implementation concise and complete; omit explanatory comments."}))
@@ -2935,8 +2923,8 @@ export const layer = Layer.effect(
               checkedProposals.set(rewrite, attempt + 1)
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory,bodyInput ?? decisionInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + (rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : "")))) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
-                scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? (decisionGroups?.length ? versionDecisionSchema(decisionGroups) : alternativePatchSchema(anchors!)) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(!!anchors || patchCurrent, anchors),
+                messages: [{ role: "user", content: publicCheckText(ctx.directory,bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + (rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : "")))) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors!) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(!!anchors || patchCurrent, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
@@ -2946,7 +2934,7 @@ export const layer = Layer.effect(
                 const seen = privateSources.get(proof.tree) ?? new Set<string>()
                 privateSources.set(proof.tree,seen)
                 const contents = answer !== "compact" && handle.message.finish === "stop" ?
-                  (bodyComparison ? yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen)) : versionDecision && decisionGroups?.length ? proposedVersionDecisions(visibleText(parts),current.content!,versionDecision,decisionGroups) : distinctPatches(visibleText(parts),current.content!,anchors,seen)).filter(content=>!failedProposals.has(JSON.stringify([checkedTree,rewrite,content]))) : []
+                  (bodyComparison ? yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen)) : distinctPatches(visibleText(parts),current.content!,anchors,seen)).filter(content=>!failedProposals.has(JSON.stringify([checkedTree,rewrite,content]))) : []
                 for (const source of contents) seen.add(source)
                 const relative = path.relative(ctx.directory,rewrite)
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
@@ -3115,8 +3103,8 @@ export const layer = Layer.effect(
               let failing=offer.proof.failures
               let locations=offer.proof.locations
               for (const row of rows) {
-                const next=publicUnitFailures(row.original.output)
-                const nextLocations=publicUnitLocations(ctx.directory,row.original.output,immutableInputs ?? {})
+                const next=row.original.unit?.failures ?? publicUnitFailures(row.original.output)
+                const nextLocations=row.original.unit?.locations ?? publicUnitLocations(ctx.directory,row.original.output,immutableInputs ?? {})
                 if (next && (publicRegression(next,failing) || advancedPublicUnit(locations,nextLocations))) {
                   best=row
                   failing=next
@@ -3138,9 +3126,9 @@ export const layer = Layer.effect(
             } else {
               const evidence=rows.map(row=>{
                 const failed=row.original.exit===0 && row.supplemental ? row.supplemental : row.original
-                const diagnostic=publicCheckText(ctx.directory,failed.output).slice(-500)
+                const diagnostic=candidateDiagnostic(ctx.directory,failed)
                 failedProposals.set(JSON.stringify([offer.tree,offer.file,offer.contents[row.index]]),diagnostic)
-                return JSON.stringify({candidate:row.index+1,change:changedPublicStatements(offer.source,offer.contents[row.index]),failedOriginal:publicUnitFailures(row.original.output),diagnostic})
+                return JSON.stringify({candidate:row.index+1,change:changedPublicStatements(offer.source,offer.contents[row.index]),diagnostic,fullOutput:failed.outputPath})
               }).join("\n")
               rejectedSources.set(offer.tree+offer.file,evidence)
               const route=editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider,lastUser.model))
@@ -3171,7 +3159,7 @@ export const layer = Layer.effect(
                 checkDiagnostic = undefined
                 actionRetry = "The supplied public check passed on the current files. Review the original requirements and report the result, or finish any remaining implementation requirement."
               } else {
-                checkDiagnostic = (instrument ? "The unchanged public command failed under UndefinedBehaviorSanitizer. " + (/runtime error: signed integer overflow/.test(testPart.state.output) ? "Identify the operand types at the reported arithmetic operation. Identify whether widening an operand before the signed operation would cover the full input range. For 32-bit integers, a wider signed type can represent their sum or difference. Preserve the intended comparison and use the available public type declarations. " : "") + "\n" : sqlCheck ? "The unchanged registered unittest passed on this source. Preserve its successful cases. The documented target database version is " + sqlCheck.version + (sqlCheck.unsupportedCli ? ". The CLI takes a database file path as its argument. The version is stored inside the file in PRAGMA user_version. Preserve successful calls for the supported version while rejecting unsupported versions, including " + sqlCheck.unsupportedCli.version : "") + ". Supplemental public verification failed.\n" : "") + testPart.state.output.slice(-3600)
+                checkDiagnostic = (instrument ? "The unchanged public command failed under UndefinedBehaviorSanitizer. " + "\n" : sqlCheck ? "The unchanged registered unittest passed on this source. Preserve its successful cases. The documented target database version is " + sqlCheck.version + (sqlCheck.unsupportedCli ? ". The CLI takes a database file path as its argument. The version is stored inside the file in PRAGMA user_version. Preserve successful calls for the supported version while rejecting unsupported versions, including " + sqlCheck.unsupportedCli.version : "") + ". Supplemental public verification failed.\n" : "") + testPart.state.output.slice(-3600)
                 const failedCases = !instrument && !sqlCheck ? publicUnitFailures(testPart.state.output) : undefined
                 const locations=failedCases ? publicUnitLocations(ctx.directory,testPart.state.output,immutableInputs ?? {}) : undefined
                 if (failedCases && lastEdit) supplementalProof={tree:after,passed:[],failures:failedCases,locations}

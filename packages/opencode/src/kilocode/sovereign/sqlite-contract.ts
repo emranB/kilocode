@@ -54,16 +54,44 @@ export function sqlitePlanSchema(references: ReturnType<typeof sqliteEvidence>):
 // A sentence may name multiple fields with different constraints. Require
 // the numeric property to be attached to this column, including SQL CHECK
 // syntax and ordinary singular/plural spellings in the published prose.
-function nonnegativeColumn(quote:string, column:string) {
+function columnPattern(column: string) {
   const last = column.split("_").at(-1)!
   const plural = /[^aeiou]y$/i.test(last) ? column.slice(0,-1)+"ies" : /(?:s|x|z|ch|sh)$/i.test(last) ? column+"es" : column+"s"
-  const name = "(?:"+[column,plural].map(word=>word.replaceAll("_","[_ ]")).join("|")+")"
+  return "(?:"+[column,plural].map(word=>word.replaceAll("_","[_ ]")).join("|")+")"
+}
+
+function nonnegativeColumn(quote:string, column:string) {
+  const name = columnPattern(column)
   const bound = new RegExp("\\b"+name+"\\b\\s*>=\\s*0\\b|\\b0\\s*<=\\s*"+name+"\\b","i")
   if (bound.test(quote)) return true
   const attribute = (term:string) => new RegExp("\\b"+term+"\\s+(?:(?:values?|numbers?)\\s+(?:of|for|in)\\s+)?"+name+"\\b|\\b"+name+"\\b\\s+(?:(?:values?|must|shall|may|can|is|are|be|not|never|remain|stay)\\s+){0,5}"+term+"\\b","i")
   if (attribute("non[- ]?negative").test(quote)) return true
   return /\b(?:reject(?:s|ed)?|invalid|forbid(?:den)?|prohibit(?:ed)?|disallow(?:ed)?|cannot|never|no|not)\b/i.test(quote) &&
     attribute("negative").test(quote)
+}
+
+// Supplemental probes should assert only field relationships the citation actually states.
+function citesConstraint(quote: string, row: SqliteSchemaPlan["constraints"][number]) {
+  const field = "\\b" + row.column + "\\b"
+  const type = "(?:\\s+(?:INTEGER|TEXT|REAL|BLOB|NUMERIC))?"
+  if (row.kind === "foreign_key") {
+    const key = "(?:" + field + type + "(?:\\s+NOT\\s+NULL)?|FOREIGN\\s+KEY\\s*\\(\\s*" + field + "\\s*\\))"
+    const target = "\\b" + row.refTable + "\\s*\\(\\s*" + row.refColumn + "\\s*\\)"
+    return new RegExp(key + "\\s+REFERENCES\\s+" + target, "i").test(quote)
+  }
+  if (row.kind === "nonnegative") return nonnegativeColumn(quote, row.column)
+  const property = row.kind === "unique" ? "unique" : "(?:not\\s+null|non[- ]null|required)"
+  const qualified = new RegExp(
+    field + type + (row.kind === "unique" ? "(?:\\s+NOT\\s+NULL)?" : "") + "\\s+(?:(?:is|are|must be|shall be)\\s+)?" + property + "\\b|\\b" + property + "\\s+" + field, "i",
+  )
+  const unique = new RegExp("\\bUNIQUE\\s*\\(\\s*" + field + "\\s*\\)", "i")
+  const duplicate = new RegExp("\\b(?:duplicate|repeated)\\s+(?:\\w+\\s+)?" + columnPattern(row.column) + "\\b", "i")
+  return quote.split(/[,;]|\b(?:but|whereas|however)\b/i).some(clause => {
+    if (/\b(?:never|without|not|no|optional|permit(?:ted)?|allow(?:ed)?)\b/i.test(clause.replace(/\bnot\s+null\b/gi, ""))) return false
+    if (qualified.test(clause)) return true
+    return row.kind === "unique" && (unique.test(clause) ||
+      (/\b(?:reject|forbid|disallow|prohibit)(?:s|ted|ed)?\b/i.test(clause) && duplicate.test(clause)))
+  })
 }
 
 export function validatedSqlitePlan(output: string, documents: Record<string,string>): SqliteSchemaPlan | undefined {
@@ -74,22 +102,21 @@ export function validatedSqlitePlan(output: string, documents: Record<string,str
       !new RegExp("\\b(?:v(?:ersion)?\\s*|user_version\\s*=\\s*)"+value.version+"\\b","i").test(docs) ||
       !Array.isArray(value.constraints) || value.constraints.length>32) return
   const identifier=(x: unknown) => typeof x==="string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(x) && new RegExp("\\b"+x+"\\b","i").test(docs)
-  const evidence={not_null:/not null|non-null|required/i,unique:/uniqu|duplicat/i,nonnegative:/non[- ]?negative|negative|>=\s*0/i,foreign_key:/references|foreign key/i}
   const references = sqliteEvidence(documents)
   const result: SqliteSchemaPlan["constraints"][number][] =[]
   for (const c of value.constraints) {
     if (!c || !identifier(c.table) || !identifier(c.column) || !kinds.includes(c.kind)) continue
-    const quote = c.sourceRef === undefined ? c.quote : references.find(row=>row.id===c.sourceRef)?.text
-    if (typeof quote!=="string" || quote.length<3 || quote.length>700 || !docs.toLowerCase().includes(quote.toLowerCase()) ||
-        !evidence[c.kind as keyof typeof evidence].test(quote)) continue
-    if (c.kind==="nonnegative" && !nonnegativeColumn(quote,c.column)) continue
+    const citation = c.sourceRef === undefined && typeof c.quote === "string" && c.quote.trim().length >= 3
+      ? references.filter(row => row.text.toLowerCase().includes(c.quote.toLowerCase()))
+      : references.filter(row => row.id === c.sourceRef)
+    if (citation.length !== 1) continue
     const row: SqliteSchemaPlan["constraints"][number]={table:c.table,column:c.column,kind:c.kind}
     if (c.kind==="foreign_key") {
       if (!identifier(c.refTable) || !identifier(c.refColumn)) continue
       row.refTable=c.refTable
       row.refColumn=c.refColumn
     }
-    if (!result.some(x=>JSON.stringify(x)===JSON.stringify(row))) result.push(row)
+    if (citesConstraint(citation[0].text, row) && !result.some(x=>JSON.stringify(x)===JSON.stringify(row))) result.push(row)
   }
   if (result.length) return {version:value.version,constraints:result}
 }
@@ -143,74 +170,4 @@ export function publicVersionCases(plan: SqliteSchemaPlan | null | undefined) {
       user_version:version,expected:"Reject an unsupported version. Exit with an error and preserve data.",
     })),
   ]
-}
-
-
-const integerComparisons = ["==", "!=", "<", "<=", ">", ">="] as const
-type IntComparison = typeof integerComparisons[number]
-type VersionDecision = {line:number;variable:string;operator:IntComparison;threshold:number;prefix:string;suffix:string}
-
-export function tracedVersionDecision(source:string, trace:ReadonlySet<number> | undefined, diagnostic:string|undefined, plan?:SqliteSchemaPlan|null):VersionDecision | undefined {
-  if (!trace || !plan?.unsupportedCli?.repeatNoop ||
-      !/Expected rejection of database version \d+, CLI status was 0/.test(diagnostic ?? "")) return
-  const lines=source.split(/\r?\n/)
-  for (const line of trace) {
-    const guard=/^(\s*if\s+([A-Za-z_]\w*)\s*)(==|!=|<=|>=|<|>)(\s*(\d+)\s*:\s*(?:#.*)?)$/.exec(lines[line-1]??"")
-    if (!guard || !trace.has(line+1) || !/^\s+return\s*(?:#.*)?$/.test(lines[line]??"")) continue
-    const assignment=new RegExp("^\\s*"+guard[2]+"\\s*=(?!=)(.*)$")
-    for (let i=line-2;i>=0;i--) {
-      if (/^\s*(?:async\s+)?def\s/.test(lines[i])) break
-      const earlier=assignment.exec(lines[i])
-      if (!earlier) continue
-      if (/\bexecute\(\s*["']PRAGMA\s+(?:main\.)?user_version\s*;?["']\s*\)\.fetchone\(\)\s*\[\s*0\s*\]/i.test(earlier[1]) &&
-          Number.isSafeInteger(Number(guard[5])))
-        return {line,variable:guard[2],operator:guard[3] as IntComparison,threshold:Number(guard[5]),prefix:guard[1],suffix:guard[4]}
-      break
-    }
-  }
-}
-
-function sourceWithOperator(source:string, decision:VersionDecision, op:IntComparison) {
-  const separator=source.includes("\r\n")?"\r\n":"\n"
-  const lines=source.split(separator)
-  if (lines[decision.line-1]!==decision.prefix+decision.operator+decision.suffix) return
-  lines[decision.line-1]=decision.prefix+op+decision.suffix
-  return lines.join(separator)
-}
-
-export function versionDecisionGroups(source:string, decision:VersionDecision, seen:ReadonlySet<string>):IntComparison[][] {
-  const remaining=integerComparisons.filter(op=>{
-    const next=op!==decision.operator && sourceWithOperator(source,decision,op)
-    return next && !seen.has(next)
-  })
-  if (!remaining.length) return []
-  const count=Math.min(remaining.length,3)
-  const groups:IntComparison[][]=[]
-  const add=(selected:IntComparison[])=>{
-    if (selected.length===count) {groups.push(selected);return}
-    for (const op of remaining) if (!selected.includes(op)) add([...selected,op])
-  }
-  add([])
-  return groups
-}
-
-export function versionDecisionSchema(groups:IntComparison[][]):JSONSchema7 {
-  return {type:"object",required:["operators"],additionalProperties:false,properties:{operators:{type:"array",enum:groups}}}
-}
-
-export function versionDecisionExamples(decision:VersionDecision, plan:SqliteSchemaPlan) {
-  const matches=(n:number,op:IntComparison)=>({"==":n===decision.threshold,"!=":n!==decision.threshold,
-    "<":n<decision.threshold,"<=":n<=decision.threshold,">":n>decision.threshold,">=":n>=decision.threshold}[op])
-  return {sourceLine:decision.line,testedValue:decision.variable,threshold:decision.threshold,current:decision.operator,body:"return",
-    cases:publicVersionCases(plan)?.map(row=>({...row,branches:Object.fromEntries(integerComparisons.map(op=>[op,matches(row.user_version,op)?"return":"continue past this guard"]))})),
-    instruction:"Choose up to three distinct replacement comparison operators for this executed guard. Select the operator that returns normally for the documented no-op and lets unsupported versions reach the following rejection. The original migration must continue for older supported versions. The host tests each choice; no other statement changes."}
-}
-
-export function proposedVersionDecisions(response:string,source:string,decision:VersionDecision,groups:IntComparison[][]) {
-  let value
-  try{value=JSON.parse(response)}catch{return []}
-  const group=groups.find(group=>Array.isArray(value?.operators) && value.operators.length===group.length &&
-    group.every((op,index)=>op===value.operators[index]))
-  if (!group) return []
-  return group.map(op=>sourceWithOperator(source,decision,op)).filter((next):next is string=>!!next)
 }

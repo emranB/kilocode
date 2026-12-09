@@ -1,10 +1,10 @@
-import { tracedVersionDecision, versionDecisionGroups, proposedVersionDecisions, versionDecisionSchema, versionDecisionExamples, sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
+import { sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule, nativePublicApi, nativeFunctionScope, nativeBodyAlternatives } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, documentedConversions, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -201,6 +201,27 @@ test("a source-bound checked correction is atomic, exact and may preserve the re
   expect(checkedProposalContent(JSON.stringify({sourceLines:["one\ntwo"]}), "", false)).toBeUndefined()
 })
 
+test("multiple source edits bind to one snapshot, regardless of proposal order", () => {
+  const source = "function from() { return 'α' }\r\nfunction to() { return 'β' }\r\n"
+  const first = { before: "'α'", after: "'β'" }
+  const second = { before: "'β'", after: "'α'" }
+  const expected = "function from() { return 'β' }\r\nfunction to() { return 'α' }\r\n"
+  const proposal = (edits: typeof first[]) => checkedProposalContent(JSON.stringify({ edits }), source, true)
+  for (const edits of [[first, second], [second, first]]) {
+    expect(proposal(edits)).toBe(expected)
+    expect(distinctPatches(JSON.stringify({ alternatives: [{ edits }] }), source, [first.before, second.before], new Set())).toEqual([expected])
+  }
+})
+
+test("repairs reject overlapping, ambiguous, and newly introduced anchors", () => {
+  const source = "const label = 'north'\nconst region = 'north annex'\n"
+  const proposal = (edits: { before: string; after: string }[]) =>
+    checkedProposalContent(JSON.stringify({ edits }), source, true)
+  expect(proposal([{ before: "'north'", after: "'WEST'" }, { before: "WEST", after: "south" }])).toBeUndefined()
+  expect(proposal([{ before: "'north'", after: "'WEST'" }, { before: "north", after: "south" }])).toBeUndefined()
+  expect(proposal([{ before: "const label", after: "let label" }, { before: "label = ", after: "x = " }])).toBeUndefined()
+})
+
 test("initial checked repair follows only project source paths and matching native receipts", () => {
   const doc = read("guide.md", "")
   if (doc.state.status !== "completed") throw new Error("fixture")
@@ -377,13 +398,19 @@ test("a private unittest candidate can replace an error with an original asserti
   expect(locations(output("FAIL",15,"candidate_code()"))).toBeUndefined()
 })
 
-test("documented conversions retain exact published inputs and results from pinned requirements", () => {
-  const docs={"guide.txt":"Trim labels, convert pending dates to midnight, and reject bad IDs.\nTreat missing readings as zero and preserve the label.","draft.md":"Convert bad IDs to valid IDs."}
-  expect(documentedConversions(docs,{"guide.txt":"pin"})).toEqual([
-    {file:"guide.txt",line:1,requirement:"convert pending dates to midnight",input:"pending dates",result:"midnight"},
-    {file:"guide.txt",line:2,requirement:"Treat missing readings as zero",input:"missing readings",result:"zero"},
-  ])
-  expect(documentedConversions(docs,{})).toBeUndefined()
+test("repair context preserves the published wording of conversion rules for any editable language", () => {
+  const target = path.join(cwd, "phase.js")
+  const requirements = "Never convert missing values to zero. Convert pending dates to midnight."
+  const page = (value: string) => "<type>file</type>\n<content>\n1: " + value + "\n</content>\n\n(End of file - total 1 line)"
+  const guide = read("rules.txt", page(requirements))
+  if (guide.state.status !== "completed") throw new Error("Expected a completed read")
+  guide.state.metadata = { display: { sourceHash: "current" } }
+  const reads = [guide, read(target, page("export default 0"))]
+  expect(checkedRepairContext(cwd, target, reads, 2000, { "rules.txt": "current" }).documents).toEqual({ "rules.txt": requirements })
+  expect(checkedRepairContext(cwd, target, reads, 2000, { "rules.txt": "stale" }).documents).toEqual({})
+})
+
+test("compared alternatives report their changed public statements", () => {
   expect(changedPublicStatements("def f():\n    return 10\n","def f():\n    return 20\n")).toEqual({line:2,current:"    return 10",alternative:"    return 20"})
   expect(changedPublicStatements("no change","no change")).toBeUndefined()
 })
@@ -410,27 +437,44 @@ test("numeric constraints must apply to the cited field inside a sentence contai
   expect(validatedSqlitePlan(json("priority",3),docs)).toBeUndefined()
 })
 
-test("an executed return guard comparing a stored version permits only model-selected relational operators", () => {
-  const src="def revise(conn):\n    revision = conn.execute('PRAGMA user_version').fetchone()[0]\n    if revision >= 8:\n        return\n    if revision != 7:\n        raise ValueError('unsupported')\n"
-  const plan={version:8,constraints:[],unsupportedCli:{file:"example.py",version:9,repeatNoop:true as const}}
-  const failure="Expected rejection of database version 9, CLI status was 0."
-  const guard=tracedVersionDecision(src,new Set([2,3,4]),failure,plan)!
-  expect(guard.line).toBe(3)
-  expect(versionDecisionExamples(guard,plan).cases?.[1].branches["=="]).toBe("continue past this guard")
-  const groups=versionDecisionGroups(src,guard,new Set())
-  expect(groups).toHaveLength(60)
-  expect(JSON.stringify(versionDecisionSchema(groups))).toContain("operators")
-  const checked=proposedVersionDecisions('{"operators":["<=",">","!="]}',src,guard,groups)
-  expect(checked).toHaveLength(3)
-  expect(checked[0]).toBe(src.replace(">=","<="))
-  expect(proposedVersionDecisions('{"operators":[">",">",">"]}',src,guard,groups)).toEqual([])
-  expect(proposedVersionDecisions('{"operators":["raise RuntimeError()"]}',src,guard,groups)).toEqual([])
-  const remaining=versionDecisionGroups(src,guard,new Set(checked))
-  expect(remaining).toHaveLength(2)
-  expect(remaining).toContainEqual(["<","=="])
-  expect(proposedVersionDecisions('{"operators":["<","=="]}',src,guard,remaining)).toContain(src.replace(">=","=="))
-  expect(tracedVersionDecision(src,new Set([2,3]),failure,plan)).toBeUndefined()
-  expect(tracedVersionDecision(src.replace("PRAGMA user_version","SELECT count(*) FROM items"),new Set([2,3,4]),failure,plan)).toBeUndefined()
+test("a schema probe must cite the constrained field and the exact foreign key target", () => {
+  const docs = { "protocol.md": [
+    "Version 7 has flocks with tag, label, owner_id, and route_id, plus ports with id and code.",
+    "The label is optional, but tag must be unique.",
+    "Duplicate labels are allowed.",
+    "The tag is required.",
+    "owner_id INTEGER NOT NULL REFERENCES ports(id).",
+    "The label must not be unique.",
+    "Reject duplicate normalized tags and negative balances.",
+  ].join("\n") }
+  const plan = (column: string, kind: string, sourceRef: number, other = {}) =>
+    validatedSqlitePlan(JSON.stringify({ version: 7, constraints: [{ table: "flocks", column, kind, sourceRef, ...other }] }), docs)
+  expect(plan("tag", "unique", 2)?.constraints).toHaveLength(1)
+  expect(plan("label", "unique", 2)).toBeUndefined()
+  expect(plan("label", "unique", 3)).toBeUndefined()
+  expect(plan("label", "unique", 6)).toBeUndefined()
+  expect(plan("tag", "unique", 7)?.constraints).toHaveLength(1)
+  expect(plan("label", "unique", 7)).toBeUndefined()
+  expect(plan("tag", "not_null", 4)?.constraints).toHaveLength(1)
+  expect(plan("label", "not_null", 4)).toBeUndefined()
+  expect(plan("owner_id", "not_null", 5)?.constraints).toHaveLength(1)
+  const target = { refTable: "ports", refColumn: "id" }
+  expect(plan("owner_id", "foreign_key", 5, target)?.constraints).toHaveLength(1)
+  expect(plan("route_id", "foreign_key", 5, target)).toBeUndefined()
+  expect(plan("owner_id", "foreign_key", 5, { ...target, refColumn: "code" })).toBeUndefined()
+})
+
+test("checked alternatives accept model-authored edits to an executed guard with an arbitrary expression", () => {
+  const line = "    if state.get('phase') in closed:"
+  const source = ["def apply(state, closed):", line, "        return", "    advance(state)", ""].join("\n")
+  const anchors = exactSourceAnchors(source, new Set([2, 3]))!
+  const changed = "    if state.get('phase') == closed[-1]:"
+  const proposal = JSON.stringify({ alternatives: [
+    { edits: [{ before: line, after: changed }] },
+    { edits: [{ before: "    advance(state)", after: "    return" }] },
+  ] })
+  expect(distinctPatches(proposal, source, anchors, new Set())).toEqual([source.replace(line, changed)])
+  expect(distinctPatches(proposal, source, anchors, new Set([source.replace(line, changed)]))).toEqual([])
 })
 
 test("native exceptions identify executed throw sites only with a pinned public caller", () => {

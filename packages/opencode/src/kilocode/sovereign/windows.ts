@@ -11,6 +11,7 @@ const kernel = dlopen("kernel32.dll", {
     args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "ptr", "u64", "ptr", "ptr"],
     returns: "u64",
   },
+  CreateDirectoryW: { args: ["ptr", "ptr"], returns: "i32" },
   GetFileSizeEx: { args: ["u64", "ptr"], returns: "i32" },
   SetFilePointerEx: { args: ["u64", "i64", "ptr", "u32"], returns: "i32" },
   ReadFile: { args: ["u64", "ptr", "u32", "ptr", "ptr"], returns: "i32" },
@@ -176,6 +177,77 @@ const transactions = () =>
   })
 let ktm: ReturnType<typeof transactions> | undefined
 
+function transfer(handle: bigint, data: Buffer, write: boolean) {
+  if (!kernel.SetFilePointerEx(handle, 0n, null, 0)) throw failure("Seeking the bound file")
+  const count = new Uint32Array(1)
+  for (let offset = 0; offset < data.length; ) {
+    const chunk = data.subarray(offset, offset + 1024 * 1024)
+    const ok = (write ? kernel.WriteFile : kernel.ReadFile)(handle, chunk, chunk.length, count, null)
+    if (!ok || !count[0]) throw failure(write ? "Writing the bound file" : "Reading the bound file")
+    offset += count[0]
+  }
+}
+
+export function bindWrite(target: string, operation: "write" | "create" | "mkdir") {
+  const pinned = chain(path.dirname(target))
+  const name = wide(namespaced(target))
+  try {
+    if (kernel.GetFileAttributesW(name) !== 0xffffffff) {
+      if (operation !== "write") throw new Error("The workspace target already exists")
+      const edit = bindEdit(target)
+      pinned.close()
+      return { ...edit, operation }
+    }
+    if (kernel.GetLastError() !== 2) throw failure("Inspecting the workspace target")
+  } catch (error) {
+    pinned.close()
+    throw error
+  }
+  let ended = false
+  return {
+    target,
+    operation,
+    exists: false,
+    async read() {
+      if (ended) throw new Error("The creation grant has ended")
+      pinned.verify()
+      return Buffer.alloc(0)
+    },
+    async commit(data?: Buffer) {
+      if (ended) throw new Error("The creation grant has ended")
+      ended = true
+      pinned.verify()
+      if (operation === "mkdir") {
+        if (data) throw new Error("Directory creation does not accept file content")
+        if (!kernel.CreateDirectoryW(name, null)) throw failure("Creating the workspace directory")
+        return
+      }
+      if (!data) throw new Error("File content is required")
+      const api = (ktm ??= transactions()).symbols
+      const tx = api.CreateTransaction(null, null, 0, 0, 0, 0, null)
+      if (tx === invalid) throw failure("Opening the NTFS transaction")
+      try {
+        // CREATE_NEW leaves a competing entry untouched, even if it appeared
+        // while the user was deciding whether to approve the operation.
+        const handle = kernel.CreateFileTransactedW(name, 0x40000000, 0, null, 1, 0x00200000, null, tx, null, null)
+        if (handle === invalid) throw failure("Creating the workspace file")
+        try {
+          transfer(handle, data, true)
+        } finally {
+          kernel.CloseHandle(handle)
+        }
+        if (!api.CommitTransaction(tx)) throw failure("Committing the new file")
+      } finally {
+        kernel.CloseHandle(tx)
+      }
+    },
+    async [Symbol.asyncDispose]() {
+      ended = true
+      pinned.close()
+    },
+  }
+}
+
 export function bindEdit(target: string) {
   const api = (ktm ??= transactions()).symbols
   const tx = api.CreateTransaction(null, null, 0, 0, 0, 0, null)
@@ -190,16 +262,6 @@ export function bindEdit(target: string) {
   const pinned = bound
   let used = false
   let closed = false
-  function transfer(data: Buffer, write: boolean) {
-    if (!kernel.SetFilePointerEx(pinned.handle, 0n, null, 0)) throw failure("Seeking the bound file")
-    const count = new Uint32Array(1)
-    for (let offset = 0; offset < data.length; ) {
-      const chunk = data.subarray(offset, offset + 1024 * 1024)
-      const ok = (write ? kernel.WriteFile : kernel.ReadFile)(pinned.handle, chunk, chunk.length, count, null)
-      if (!ok || !count[0]) throw failure(write ? "Writing the bound file" : "Reading the bound file")
-      offset += count[0]
-    }
-  }
   return {
     target,
     operation: "edit" as const,
@@ -211,14 +273,14 @@ export function bindEdit(target: string) {
       if (!kernel.GetFileSizeEx(pinned.handle, size)) throw failure("Reading the bound file size")
       if (size[0] < 0n || size[0] > 0x7fffffffn) throw new Error("File exceeds the supported edit size")
       const bytes = Buffer.alloc(Number(size[0]))
-      transfer(bytes, false)
+      transfer(pinned.handle, bytes, false)
       return bytes
     },
     async commit(data?: Buffer) {
       if (used || !data) throw new Error("Invalid edit grant")
       used = true
       pinned.verify()
-      transfer(data, true)
+      transfer(pinned.handle, data, true)
       if (!kernel.SetEndOfFile(pinned.handle)) throw failure("Setting the bound file length")
       pinned.verify()
       if (!api.CommitTransaction(tx)) throw failure("Committing the bound edit")

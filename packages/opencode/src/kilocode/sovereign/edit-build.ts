@@ -118,19 +118,22 @@ export function checkedProposalContent(response: string, source: string, patch: 
     return framed && !/^\s*`{3}/m.test(framed[1]) ? framed[1] + "\n" : value.sourceCode
   }
   if (!Array.isArray(value.edits) || !value.edits.length || value.edits.length > 4) return
-  let next = source
-  const applied = new Map<string,string>()
+  const spans = new Map<string, { start: number; end: number; after: string }>()
   for (const edit of value.edits) {
     if (!edit || typeof edit.before !== "string" || !edit.before || typeof edit.after !== "string") return
-    if (applied.has(edit.before)) {
-      if (applied.get(edit.before) !== edit.after) return
-      continue
-    }
-    const start = next.indexOf(edit.before)
-    if (start < 0 || next.indexOf(edit.before, start + 1) >= 0) return
-    if (edit.before === edit.after) continue
-    applied.set(edit.before,edit.after)
-    next = next.slice(0, start) + edit.after + next.slice(start + edit.before.length)
+    const start = source.indexOf(edit.before)
+    if (start < 0 || source.indexOf(edit.before, start + 1) >= 0) return
+    const prior = spans.get(edit.before)
+    if (prior && prior.after !== edit.after) return
+    if (edit.before !== edit.after) spans.set(edit.before, { start, end: start + edit.before.length, after: edit.after })
+  }
+  // Anchor every edit to the bytes presented to the model, including when two replacements swap values.
+  let next = source
+  let boundary = source.length
+  for (const span of [...spans.values()].sort((a, b) => b.start - a.start)) {
+    if (span.end > boundary) return
+    next = next.slice(0, span.start) + span.after + next.slice(span.end)
+    boundary = span.start
   }
   if (next !== source && next.trim() && next.length <= 256000) return next
 }
@@ -307,6 +310,35 @@ export function publicUnitLocations(root: string, output: string, immutable: Rec
   if (cases.every(name => Object.hasOwn(locations,name))) return locations
 }
 
+// Keep failures from distinct test cases visible when a long traceback or diff dominates the raw log.
+export function publicUnitEvidence(root: string, output: string, immutable: Record<string, string>) {
+  const locations = publicUnitLocations(root, output, immutable)
+  if (!locations) return
+  const failures = Object.keys(locations).sort()
+  const limit = Math.min(failures.length, 6)
+  const records: string[] = []
+  const clip = (text: string, size: number) => text.length <= size ? text :
+    text.slice(0, Math.ceil((size - 1) / 2)) + "…" + text.slice(-Math.floor((size - 1) / 2))
+  for (const block of output.split(/^(?=(?:FAIL|ERROR): )/m)) {
+    if (records.length === limit) break
+    const name = /^(?:FAIL|ERROR): (.+)$/m.exec(block)?.[1].trim()
+    const location = name && locations[name]
+    if (!location) continue
+    const frames = [...block.matchAll(/^  File "([^"\n]+)", line (\d+), in ([^\n]+)\n([^\n]*)/gm)]
+    const caller = frames.find(frame => Number(frame[2]) === location.line && frame[1] === path.resolve(root, location.file))
+    const last = frames.at(-1)
+    if (!caller || !last) continue
+    const exception = /^([A-Za-z_][\w.]*(?:: [^\n]*)?)$/m.exec(block.slice(last.index! + last[0].length))?.[1]
+    const header = clip(name, 76) + " (" + clip(location.file, 64) + ":" + location.line + ")"
+    const budget = Math.floor(1680 / limit) - header.length - 4
+    records.push(header + "\n" + clip(caller[4].trim(), Math.min(160, Math.floor(budget / 3))) +
+      "\n" + clip(exception ?? location.kind, Math.min(480, Math.floor(2 * budget / 3))))
+  }
+  if (!records.length) return
+  if (failures.length > records.length) records.push((failures.length - records.length) + " additional failures in the full output.")
+  return { failures, locations, diagnostic: records.join("\n\n") }
+}
+
 export function unmetPublicExceptions(root: string, output: string, immutable: Record<string,string>) {
   const locations = publicUnitLocations(root,output,immutable)
   if (!locations) return
@@ -443,20 +475,6 @@ export function checkedSourceWindow(lines: string[], focus?: number | ReadonlySe
   const selected = typeof focus === "number" ? [focus] : focus && [...focus]
   return lines.map((source,i) => ({line:i+1,source})).filter(row =>
     !selected?.length || selected.some(line => Math.abs(line-row.line)<=5))
-}
-
-export function documentedConversions(documents?: Record<string,string>, immutable: Record<string,string> = {}) {
-  const results: {file:string;line:number;requirement:string;input:string;result:string}[] = []
-  for (const [file, content] of Object.entries(documents ?? {})) {
-    if (!Object.hasOwn(immutable,file)) continue
-    for (const [index,line] of content.split(/\r?\n/).entries()) {
-      for (const match of line.matchAll(/\b(?:convert|coerce|map|replace|treat|interpret)\s+([^,;.!?\n]{1,75}?)\s+(?:to|as|with)\s+([^,;.!?\n]{1,75}?)(?=\s+and\s+(?:reject|require|preserve|convert|return|set)\b|[,;.!?]|$)/gi)) {
-        results.push({file,line:index+1,requirement:match[0].trim(),input:match[1].trim(),result:match[2].trim()})
-        if (results.length === 8) return results
-      }
-    }
-  }
-  return results.length ? results : undefined
 }
 
 export function changedPublicStatements(current: string, alternative: string) {

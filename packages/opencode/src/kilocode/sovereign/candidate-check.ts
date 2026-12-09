@@ -3,6 +3,7 @@ import { chmod, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/p
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { directory, openReadable, protectedName, relative } from "./filesystem"
+import { publicCheckText, publicUnitEvidence } from "./edit-build"
 import type { SqliteSchemaPlan } from "./sqlite-contract"
 import { workerFile } from "./worker-scope"
 
@@ -16,7 +17,13 @@ export type CandidateCheckPlan = CandidateCheckScope & {
   sqliteSchema?: SqliteSchemaPlan
   instrumentation?: "undefined-behavior"
 }
-export type CandidateCheckOutcome = { exit: number | null; output: string }
+export type CandidateCheckOutcome = {
+  exit: number | null
+  output: string
+  outputPath?: string
+  diagnostic?: string
+  unit?: ReturnType<typeof publicUnitEvidence>
+}
 export type CandidateCheckResult = {
   index: number
   original: CandidateCheckOutcome
@@ -125,13 +132,23 @@ async function verifyFile(stage: string, name: string, expected: string, signal:
   return after
 }
 
-function bounded(result: CandidateCheckOutcome): CandidateCheckOutcome {
+export function candidateDiagnostic(root: string, outcome: CandidateCheckOutcome) {
+  if (outcome.unit) return outcome.unit.diagnostic
+  if (outcome.diagnostic) return outcome.diagnostic
+  const output = publicCheckText(root, outcome.output).trim()
+  if (output.length <= 1100) return output
+  const notices = output.split("\n").filter(line => /\b(?:error|fail(?:ed|ure)?|panic|fatal|exception)\b/i.test(line))
+  const excerpts = [output.slice(0, 230), ...notices.slice(0, 3).map(line => line.trim().slice(0, 180)), output.slice(-250)]
+  return [...new Set(excerpts)].join("\n…\n")
+}
+
+function bounded(result: CandidateCheckOutcome, plan: CandidateCheckPlan): CandidateCheckOutcome {
+  const unit = result.exit === 0 ? undefined : publicUnitEvidence(plan.root, result.output, plan.immutable)
   const bytes = Buffer.from(result.output)
-  if (bytes.length <= 4000) return { exit: result.exit, output: result.output }
-  return {
-    exit: result.exit,
-    output: bytes.toString("utf8", 0, 1000) + "\n…\n" + bytes.toString("utf8", bytes.length - 2980),
-  }
+  const output = bytes.length <= 4000 ? result.output :
+    bytes.toString("utf8", 0, 1000) + "\n…\n" + bytes.toString("utf8", bytes.length - 2980)
+  const diagnostic = !unit && result.exit !== 0 && output !== result.output ? candidateDiagnostic(plan.root, result) : undefined
+  return { exit: result.exit, output, ...(diagnostic && { diagnostic }), ...(unit && { unit }), ...(result.outputPath && { outputPath: result.outputPath }) }
 }
 
 export async function evaluateCandidateCheck(
@@ -191,13 +208,13 @@ export async function evaluateCandidateCheck(
           await rename(next, leaf)
           const hash = sha(content)
           await checkpoint(hash)
-          const original = bounded(await run({ supplemental: false }))
+          const original = bounded(await run({ supplemental: false }), plan)
           await checkpoint(hash)
           const row: CandidateCheckResult = { index, original }
           results.push(row)
           if (original.exit !== 0) continue
           if (!plan.sqliteSchema && !plan.instrumentation) break
-          row.supplemental = bounded(await run({ supplemental: true }))
+          row.supplemental = bounded(await run({ supplemental: true }), plan)
           await checkpoint(hash)
           if (row.supplemental.exit === 0) break
         }

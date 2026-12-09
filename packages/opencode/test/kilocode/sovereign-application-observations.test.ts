@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { applicationWriteExceptions, privateWriterAlternative } from "@/kilocode/sovereign/application-observations"
+import { applicationWriteExceptions } from "@/kilocode/sovereign/application-observations"
 
 test("a passing check's structured filesystem failure is tied to an owned catch and bounded writer", async () => {
   const file = "records.mjs"
@@ -23,26 +23,5 @@ test("a passing check's structured filesystem failure is tied to an owned catch 
   expect(applicationWriteExceptions(output, files, [])).toEqual([])
   expect(applicationWriteExceptions(output, { ...files, "other.mjs": source }, [file, "other.mjs"])).toEqual([])
   expect(applicationWriteExceptions(output.replaceAll("'rename'", "'open'"), files, [file])).toEqual([])
-  expect(privateWriterAlternative(files, [file], { ...issues[0], occurrences: 1 })).toBeUndefined()
-  expect(
-    privateWriterAlternative({ [file]: source.replace("await persist(v),", "persist(v),") }, [file], issues[0]),
-  ).toBeUndefined()
-  const alternative = privateWriterAlternative(files, [file], issues[0])!
-  const { makeRecords } = await import(
-    "data:text/javascript;base64," + Buffer.from(alternative.content).toString("base64")
-  )
-  let active = 0,
-    peak = 0
-  const results: number[] = []
-  const api = makeRecords({
-    rename: async (v: number) => {
-      peak = Math.max(peak, ++active)
-      await Bun.sleep(3)
-      results.push(v)
-      active--
-    },
-  })
-  await Promise.all([api.change(1), api.reset(2), api.change(3)])
-  expect(peak).toBe(1)
-  expect(results).toEqual([1, 2, 3])
+  expect(issues[0]).not.toHaveProperty("replacement")
 })

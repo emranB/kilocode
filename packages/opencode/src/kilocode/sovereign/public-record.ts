@@ -9,7 +9,6 @@ export type RecordReview = {
   start: number
   end: number
   before: string
-  after: string
   context: string
   fields: string[]
   requirements: string
@@ -109,7 +108,7 @@ export function publicRecordReviews(
         declarations.set(name, (declarations.get(name) ?? 0) + 1)
       }
       const scope = parents.findLast((n) => n.type === "BlockStatement" || n.type === "Program")
-      const emit = (kind: RecordReview["kind"], after: string, fields: string[]) => {
+      const emit = (kind: RecordReview["kind"], fields: string[]) => {
         if (proposals.length >= 4 || node.end - node.start > 650) return
         const lines = source.split("\n")
         const row = source.slice(0, node.start).split("\n").length - 1
@@ -120,7 +119,6 @@ export function publicRecordReviews(
           start: node.start,
           end: node.end,
           before: slice(node),
-          after,
           fields,
           requirements,
           relatedReturns,
@@ -170,9 +168,7 @@ export function publicRecordReviews(
           ).test(requirements)
         )
           return
-        emit("input-type", "typeof " + slice(node.test) + ' === "string" ? ' + slice(node.test) + '.trim() : ""', [
-          field,
-        ])
+        emit("input-type", [field])
         return
       }
       const serialized =
@@ -245,16 +241,7 @@ export function publicRecordReviews(
           shape.every((key) => declared.includes(key)),
       )
       if (!matching || !keys.every((key) => matching.includes(key)) || matching.length === keys.length) return
-      const missing = matching.filter((key) => !keys.includes(key))
-      const last = node.properties.at(-1)!
-      // Preserve the existing projection and formatting, even if the binding
-      // later acquires private fields. Only explicitly documented keys are added.
-      const after =
-        source.slice(node.start, last.end) +
-        ", " +
-        missing.map((key) => key + ": " + binding + "." + key).join(", ") +
-        source.slice(last.end, node.end)
-      emit("returned-record", after, matching)
+      emit("returned-record", matching)
       const review = proposals.at(-1)
       if (!review || review.start !== node.start) return
       for (const statement of scope.body) {
@@ -295,18 +282,33 @@ export function publicRecordReviews(
   return results.slice(0, 4)
 }
 
-// A model selects one of two precomputed expressions. Never accept an offset,
-// path, field name or replacement supplied by the provider.
-export function applyRecordReviews(files: Files, reviews: RecordReview[], choices: readonly boolean[]) {
+// Only apply an expression authored for this observed source and its declared public fields.
+export function applyRecordReviews(files: Files, reviews: RecordReview[], choices: readonly (string | undefined)[]) {
   const changed: Record<string, string> = Object.create(null)
   for (const r of [...reviews].sort((a, b) => b.start - a.start)) {
-    if (choices[reviews.indexOf(r)] !== true) continue
+    const replacement = choices[reviews.indexOf(r)]?.trim()
+    if (!replacement || replacement === r.before || replacement.length > 2000) continue
+    let statement
+    try {
+      const program = parse("(" + replacement + "\n)", { ecmaVersion: "latest", sourceType: "module" })
+      if (program.body.length !== 1) continue
+      statement = program.body[0]
+    } catch {
+      continue
+    }
+    if (statement.type !== "ExpressionStatement") continue
+    const expression = statement.expression
+    if (r.kind === "returned-record") {
+      if (expression.type !== "ObjectExpression") continue
+      const keys = plainFields(expression)
+      if (!keys.length || !keys.every(key => r.fields.includes(key))) continue
+    }
     if (typeof files[r.file] !== "string" || createHash("sha256").update(files[r.file]!).digest("hex") !== r.snapshot)
       throw new Error("The reviewed private source changed")
     const source = changed[r.file] ?? files[r.file]
     if (typeof source !== "string" || source.slice(r.start, r.end) !== r.before)
       throw new Error("The reviewed private source changed")
-    changed[r.file] = source.slice(0, r.start) + r.after + source.slice(r.end)
+    changed[r.file] = source.slice(0, r.start) + replacement + source.slice(r.end)
   }
   return changed
 }
