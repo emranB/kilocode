@@ -11,6 +11,9 @@ const modes: Record<string, ParserOptions | undefined> = {
 const structural = new Set([
   "IllegalReturn",
   "IllegalBreakContinue",
+  "UnexpectedReservedWord",
+  "AwaitNotInAsyncContext",
+  "YieldNotInGeneratorFunction",
   "UnterminatedString",
   "UnterminatedTemplate",
   "UnterminatedComment",
@@ -43,7 +46,7 @@ export function checkSyntax(file: string, before: string, after: string) {
   if (!jsx) {
     if (ext === ".jsx" || ext === ".tsx" || !("reasonCode" in fault) || typeof fault.reasonCode !== "string") return
     // A new language feature may require a project-specific parser. Only block
-    // structural errors such as a stray delimiter or a statement outside its enclosing block.
+    // structural errors such as a stray delimiter or a keyword in the wrong scope.
     const delimiter =
       fault.reasonCode === "UnexpectedToken" &&
       "pos" in fault &&

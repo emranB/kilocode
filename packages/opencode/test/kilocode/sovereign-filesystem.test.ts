@@ -199,6 +199,8 @@ test.if(process.platform === "linux")(
       invoke(box.root, "Edit file handler.mjs", target, {}, "edit", { oldString: source, newString })
     await rejects(edit("return serve()\n}\n"), /would break JavaScript.*'return' outside of function/)
     expect(await readFile(target, "utf8")).toBe(source)
+    await rejects(edit("export function handle() {\n  return await serve()\n}\n"), /would break JavaScript.*await/)
+    expect(await readFile(target, "utf8")).toBe(source)
     const corrected = source.replace("serve()", "serve(42)")
     await edit(corrected)
     expect(await readFile(target, "utf8")).toBe(corrected)
