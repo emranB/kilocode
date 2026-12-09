@@ -720,3 +720,36 @@ test("native recovery sees only pinned project implementations of the included p
   expect(api?.incomplete).toBe(true)
   expect(api?.definitions).toEqual(["int read_value() { return 7; }"])
 })
+
+test("exact edit alternatives report evidence from one original snapshot without applying invalid subsets", () => {
+  const source = "north\r\nsignal\r\nwest\r\nsignal\r\n"
+  const renamed = { before: "north", after: "south" }
+  const alternative = (...edits: { before: string; after: string }[]) => ({ edits })
+  const chained = alternative(renamed, { before: "south", after: "east" }, { before: "signal", after: "ready" })
+  const conflicting = alternative(renamed, { before: "north", after: "west" })
+  const overlap = alternative(renamed, { before: "north\r\nsignal", after: "east" })
+  const reports: string[] = []
+  const check = (...alternatives: ReturnType<typeof alternative>[]) =>
+    distinctPatches(JSON.stringify({ alternatives }), source, undefined, new Set(), reason => reports.push(reason))
+  expect(check(chained, conflicting, overlap)).toEqual([])
+  expect(reports).toHaveLength(4)
+  expect(reports[0]).toContain('Alternative 1. Edit 2 anchor "south" is absent from the original file and occurs in the replacement from edit 1.')
+  expect(reports[1]).toContain('Alternative 1. Edit 3 anchor "signal" matches multiple places')
+  expect(reports[2]).toContain("Alternative 2. Edit 2 conflicts with edit 1")
+  expect(reports[3]).toMatch(/Alternative 3\. Edits [12] and [12] overlap/)
+  reports.length = 0
+  const valid = alternative({ before: "west\r\nsignal", after: "west\r\nready" }, renamed)
+  expect(check(chained, valid)).toEqual(["south\r\nsignal\r\nwest\r\nready\r\n"])
+  expect(reports).toHaveLength(2)
+  reports.length = 0
+  expect(check(alternative({ before: "later", after: "now" }), alternative({ before: "west", after: "west" }))).toEqual([])
+  expect(reports).toEqual(['Alternative 1. Edit 1 anchor "later" is absent from the original file.',
+    "Alternative 2. The proposed edits leave the original bytes unchanged."])
+  reports.length = 0
+  expect(distinctPatches(JSON.stringify({ alternatives: [valid] }), source, ["north"], new Set(), reason => reports.push(reason))).toEqual([])
+  expect(reports[0]).toContain("outside this request's permitted choices")
+  const prior = source.replace("north", "south")
+  reports.length = 0
+  expect(distinctPatches(JSON.stringify({ alternatives: [alternative(renamed)] }), source, undefined, new Set([prior]), reason => reports.push(reason))).toEqual([])
+  expect(reports[0]).toContain("already checked")
+})

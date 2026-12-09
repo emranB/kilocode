@@ -1757,6 +1757,7 @@ export const layer = Layer.effect(
       const previousContractFailure = new Map<string,{tree:string; key:string}>()
       const checkedSourceLineage = new Map<string,string>()
       const rejectedSources = new Map<string, string>()
+      let editValidation: { file: string; tree: string; hash: string; reasons: string[] } | undefined
       const sourceDiagnoses = new Map<string, ReturnType<typeof checkedDiagnosis>>()
       let repairScope = repairLocations()
       let retryWorkflow: string | undefined
@@ -2992,9 +2993,13 @@ export const layer = Layer.effect(
               const feedback = latestRejection
                 ? "\nA native write rejected an earlier proposal on this exact base file. Correct the reported source error.\n" + JSON.stringify(latestRejection)
                 : ""
+              const validationFeedback = editValidation?.file === rewrite && editValidation.tree === checkedTree &&
+                editValidation.hash === current.file.sha ? "\nValidation of the previous exact edits against this original file " + current.file.sha +
+                ". Every before string must match the same original source. Each alternative is atomic.\n" + editValidation.reasons.join("\n") : ""
+              if (validationFeedback) editValidation = undefined
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback + validationFeedback) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
                 scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.repair.lines) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(exactEdit, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -3004,8 +3009,14 @@ export const layer = Layer.effect(
                 privateChecks.set(proof.tree,(privateChecks.get(proof.tree) ?? 0)+1)
                 const seen = privateSources.get(proof.tree) ?? new Set<string>()
                 privateSources.set(proof.tree,seen)
+                const issues: string[] = []
+                const previouslyRejected = (content: string) =>
+                  invalidSources.get(rewrite, current.file!.sha, content) ? "The native parser already rejected these bytes on the current file." :
+                  failedProposals.has(JSON.stringify([checkedTree,rewrite,content])) ? "These exact bytes previously failed the public workflow on this snapshot." : undefined
                 const contents = answer !== "compact" && handle.message.finish === "stop" ?
-                  (bodyComparison ? yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen)) : distinctPatches(visibleText(parts),current.content!,anchors,seen)).filter(content => !failedProposals.has(JSON.stringify([checkedTree,rewrite,content])) && !invalidSources.get(rewrite, current.file!.sha, content)) : []
+                  (bodyComparison ? (yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen))).filter(content => !previouslyRejected(content)) :
+                    distinctPatches(visibleText(parts),current.content!,anchors,seen,reason => issues.push(reason),previouslyRejected)) : []
+                if (issues.length) editValidation = { file: rewrite, tree: proof.tree, hash: current.file.sha, reasons: issues }
                 for (const source of contents) seen.add(source)
                 const relative = path.relative(ctx.directory,rewrite)
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
@@ -3021,8 +3032,10 @@ export const layer = Layer.effect(
                 }
                 return "continue" as const
               }
+              const editIssues: string[] = []
               let rangeIssue: string | undefined
-              const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.repair.lines) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite, reason => { rangeIssue = reason }) : checkedProposalContent(visibleText(parts), current.content!, exactEdit)
+              const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.repair.lines) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite, reason => { rangeIssue = reason }) : checkedProposalContent(visibleText(parts), current.content!, exactEdit, reason => editIssues.push(reason))
+              if (checkedTree && editIssues.length) editValidation = { file: rewrite, tree: checkedTree, hash: current.file.sha, reasons: editIssues }
               const previousSyntaxError = content && invalidSources.get(rewrite, current.file.sha, content)
               const previousFailure = previousSyntaxError || (content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content])))
               if (answer !== "compact" && handle.message.finish === "stop" && content && !previousFailure) {
@@ -3032,6 +3045,8 @@ export const layer = Layer.effect(
               }
               if (checkedTree && rangeIssue) {
                 rejectedSources.set(checkedTree + rewrite, rangeIssue)
+              } else if (checkedTree && editIssues.length) {
+                rejectedSources.set(checkedTree + rewrite, "The previous exact edits failed validation on this source.")
               } else if (checkedTree && (!draft || previousSyntaxError)) {
                 const response = visibleText(parts).slice(0,1200)
                 rejectedSources.set(checkedTree + rewrite, (previousSyntaxError ? "The native parser already rejected exactly this source on the current file. Write a different proposal. " + previousSyntaxError + " " : previousFailure ? "The proposed source already failed this public workflow. Its actual check result was: " + previousFailure + ". Choose a different repair. " :

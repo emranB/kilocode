@@ -122,34 +122,85 @@ export function checkedProposalSchema(patch: boolean, anchors?: string[]): JSONS
   }
 }
 
-export function checkedProposalContent(response: string, source: string, patch: boolean) {
+// Each before string identifies bytes in the original snapshot. Never let one
+// replacement supply the location of another edit in the same proposal.
+export function checkedProposalContent(response: string, source: string, patch: boolean, report?: (reason: string) => void) {
   let value
-  try { value = JSON.parse(response) } catch { return }
-  if (!value || typeof value !== "object") return
+  try { value = JSON.parse(response) } catch {
+    report?.("The response could not be parsed as JSON.")
+    return
+  }
+  if (!value || typeof value !== "object") {
+    report?.("A proposal must be a JSON object.")
+    return
+  }
   if (!patch) {
     if (typeof value.sourceCode !== "string" || !value.sourceCode.trim() || value.sourceCode.length > 256000) return
     const framed = /^\s*`{3}[a-z0-9+#.-]*[ \t]*\r?\n([\s\S]+?)\r?\n`{3}\s*$/i.exec(value.sourceCode)
     return framed && !/^\s*`{3}/m.test(framed[1]) ? framed[1] + "\n" : value.sourceCode
   }
-  if (!Array.isArray(value.edits) || !value.edits.length || value.edits.length > 4) return
-  const spans = new Map<string, { start: number; end: number; after: string }>()
-  for (const edit of value.edits) {
-    if (!edit || typeof edit.before !== "string" || !edit.before || typeof edit.after !== "string") return
-    const start = source.indexOf(edit.before)
-    if (start < 0 || source.indexOf(edit.before, start + 1) >= 0) return
-    const prior = spans.get(edit.before)
-    if (prior && prior.after !== edit.after) return
-    if (edit.before !== edit.after) spans.set(edit.before, { start, end: start + edit.before.length, after: edit.after })
+  if (!Array.isArray(value.edits) || !value.edits.length || value.edits.length > 4) {
+    report?.("Supply between one and four exact edits.")
+    return
   }
-  // Anchor every edit to the bytes presented to the model, including when two replacements swap values.
+  type Span = { index: number; start: number; end: number; after: string }
+  const spans = new Map<string, Span>()
+  const replacements: string[] = []
+  let invalid = false
+  function reject(reason: string) {
+    invalid = true
+    report?.(reason)
+  }
+  for (const [index, edit] of value.edits.entries()) {
+    // Quote only the model-supplied anchor. Truncate after escaping control characters.
+    const label = "Edit " + (index + 1)
+    if (!edit || typeof edit.before !== "string" || !edit.before || typeof edit.after !== "string") {
+      reject(label + " needs a nonempty before string and a string replacement.")
+      continue
+    }
+    const before = edit.before
+    const shown = JSON.stringify(before.slice(0, 80))
+    const anchor = before.length <= 80 && shown.length <= 82 ? shown : shown.slice(0, 80).replace(/"$/, "") + '..."'
+    const start = source.indexOf(before)
+    if (start < 0) {
+      const introduced = replacements.findIndex(after => after?.includes(before))
+      reject(label + " anchor " + anchor + (introduced < 0 ? " is absent from the original file." :
+        " is absent from the original file and occurs in the replacement from edit " + (introduced + 1) + ". Combine dependent changes in one edit."))
+    } else if (source.indexOf(before, start + 1) >= 0) {
+      reject(label + " anchor " + anchor + " matches multiple places in the original file. Include unique neighboring text.")
+    } else {
+      const prior = spans.get(before)
+      if (prior && prior.after !== edit.after) {
+        reject(label + " conflicts with edit " + (prior.index + 1) + " at the same original anchor " + anchor + ".")
+      } else if (!prior) {
+        spans.set(before, { index, start, end: start + before.length, after: edit.after })
+      }
+    }
+    replacements[index] = edit.after
+  }
+  const ordered = [...spans]
+    .filter(([before, span]) => before !== span.after)
+    .map(([, span]) => span)
+    .sort((a, b) => b.start - a.start)
+  for (let n = 1; n < ordered.length; n++) {
+    const left = ordered[n]
+    const right = ordered[n - 1]
+    if (left.end > right.start) {
+      reject("Edits " + (left.index + 1) + " and " + (right.index + 1) + " overlap in the original file. Combine them in one edit.")
+    }
+  }
+  if (invalid) return
   let next = source
-  let boundary = source.length
-  for (const span of [...spans.values()].sort((a, b) => b.start - a.start)) {
-    if (span.end > boundary) return
-    next = next.slice(0, span.start) + span.after + next.slice(span.end)
-    boundary = span.start
+  for (const span of ordered) next = next.slice(0, span.start) + span.after + next.slice(span.end)
+  if (next === source) {
+    report?.("The proposed edits leave the original bytes unchanged.")
+    return
   }
-  if (next !== source && next.trim() && next.length <= 256000) return next
+  if (!next.trim() || next.length > 256000) {
+    report?.("The resulting file is empty or exceeds the allowed size.")
+    return
+  }
+  return next
 }
 
 // Discover literal local source references in the user's request and the
@@ -704,19 +755,36 @@ export function alternativePatchSchema(anchors?: string[]): JSONSchema7 {
   }}}
 }
 
-export function distinctPatches(response: string, source: string, anchors: string[] | undefined, seen: Set<string>) {
+export function distinctPatches(response: string, source: string, anchors: string[] | undefined, seen: Set<string>,
+  report?: (reason: string) => void, previouslyRejected?: (content: string) => string | undefined) {
   let value
-  try {value=JSON.parse(response)} catch {return []}
-  if (!Array.isArray(value?.alternatives) || value.alternatives.length>3) return []
+  try { value = JSON.parse(response) } catch {
+    report?.("The alternatives could not be parsed as JSON.")
+    return []
+  }
+  if (!Array.isArray(value?.alternatives) || !value.alternatives.length || value.alternatives.length > 3) {
+    report?.("Supply one to three independent alternatives.")
+    return []
+  }
   const result = new Set<string>()
-  for (const item of value.alternatives) {
-    if (!Array.isArray(item?.edits) || !item.edits.every((edit: {before?:unknown})=>typeof edit?.before==="string" && (!anchors || anchors.includes(edit.before)))) continue
-    const content = checkedProposalContent(JSON.stringify(item),source,true)
-    if (content && Buffer.byteLength(content)<=65536 && !seen.has(content)) result.add(content)
+  for (const [index, item] of value.alternatives.entries()) {
+    const issue = (reason: string) => report?.("Alternative " + (index + 1) + ". " + reason)
+    const content = checkedProposalContent(JSON.stringify(item), source, true, issue)
+    if (!content) continue
+    const outside = anchors && item.edits.findIndex((edit: { before: string }) => !anchors.includes(edit.before))
+    if (outside !== undefined && outside >= 0) {
+      issue("Edit " + (outside + 1) + " uses an anchor outside this request's permitted choices.")
+      continue
+    }
+    const rejected = previouslyRejected?.(content)
+    if (Buffer.byteLength(content) > 65536) issue("The result exceeds the 65536-byte candidate limit.")
+    else if (seen.has(content)) issue("This complete candidate was already checked on this snapshot.")
+    else if (rejected) issue(rejected)
+    else if (result.has(content)) issue("The result duplicates another alternative in this response.")
+    else result.add(content)
   }
   return [...result]
 }
-
 
 export function tracedPublicLines(output:string, file:string) {
   if (output.length>4096) return
