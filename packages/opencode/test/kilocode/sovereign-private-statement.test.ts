@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { applyPrivateStatement, privateStatement } from "@/kilocode/sovereign/private-statement"
+import { applyPrivateStatement, checkedRegression, privateStatement, statementRejection } from "@/kilocode/sovereign/private-statement"
 import { ownedIntegrationFailure } from "@/kilocode/sovereign/integration-observation"
 
 test("a checked unresolved builtin call binds the enclosing statement, preserves adjacent work, and accepts a model-written replacement", () => {
@@ -27,6 +27,16 @@ test("a checked unresolved builtin call binds the enclosing statement, preserves
     ],
   }
   const target = privateStatement(files, [file], evidence)!
+  const previous = { candidate: "regressed", regression: "lost a passing check", failure: "duplicate binding" }
+  expect(checkedRegression("other", [previous])).toBeUndefined()
+  expect(checkedRegression("regressed", [])).toBeUndefined()
+  expect(checkedRegression("regressed", [{ candidate: "regressed", failure: "transport closed" }])).toBeUndefined()
+  const repeated = checkedRegression("regressed", [previous])!
+  const delivered = { body: "    await release(file)", imports: ["import {release} from './peer.mjs'"] }
+  const rejection = statementRejection(target, "retained", delivered, repeated)
+  expect(rejection).toMatchObject({ snapshot: "retained", file, start: target.start, end: target.end, ...delivered })
+  expect(rejection.failure).toContain("repeated a previously checked regression")
+  expect(rejection.failure).toContain("duplicate binding")
   expect([target.from, target.to, target.name]).toEqual([5, 7, "save"])
   expect(target).not.toHaveProperty("refactor")
   const proposed = applyPrivateStatement(target, files, { body: "    await close(file)", imports: ["import { close } from './bridge.mjs'"] })[0].content

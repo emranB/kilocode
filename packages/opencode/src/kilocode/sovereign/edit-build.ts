@@ -306,24 +306,35 @@ export function rejectedSyntaxLine(file: string, diagnostic: string) {
   if (line && Number.isSafeInteger(line) && line > 0) return line
 }
 
-// A native parser rejection is repeatable for these exact file versions.
-// Keep its diagnostic so another proposal can change any of the rejected bytes.
+// A native parser rejection belongs to the exact draft and saved file.
+// Keep its location for the next repair even if a later public check reports a different failure.
 export function parserRejections() {
-  const failures = new Map<string, string>()
-  const key = (file: string, base: string, source: string) =>
-    JSON.stringify([file, base, createHash("sha256").update(source).digest("hex")])
+  const failures = new Map<string, {
+    file: string
+    base: string
+    rejection: { diagnostic: string; sourceHash: string; line?: number; sourceLine?: string }
+  }>()
+  const digest = (source: string) => createHash("sha256").update(source).digest("hex")
   return {
     remember(file: string, base: string, source: string, diagnostic: string) {
+      const line = rejectedSyntaxLine(file, diagnostic)
       if (!diagnostic.startsWith("Proposed change introduces a Python syntax error in " + file + ": ") &&
-          !rejectedSyntaxLine(file, diagnostic) &&
+          !line &&
           !diagnostic.startsWith("Proposed complete Python source contains only imports or a docstring") &&
           !diagnostic.startsWith("Proposed C source ends before an opened block is closed.") &&
           !diagnostic.startsWith("Proposed write contains only the existing function ")) return
-      const id = key(file, base, source)
-      failures.set(id, diagnostic.slice(0, 1000))
+      const sourceHash = digest(source)
+      const id = JSON.stringify([file, base, sourceHash])
+      const sourceLine = line ? source.split(/\r?\n/, line)[line - 1]?.slice(0, 320) : undefined
+      failures.delete(id)
+      failures.set(id, { file, base, rejection: { diagnostic: diagnostic.slice(0, 1000), sourceHash, line, sourceLine } })
       if (failures.size > 48) failures.delete(failures.keys().next().value!)
     },
-    get: (file: string, base: string, source: string) => failures.get(key(file, base, source)),
+    get: (file: string, base: string, source: string) =>
+      failures.get(JSON.stringify([file, base, digest(source)]))?.rejection.diagnostic,
+    latest(file: string, base: string) {
+      return Array.from(failures.values()).findLast(failure => failure.file === file && failure.base === base)?.rejection
+    },
   }
 }
 

@@ -9,7 +9,7 @@ import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput } from "./immutable-inputs"
 import { browserParserFailure } from "./check-contract"
-import { applyPrivateStatement, privateStatement, type RejectedStatement } from "./private-statement"
+import { applyPrivateStatement, checkedRegression, privateStatement, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
@@ -807,10 +807,14 @@ export function confinedWorkers(
                     observations.some((item) => item.candidate === proposedHash))
                 )
                   throw new Error("The independent proposal repeated an already checked implementation.")
-                if (observations.some((item) => item.candidate === proposedHash && "regression" in item))
+                const previousRegression = checkedRegression(proposedHash, observations)
+                if (previousRegression) {
+                  // A resumed statement request reads its saved rejection from the retained draft.
+                  if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, previousRegression)
                   throw new Error(
                     "That proposal already lost checked progress at this checkpoint. Edit the retained candidate differently.",
                   )
+                }
                 for (const command of commands) {
                   const check = await checkCandidate(
                     updated,
@@ -889,15 +893,7 @@ export function confinedWorkers(
                     if (regression && latestCheck) {
                       if (statement && typeof value?.body === "string" && Array.isArray(value.imports)) {
                         const pageFailure = browserParserFailure(proposedCheck.contract?.page)?.detail
-                        rejectedStatement = {
-                          snapshot: currentCandidate,
-                          file: statement.file,
-                          start: statement.start,
-                          end: statement.end,
-                          failure: [pageFailure, observation.failure].filter(Boolean).join("\n").slice(0, 1600),
-                          body: value.body,
-                          imports: value.imports,
-                        }
+                        rejectedStatement = statementRejection(statement, currentCandidate, value, [pageFailure, observation.failure].filter(Boolean).join("\n"))
                       }
                       await event("retained-progress", {
                         branch: branch.name,

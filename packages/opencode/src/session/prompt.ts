@@ -2976,11 +2976,18 @@ export const layer = Layer.effect(
                 previousProposal:rejectedSource || undefined,instruction:"The local patch attempts did not yield a working change. Return the complete corrected implementation as sourceCode. Use the original public declarations and the actual public calls. Preserve behavior that passed. Keep the implementation concise and complete; omit explanatory comments."}))
               completeCandidatePending = false
               checkedProposals.set(rewrite, attempt + 1)
-              let repairInput = bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + (rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : "")))
-              if (rejectedSource === rangeDeletionAdvice && !repairInput.includes(rejectedSource)) repairInput += "\n" + rejectedSource
+              const existingDiagnosis = rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : ""
+              const proposalInput = bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + existingDiagnosis))
+              const rangeGuidance = rejectedSource === rangeDeletionAdvice && !proposalInput.includes(rangeDeletionAdvice)
+                ? "\n" + rangeDeletionAdvice
+                : ""
+              const latestRejection = !completeCandidate && !comparison && !draft && invalidSources.latest(rewrite, current.file.sha)
+              const feedback = latestRejection
+                ? "\nA native write rejected an earlier proposal on this exact base file. Correct the reported source error.\n" + JSON.stringify(latestRejection)
+                : ""
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory,repairInput) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
                 scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors!) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(!!anchors || patchCurrent, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const

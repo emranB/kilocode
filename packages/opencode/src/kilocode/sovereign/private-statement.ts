@@ -23,6 +23,26 @@ export type PrivateStatement = Owner & {
   importAt: number
 }
 
+export function statementRejection(
+  target: PrivateStatement,
+  snapshot: string,
+  proposal: { body: string; imports: string[] },
+  failure: string,
+): RejectedStatement {
+  return {
+    snapshot, file: target.file, start: target.start, end: target.end,
+    body: proposal.body, imports: proposal.imports, failure: failure.slice(0, 1600),
+  }
+}
+
+export function checkedRegression(
+  candidate: string,
+  observations: readonly { candidate: string; regression?: string; failure: string }[],
+) {
+  const previous = observations.findLast(row => row.candidate === candidate && row.regression)
+  if (previous) return "This proposal repeated a previously checked regression. " + previous.regression + "\n" + previous.failure
+}
+
 const functionType = (node: AnyNode) =>
   node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression" || node.type === "FunctionDeclaration"
 function children(node: AnyNode): AnyNode[] {

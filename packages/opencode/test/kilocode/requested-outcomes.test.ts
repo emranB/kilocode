@@ -340,6 +340,16 @@ test("parser rejection belongs only to the unchanged file and the identical prop
   const broken = "def load():\nreturn 3\n"
   const diagnostic = "Proposed change introduces a Python syntax error in " + file + ": expected an indented block at line 2"
   failures.remember(file, "base-A", broken, diagnostic)
+  const first = failures.latest(file, "base-A")
+  expect(first).toMatchObject({ diagnostic, line: 2, sourceLine: "return 3" })
+  // A second proposal can fail on the same reported line with different source.
+  const another = broken.replace("return 3", "return 9")
+  failures.remember(file, "base-A", another, diagnostic)
+  expect(failures.latest(file, "base-A")).toMatchObject({ diagnostic, line: 2, sourceLine: "return 9" })
+  expect(failures.latest(file, "base-A")?.sourceHash).not.toBe(first?.sourceHash)
+  expect(failures.latest(file, "base-B")).toBeUndefined()
+  expect(failures.latest(file + ".other", "base-A")).toBeUndefined()
+  expect(parserRejections().latest(file, "base-A")).toBeUndefined()
   expect(failures.get(file, "base-A", broken)).toBe(diagnostic)
   expect(failures.get(file, "base-A", broken.replace("return", "    return"))).toBeUndefined()
   expect(failures.get(file, "base-B", broken)).toBeUndefined()
@@ -347,6 +357,7 @@ test("parser rejection belongs only to the unchanged file and the identical prop
   for (const error of ["User rejected the write", "Worker unavailable", "Permission denied"]) {
     failures.remember(file, "base-B", broken, error)
     expect(failures.get(file, "base-B", broken)).toBeUndefined()
+    expect(failures.latest(file, "base-B")).toBeUndefined()
   }
 })
 
