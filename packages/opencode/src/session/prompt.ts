@@ -10,7 +10,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -3350,7 +3350,7 @@ export const layer = Layer.effect(
               }
               const rejected = parts.findLast(p => p.type === "tool" && ["edit", "edit_lines", "write"].includes(p.tool) &&
                 p.state.status === "error" && !p.state.metadata?.permissionDecision &&
-                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed complete Python source contains only|Proposed C source ends before|Proposed write contains only)/i.test(p.state.error))
+                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed change would break (?:JavaScript|JSX) in|Proposed complete Python source contains only|Proposed C source ends before|Proposed write contains only)/i.test(p.state.error))
               if (rejected?.type === "tool" && rejected.state.status === "error" && typeof rejected.state.input.filePath === "string") {
                 const target = path.resolve(ctx.directory, rejected.state.input.filePath)
                 const relative = path.relative(ctx.directory, target)
@@ -3358,13 +3358,13 @@ export const layer = Layer.effect(
                     !immutableInputs?.[relative] && canReadDeclaration(target) &&
                     Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
                   const route = yield* parentRepairRoute(lastUser.model)
-                  const syntax = localWrite && rejected.callID === localWrite.id && /Python syntax error.*? at line (\d+)/i.exec(rejected.state.error)
+                  const syntax = localWrite && rejected.callID === localWrite.id && rejectedSyntaxLine(target, rejected.state.error)
                   if (localWrite && rejected.callID === localWrite.id && localWrite.input.filePath === target)
                     invalidSources.remember(target, localWrite.input.expectedSourceHash, localWrite.input.content, rejected.state.error)
                   if (localWrite && checkedTree) rejectedSources.set(checkedTree + target, rejected.state.error.slice(0,800))
-                  if (syntax && localWrite && rewriteTries === 0 && Number(syntax[1]) > 0 && Number(syntax[1]) <= localWrite.input.content.split("\n").length) {
+                  if (syntax && localWrite && rewriteTries === 0 && syntax <= localWrite.input.content.split("\n").length) {
                     rejectedDraft = { file: target, hash: localWrite.input.expectedSourceHash, text: localWrite.input.content,
-                      line: Number(syntax[1]), error: rejected.state.error.slice(0, 800) }
+                      line: syntax, error: rejected.state.error.slice(0, 800) }
                   }
                   const step = route.fail("rejected source edit at " + checkedTree + (syntax ? ": " + rejected.state.error.slice(0, 250) : ""))
                   rewriteTries++

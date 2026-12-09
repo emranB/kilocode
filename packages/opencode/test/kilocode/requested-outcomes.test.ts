@@ -1,10 +1,11 @@
+import { checkSyntax } from "@/kilocode/sovereign/source-syntax"
 import { sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule, nativePublicApi, nativeFunctionScope, nativeBodyAlternatives } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -346,6 +347,24 @@ test("parser rejection belongs only to the unchanged file and the identical prop
   for (const error of ["User rejected the write", "Worker unavailable", "Permission denied"]) {
     failures.remember(file, "base-B", broken, error)
     expect(failures.get(file, "base-B", broken)).toBeUndefined()
+  }
+})
+
+test("a rejected JavaScript or JSX draft retains the actual parser line and exact source identity", () => {
+  const failures = parserRejections()
+  for (const [name, before, proposed] of [
+    ["handler.mjs", "export function value() {\n  return 4\n}", "export function value() {\n  return await 4\n}"],
+    ["label.jsx", "const label = <span>\nhello</span>", "const label = <span>\nhello</section>"],
+  ]) {
+    const file = path.resolve(name)
+    let diagnostic = ""
+    try { checkSyntax(file, before, proposed) } catch (error) { diagnostic = (error as Error).message }
+    expect(rejectedSyntaxLine(file, diagnostic)).toBe(2)
+    expect(rejectedSyntaxLine(file + ".other", diagnostic)).toBeUndefined()
+    failures.remember(file, "base", proposed, diagnostic)
+    expect(failures.get(file, "base", proposed)).toBe(diagnostic)
+    expect(failures.get(file, "base", before)).toBeUndefined()
+    expect(failures.get(file, "new base", proposed)).toBeUndefined()
   }
 })
 
