@@ -74,6 +74,22 @@ export function replaceObservedLines(
     source.includes("\r\n") && !/(?<!\r)\n/.test(source) ? newString.replace(/\r?\n/g, "\r\n") : newString
   const inserted = replacement && replacement + terminator
   if (oldString === inserted) throw new Error("No changes to apply: the selected lines already contain this text.")
+  // Restating an unchanged edge of a range can silently delete the lines beside it.
+  // A deliberate deletion can name just the lines to remove and use an empty replacement.
+  const kept = newString.replace(/\r?\n$/, "").split(/\r?\n/)
+  const removed = observed.length - kept.length
+  if (removed > 0 && newString.trim()) {
+    const keepsStart = kept.every((line, index) => line === observed[index])
+    const keepsEnd = kept.every((line, index) => line === observed[removed + index])
+    if (
+      (keepsStart && observed.slice(kept.length).some((line) => line.trim())) ||
+      (keepsEnd && observed.slice(0, removed).some((line) => line.trim()))
+    )
+      throw new Error(
+        "The replacement is already present at the edge of this range. The only change would be to delete neighboring lines. " +
+          "Check what still needs changing. To delete lines intentionally, select only those lines and provide an empty newString.",
+      )
+  }
   return {
     after: rows.slice(0, start - 1).join("") + inserted + rows.slice(end).join(""),
     oldString: oldString.slice(0, oldString.length - terminator.length),

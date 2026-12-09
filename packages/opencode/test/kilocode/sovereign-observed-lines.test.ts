@@ -66,6 +66,23 @@ test("a partial read binds an explicit line occurrence and preserves untouched b
   expect(observedPage(messages(user, turn(read)), root, path.join(root, "other"))).toBeUndefined()
 })
 
+test("restating a range boundary preserves adjacent content unless it is explicitly deleted", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const lines = ["section", "first value", "second value", "footer", ""]
+    const source = lines.join(newline)
+    const bytes = Buffer.from(source)
+    const page = { receipt: "read", sourceHash: sourceDigest(bytes), start: 1, end: 5, text: lines.join("\n") }
+    const apply = (start: number, end: number, value: string) =>
+      replaceObservedLines(page, bytes, source, start, end, value).after
+
+    expect(() => apply(1, 4, ["section", "first value"].join(newline))).toThrow("delete neighboring lines")
+    expect(() => apply(1, 4, "footer")).toThrow("delete neighboring lines")
+    expect(() => apply(1, 4, "section" + newline)).toThrow("delete neighboring lines")
+    expect(apply(2, 3, "")).toBe(["section", "footer", ""].join(newline))
+    expect(apply(2, 3, "merged value")).toBe(["section", "merged value", "footer", ""].join(newline))
+  }
+})
+
 test("broad rejection feedback shows the checked fault at the read checkpoint and omits rejected source", () => {
   const bad = "unexecuted proposal".repeat(80)
   const rejected = {
