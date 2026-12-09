@@ -1,5 +1,6 @@
 """Capture public unittest databases, then check their schema in a separate sandbox."""
 
+import ast
 import importlib
 import hashlib
 import json
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import warnings
 
 
 SIZE = 8 * 1024 * 1024
@@ -246,50 +248,109 @@ def verify(spec, directory):
     print(f"Verified {len(spec['constraints'])} SQLite constraints in {len(files)} public snapshot(s)")
 
 
-# Used only for a diagnostic replay of a failed check. The uninstrumented CLI
-# decides the result. Discard replay stdout/stderr and never read frame locals.
+# The uninstrumented CLI decides the result. Replays discard stdout/stderr
+# and collect locations in the public entry point without reading frame locals.
 TRACE = """\
-import os, runpy, sys
+import json, os, runpy, sys
 from collections import deque
-script, database, fd = sys.argv[1:]
+script, database, fd, branches = sys.argv[1:]
+branches = {tuple(pair) for pair in json.loads(branches)}
 sys.argv = [script, database]
 sys.path.append(os.path.dirname(script))
 tail = deque(maxlen=16)
+visited = {}
 def trace(frame, event, unused):
     if frame.f_code.co_filename != script:
         return None
-    if event in ('line', 'return'):
-        tail.append((frame.f_code.co_name[:48], frame.f_lineno, event))
-    return trace
+    previous = None
+    def local(frame, event, unused):
+        nonlocal previous
+        line = frame.f_lineno
+        if event in ('line', 'return'):
+            tail.append((frame.f_code.co_name[:48], line, event))
+        if event == 'line':
+            if (previous, line) in branches:
+                visited[previous, line] = None
+            previous = line
+        elif event == 'exception':
+            previous = None
+        return local
+    return local
 sys.settrace(trace)
 try:
     runpy.run_path(script, run_name='__main__')
 finally:
     sys.settrace(None)
-    os.write(int(fd), ''.join(f'{name} {line} {event}\\n' for name, line, event in tail).encode('ascii', 'replace'))
+    lines = [f'{name} {line} {event}\\n' for name, line, event in tail]
+    lines.extend(f'branch {start} {end}\\n' for start, end in visited)
+    os.write(int(fd), ''.join(lines).encode('ascii', 'replace'))
 """
 
 
-def failure_trace(invoke, entry, seed):
+def return_branches(entry):
+    # Same-line clauses have no distinct line event. Only compare branches
+    # where the condition and its immediate return can be observed separately.
+    try:
+        with entry.open("rb") as source:
+            data = source.read(65537)
+        if len(data) > 65536:
+            return set()
+        # Parser warnings can echo source text into the diagnostic.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(data)
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return set()
+    branches = {(node.lineno, body[0].lineno)
+                for node in ast.walk(tree) if isinstance(node, ast.If)
+                for body in (node.body, node.orelse)
+                if body and isinstance(body[0], ast.Return) and body[0].lineno > node.test.end_lineno}
+    return branches if len(branches) <= 64 else set()
+
+
+def replay(invoke, entry, seed, branches):
     try:
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as events:
             database = Path(tmp) / "public.sqlite"
             database.write_bytes(seed)
             fd = events.fileno()
-            invoke(TRACE, [str(entry), str(database), str(fd)], subprocess.DEVNULL, (fd,), timeout=2)
+            args = [str(entry), str(database), str(fd), json.dumps(sorted(branches))]
+            status = invoke(TRACE, args, subprocess.DEVNULL, (fd,), timeout=2)
             events.seek(0)
-            data = events.read(2049)
-            if len(data) > 2048:
-                return ""
+            data = events.read(4097)
+            if len(data) > 4096:
+                return "", []
             tail = []
-            for line in data.decode("ascii").splitlines()[-16:]:
+            visited = []
+            for line in data.decode("ascii").splitlines():
+                branch = re.fullmatch(r"branch ([1-9][0-9]{0,6}) ([1-9][0-9]{0,6})", line)
+                if branch:
+                    pair = tuple(map(int, branch.groups()))
+                    if status == 0 and pair in branches and pair not in visited:
+                        visited.append(pair)
+                    continue
                 event = re.fullmatch(r"(<module>|<lambda>|[A-Za-z_][A-Za-z0-9_]{0,47}) ([1-9][0-9]{0,6}) (line|return)", line)
                 if event:
                     name, number, kind = event.groups()
                     tail.append(f"{name}:{number}" + (" (return)" if kind == "return" else ""))
-            return f". Diagnostic replay of {entry.name}: " + " -> ".join(tail) if tail else ""
+            detail = f". Diagnostic replay of {entry.name}: " + " -> ".join(tail[-16:]) if tail else ""
+            return detail, visited
     except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
+        return "", []
+
+
+def failure_trace(invoke, entry, seed, version=None, control=None):
+    branches = return_branches(entry) if control else set()
+    detail, visited = replay(invoke, entry, seed, branches)
+    if visited and control:
+        target, original = control
+        _, passing = replay(invoke, entry, original, set(visited))
+        for start, end in visited:
+            if (start, end) in passing:
+                return (detail + f". Both version {target} (expected no-op) and version {version} "
+                        f"(expected rejection) exited 0. In both replays, the condition at "
+                        f"{entry.name}:{start} led to the return at line {end}.")
+    return detail
 
 
 def dbstate(path, expected=None):
@@ -336,7 +397,7 @@ def dbstate(path, expected=None):
         db.close()
 
 
-def check_cli(script, version, snapshot=None, noop=False):
+def check_cli(script, version, snapshot=None, noop=False, control=None):
     import resource
     import signal
 
@@ -396,7 +457,8 @@ def check_cli(script, version, snapshot=None, noop=False):
         with tempfile.TemporaryFile() as log:
             status = invoke(bootstrap, [str(entry), str(dbfile)], log)
             if not noop and status == 0:
-                raise ValueError(f"Expected rejection of database version {version}, CLI status was 0" + failure_trace(invoke, entry, seed))
+                detail = failure_trace(invoke, entry, seed, version, control)
+                raise ValueError(f"Expected rejection of database version {version}, CLI status was 0" + detail)
             require(log.seek(0, 2) < limit, "Public Python CLI diagnostic exceeded the output limit")
             log.seek(0)
             diagnostic = log.read(limit).decode("utf-8", "replace").strip()
@@ -437,7 +499,7 @@ def cli(script, version, directory):
             for offset in (1, 2):
                 future = int(version) + offset
                 if future <= 2147483647:
-                    check_cli(script, str(future), seed)
+                    check_cli(script, str(future), seed, control=(version, seed))
             return
     raise ValueError("No captured public database at the target version")
 

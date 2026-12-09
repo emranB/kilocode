@@ -163,6 +163,66 @@ class PublicCLI(unittest.TestCase):
         self.assertIn("changed the database version", self.suite("    db.execute('PRAGMA user_version=0')\n"))
         self.assertIn("NameError", self.suite("    if version != 12: sys.exit(unknown_status)\n"))
 
+    def test_first_shared_return_branch_uses_both_observed_calls(self):
+        output = self.suite(
+            "    def choose(value):\n"
+            "        marker = 'private-local-sentinel'\n"
+            "        if value < 10:\n"
+            "            sys.exit(marker)\n"
+            "        elif value >= 10:\n"
+            "            return\n"
+            "    choose(version)\n"
+            "    def finish(value):\n"
+            "        if value:\n"
+            "            return\n"
+            "    for n in range(50):\n"
+            "        finish(n)\n")
+        self.assertIn("version 12 (expected no-op) and version 13 (expected rejection) exited 0", output)
+        self.assertIn("condition at inventory.py:8 led to the return at line 9", output)
+        self.assertNotIn("private-local-sentinel", output)
+
+    def test_oversized_entry_keeps_the_original_failure(self):
+        output = self.suite(
+            "    def choose(value):\n"
+            "        if value >= 12:\n"
+            "            return\n"
+            "    choose(version)\n#" + "x" * 65536)
+        self.assertIn("Diagnostic replay", output)
+        self.assertNotIn("In both replays", output)
+
+    def test_distinct_or_same_line_branches_have_no_shared_return_receipt(self):
+        for body in [
+            "        if value == 12:\n            return\n        else:\n            return\n",
+            "        if value >= 12: return\n",
+        ]:
+            with self.subTest(body=body):
+                output = self.suite("    def choose(value):\n" + body + "    choose(version)\n")
+                self.assertIn("Diagnostic replay", output)
+                self.assertNotIn("In both replays", output)
+
+    def test_comparison_requires_replays_to_reproduce_both_exit_statuses(self):
+        for version in (12, 13):
+            with self.subTest(version=version):
+                output = self.suite(
+                    "    def choose(value):\n"
+                    "        if value >= 10:\n"
+                    "            return\n"
+                    "    choose(version)\n"
+                    f"    if sys.gettrace() and version == {version}: sys.exit(1)\n")
+                self.assertIn("Expected rejection of database version 13, CLI status was 0", output)
+                self.assertNotIn("In both replays", output)
+
+    def test_second_failed_version_uses_its_own_observed_branch(self):
+        output = self.suite(
+            "    def choose(value):\n"
+            "        if value == 13: sys.exit('unsupported')\n"
+            "        if value >= 12:\n"
+            "            return\n"
+            "    choose(version)\n")
+        self.assertIn("rejected database version 13 with a diagnostic", output)
+        self.assertIn("version 12 (expected no-op) and version 14 (expected rejection) exited 0", output)
+        self.assertIn("inventory.py:6 led to the return at line 7", output)
+
     def test_version_selection_and_upper_bound(self):
         self.assertIn("No captured", self.suite("    pass\n", target=11))
         output = self.suite("    if version != 2147483646: sys.exit('unsupported')\n", target=2147483646, captured=2147483646, passed=True)
@@ -207,6 +267,7 @@ class PublicCLI(unittest.TestCase):
         self.assertIn("status was 0", output)
         self.assertIn("Diagnostic replay of inventory.py", output)
         self.assertIn("run:7 (return)", output)
+        self.assertNotIn("In both replays", output)
         self.assertNotIn("run:8", output)
         self.assertNotIn("version_message", output)
         self.assertNotIn("private-message-sentinel", output)
