@@ -3652,17 +3652,15 @@ export const layer = Layer.effect(
                   if (pendingWorker) actionRetry += " Outstanding project verification: " + pendingWorker.commands.join(", ") + "."
                   return "continue" as const
                 }
+                terminal = pendingWorker?.blocked ? "check-blocked" : "repeated-failure"
                 if (pendingWorker?.cached && !pendingWorker.blocked) {
-                  terminal = "repeated-failure"
                   reason = "The available model route stopped with a saved worker receipt and outstanding project checks: " + pendingWorker.commands.join(", ")
-                  return "break" as const
+                } else if (pendingWorker) {
+                  const cause = pendingWorker.blocked ? "A required action was denied or cancelled." : "The model exhausted its repair attempts."
+                  reason = cause + " The project remains unverified. Outstanding checks: " + pendingWorker.commands.join(", ")
+                } else {
+                  reason = "The model repeatedly described a tool call in text. The requested change remains unverified."
                 }
-                const now = Date.now()
-                yield* sessions.updatePart({type:"text", id:PartID.ascending(), sessionID, messageID:msg.id,
-                  text:pendingWorker ? (pendingWorker.blocked ? "A required action was denied or cancelled. " : "The available model route exhausted its recovery attempts. ") +
-                    "The project remains unverified. Required checks: " + pendingWorker.commands.join(", ") :
-                    "The available models returned a tool invocation as text. That action did not run. The requested outcome remains unverified.",
-                  time:{start:now,end:now}})
                 return "break" as const
               }
               const decision = diagnosing && !parts.some(part => part.type === "tool") &&
