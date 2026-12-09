@@ -15,8 +15,8 @@ import { Tool } from "@/tool/tool"
 import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { assertMutablePath } from "@/kilocode/agent-manager/protection"
 import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
-import { replaceSource, sourceDigest } from "./source-edit"
-import { observedPage, replaceObservedLines } from "./observed-lines"
+import { replaceSource } from "./source-edit"
+import { checkedEditRevision, observedPage, replaceObservedLines } from "./observed-lines"
 import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
 import { checkPythonRepair } from "./python-edit"
@@ -59,7 +59,7 @@ const checkedEdit = Schema.Struct({
       "Last source line of the same observed range. Use newString for the replacement lines, without a final newline. Empty newString deletes the range.",
   }),
   expectedSourceHash: Schema.optional(Schema.String).annotate({
-    description: "Optional SHA-256 precondition for an exact edit proposed from a verified read.",
+    description: "Optional exact SHA-256 from the authorized read. Omit it to use the observed revision automatically.",
   }),
 })
 type Proposal = {
@@ -194,8 +194,8 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
       if (binding.exists && !ctx.filesystem.read(binding.target))
         throw new Error("The current read policy does not authorize displaying the existing file in an edit")
       const bytes = yield* Effect.promise(() => binding.read())
-      if (params.expectedSourceHash !== undefined && sourceDigest(bytes) !== params.expectedSourceHash)
-        throw new Error("The source changed since the observed read. Read the current file before choosing a new edit.")
+      const page = id === "edit" ? observedPage(ctx.messages, root, binding.target) : undefined
+      const revision = checkedEditRevision(page, bytes, params.expectedSourceHash)
       const restored =
         params.restoreChecked && id === "write"
           ? yield* Effect.promise(() => restoration(ctx, root, name, params.restoreChecked!))
@@ -205,7 +205,7 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
       const selected =
         range && id === "edit"
           ? replaceObservedLines(
-              observedPage(ctx.messages, root, binding.target),
+              page,
               bytes,
               before,
               params.startLine!,
@@ -247,7 +247,9 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           },
           disableAlways: true,
         }),
-        ...(params.expectedSourceHash && { expectedSourceHash: params.expectedSourceHash, disableAlways: true }),
+        ...(revision && { expectedSourceHash: revision }),
+        ...(page && { observedRead: page.receipt }),
+        ...(params.expectedSourceHash && { disableAlways: true }),
         ...(restored && {
           restoredCheckedSource: restored.offer.source,
           priorVerification: restored.offer.previous.receipt,

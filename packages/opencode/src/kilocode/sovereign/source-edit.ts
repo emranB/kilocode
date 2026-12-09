@@ -35,14 +35,17 @@ function matchingLines(source: string, anchor: string) {
 
 // Keep persisted read receipts numbered for the UI and checkpoint evidence. Only
 // reformat a complete native content block with consecutive presentation labels.
-export function modelReadOutput(output: string) {
+export function modelReadOutput(output: string, display?: {type?: string; path?: string; sourceHash?: string}) {
   const header = /^<path>([^\n]*)<\/path>\n<type>file<\/type>\n<content>\n/.exec(output)
   if (!header) return output
   const end = output.indexOf("\n</content>", header[0].length)
   if (end < 0) return output
   const body = output.slice(header[0].length, end)
   const navigation = output.slice(end + "\n</content>".length).trim()
-  if (!body) return `File: ${header[1]}\n${navigation}\nSource lines follow:\n`
+  const revision = display?.type === "file" && display.path === header[1] && typeof display.sourceHash === "string" &&
+    /^[0-9a-f]{64}$/.test(display.sourceHash) ? "\nObserved file SHA-256: " + display.sourceHash +
+      ". Native edits bind to this read automatically. Omit expectedSourceHash unless you need an explicit precondition." : ""
+  if (!body) return `File: ${header[1]}\n${navigation}${revision}\nSource lines follow:\n`
   const rows = body.split("\n")
   const first = Number(/^([1-9]\d*): /.exec(rows[0])?.[1])
   if (!Number.isSafeInteger(first)) return output
@@ -55,7 +58,7 @@ export function modelReadOutput(output: string) {
   // Metadata precedes the entire source span. A model copying through the
   // end of this tool message can only copy file lines.
   return (
-    `File: ${header[1]}\n${navigation}\nSource lines ${first}-${first + rows.length - 1} follow:\n` + source.join("\n")
+    `File: ${header[1]}\n${navigation}${revision}\nSource lines ${first}-${first + rows.length - 1} follow:\n` + source.join("\n")
   )
 }
 

@@ -86,3 +86,15 @@ test("a stale edit exposes matching current source without applying an approxima
   )
   expect(() => replaceSource(source, "totally unrelated value", "new")).not.toThrow(/Existing source lines/)
 })
+
+test("the model receives the authorized revision separately from displayed file lines", () => {
+  const digest = "1".repeat(64)
+  const output = "<path>/p/art.txt</path>\n<type>file</type>\n<content>\n3: brush\n</content>\n\n(Showing lines 3-3 of 5. Use offset=4 to continue.)"
+  const display = {type: "file", path: "/p/art.txt", sourceHash: digest}
+  const projected = modelReadOutput(output, display)
+  expect(projected).toContain("Observed file SHA-256: " + digest)
+  expect(projected).toEndWith("Source lines 3-3 follow:\nbrush")
+  for (const other of [{...display, type: "directory"}, {...display, path: "/p/other"}, {...display, sourceHash: "untrusted"}])
+    expect(modelReadOutput(output, other)).toBe(modelReadOutput(output))
+  expect(modelReadOutput("not an authorized file display", display)).toBe("not an authorized file display")
+})

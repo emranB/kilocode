@@ -427,7 +427,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           if (part.state.status === "completed") {
             const outputText = part.state.time.compacted
               ? "[Old tool result content cleared]"
-              : truncateToolOutput(sovereign && part.tool === "read" ? modelReadOutput(part.state.output) : part.state.output, options?.toolOutputMaxChars) // kilocode_change
+              : truncateToolOutput(sovereign && part.tool === "read" ? modelReadOutput(part.state.output, part.state.metadata?.display) : part.state.output, options?.toolOutputMaxChars) // kilocode_change
             // kilocode_change start
             const text = BoardNotice.output(outputText, part.state.time.compacted ? undefined : part.state.metadata)
             // kilocode_change end

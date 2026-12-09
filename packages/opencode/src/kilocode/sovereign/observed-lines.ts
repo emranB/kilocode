@@ -5,14 +5,14 @@ import { sourceDigest } from "./source-edit"
 type Page = { receipt: string; sourceHash: string; start: number; end: number; text: string }
 
 export function observedPage(messages: MessageV2.WithParts[], root: string, target: string): Page | undefined {
-  const user = messages.findLast((row) => row.info.role === "user")?.info.id
+  const user = messages.findLast((row) => row.info.role === "user")?.info
   if (!user) return
   for (let n = messages.length - 1; n >= 0; n--) {
     const row = messages[n]
-    if (row.info.role !== "assistant" || row.info.parentID !== user) continue
+    if (row.info.role !== "assistant" || row.info.parentID !== user.id || row.info.sessionID !== user.sessionID) continue
     for (let i = row.parts.length - 1; i >= 0; i--) {
       const part = row.parts[i]
-      if (part.type !== "tool" || !["read", "edit", "write"].includes(part.tool)) continue
+      if (part.type !== "tool" || !["read", "edit", "edit_lines", "write"].includes(part.tool)) continue
       const s = part.state
       if (
         (s.status !== "completed" && s.status !== "error") ||
@@ -57,6 +57,20 @@ export function deletesBeyondReplacement(selected: readonly string[], replacemen
   const sameAt = (offset: number) => kept.every((line, index) => line === selected[offset + index].replace(/\r$/, ""))
   return (sameAt(0) && selected.slice(kept.length).some(line => line.trim())) ||
     (sameAt(removed) && selected.slice(0, removed).some(line => line.trim()))
+}
+
+// A caller may add a stricter precondition. It cannot substitute another
+// revision for a file the current turn already observed.
+export function checkedEditRevision(page: Page | undefined, bytes: Buffer, supplied?: string) {
+  if (!page && supplied === undefined) return
+  const current = sourceDigest(bytes)
+  if (page && current !== page.sourceHash)
+    throw new Error("The file changed after the authorized read. Read the current file before preparing another edit.")
+  if (supplied !== undefined && supplied !== current)
+    throw new Error(page
+      ? "The supplied expectedSourceHash differs from the authorized read (" + page.sourceHash + "). Omit expectedSourceHash to use that read, or copy its exact SHA-256."
+      : "The supplied expectedSourceHash does not match this file. Read the current file to obtain its revision, then retry using that read.")
+  return current
 }
 
 export function replaceObservedLines(

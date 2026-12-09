@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import type { MessageV2 } from "../../src/session/message-v2"
-import { observedPage, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
+import { checkedEditRevision, observedPage, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
 import { sourceDigest } from "../../src/kilocode/sovereign/source-edit"
 import { editGuidance, pendingEdits } from "../../src/kilocode/session/edit-recovery"
 
@@ -64,6 +64,23 @@ test("a partial read binds an explicit line occurrence and preserves untouched b
     ),
   ).toBeUndefined()
   expect(observedPage(messages(user, turn(read)), root, path.join(root, "other"))).toBeUndefined()
+})
+
+test("exact edits across models bind to the read and detect changes outside its page", () => {
+  const e4b = {...turn(read), info: {...turn().info, modelID: "first"}}
+  const nano = {...turn(), info: {...turn().info, modelID: "second"}}
+  const page = observedPage(messages(user, e4b, nano), root, target)
+  expect(page?.start).toBe(2)
+  expect(checkedEditRevision(page, bytes)).toBe(hash)
+  expect(checkedEditRevision(page, bytes, hash)).toBe(hash)
+  expect(() => checkedEditRevision(page, bytes, "b".repeat(64))).toThrow("Omit expectedSourceHash")
+  const changed = Buffer.concat([bytes, Buffer.from(" outside the page")])
+  expect(() => checkedEditRevision(page, changed)).toThrow("file changed")
+  expect(() => checkedEditRevision(page, changed, sourceDigest(changed))).toThrow("file changed")
+  expect(checkedEditRevision(undefined, bytes)).toBeUndefined()
+  expect(() => checkedEditRevision(undefined, bytes, "wrong")).toThrow("Read the current file")
+  expect(observedPage(messages(user, {...e4b, info: {...e4b.info, sessionID: "other"}}), root, target)).toBeUndefined()
+  expect(observedPage(messages(user, e4b, turn({...read, tool: "edit_lines"})), root, target)).toBeUndefined()
 })
 
 test("restating a range boundary preserves adjacent content unless it is explicitly deleted", () => {
