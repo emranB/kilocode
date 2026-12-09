@@ -2,6 +2,7 @@ import { checkSyntax } from "@/kilocode/sovereign/source-syntax"
 import { sqliteEvidence, sqlitePlanSchema, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqliteRequirements, validatedSqlitePlan } from "@/kilocode/sovereign/sqlite-contract"
 import { inspectCModule, nativePublicApi, nativeFunctionScope, nativeBodyAlternatives } from "@/kilocode/sovereign/module-fragment"
 import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
@@ -333,6 +334,36 @@ test("SQLite requirement assertions require actual pinned public evidence and on
   guide.state.metadata={display:{sourceHash:"guide",text:docs["guide.md"]}}
   expect(sqliteRequirements(cwd,"python -m unittest public_suite",[module,guide],{"public_suite.py":"module","guide.md":"guide"})?.module).toBe("public_suite")
   expect(sqliteRequirements(cwd,"python -m unittest public_suite",[module,guide],{"public_suite.py":"changed","guide.md":"guide"})).toBeUndefined()
+})
+
+test("SQLite requirements use pinned workspace paths for nested callers and documentation", () => {
+  const command = "python -m unittest tests.checks"
+  const caller = "import sqlite3"
+  const guide = "The labels table has a unique code."
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex")
+  const pins = { "tests/checks.py": digest(caller), "docs/guide.md": digest(guide) }
+  function receipt(name: string, text: string, displayed = name) {
+    const part = read(path.resolve(cwd, name), text)
+    if (part.state.status !== "completed") throw new Error("Expected a completed read")
+    part.state.metadata = {
+      display: { type: "file", path: path.resolve(cwd, displayed), text, sourceHash: digest(text), truncated: false },
+    }
+    return part
+  }
+  const module = receipt("tests/checks.py", caller)
+  const doc = receipt("docs/guide.md", guide)
+  expect(sqliteRequirements(cwd, command, [module, doc], pins)).toEqual({
+    module: "tests.checks",
+    caller,
+    docs: { "docs/guide.md": guide },
+  })
+  expect(sqliteRequirements(cwd, command, [module, receipt("docs/guide.md", guide + " changed")], pins)).toBeUndefined()
+  expect(sqliteRequirements(cwd, command, [module, doc], { "tests/checks.py": digest(caller) })).toBeUndefined()
+  const outside = "../other/guide.md"
+  expect(
+    sqliteRequirements(cwd, command, [module, receipt(outside, guide)], { ...pins, [outside]: digest(guide) }),
+  ).toBeUndefined()
+  expect(sqliteRequirements(cwd, command, [module, receipt("docs/guide.md", guide, outside)], pins)).toBeUndefined()
 })
 
 test("only complete public unittest reports can establish a regression across named cases", () => {
