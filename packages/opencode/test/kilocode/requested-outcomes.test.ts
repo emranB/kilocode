@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -311,6 +311,45 @@ test("only a documented CLI imported by the public test can exercise an unsuppor
   expect(documentedUnsupportedCli(doc,"from item import convert",3)).toBeUndefined()
   expect(documentedUnsupportedCli({spec:doc.spec.replace("Reject unsupported versions.","")},"from item import convert",4)).toBeUndefined()
   expect(JSON.stringify(checkedProposalSchema(true,["    return 1"]))).toContain('"enum":["    return 1"]')
+})
+
+test("failed restricted edits reopen distant regions of the same file across source revisions", () => {
+  const scope = repairLocations()
+  const source = Array.from({length: 80}, (_, i) => "value_" + i + "()").join("\n")
+  const anchors = exactSourceAnchors(source, new Set([11, 12, 13, 14]))!
+  expect(scope.next("codec", anchors, false)).toEqual({chooseRegions: false, anchors})
+  expect(scope.needsFullSource("codec")).toBe(true)
+  expect(scope.needsFullSource("independent")).toBe(false)
+  expect(scope.next("codec", anchors, false)).toEqual({chooseRegions: true, anchors: undefined})
+  const changed = source.replace("value_11()", "retry_codec()")
+  const regions = [{startLine: 3, endLine: 3, sourceCode: "start_codec()"}, {startLine: 76, endLine: 76, sourceCode: "finish_codec()"}]
+  const result = checkedRegionContent(changed, JSON.stringify({regions}))
+  expect(result).toBe(changed.replace("value_2()", "start_codec()").replace("value_75()", "finish_codec()"))
+  expect(checkedRegionContent(changed, JSON.stringify({regions: [{...regions[0], endLine: 80}]}))).toBeUndefined()
+  expect(scope.needsFullSource("codec")).toBe(false)
+  expect(scope.next("native", anchors, true).chooseRegions).toBe(false)
+  expect(scope.needsFullSource("native")).toBe(false)
+})
+
+test("a different failing assertion in the same pinned method retains its last observed snapshot", () => {
+  const next = publicAssertionHistory()
+  const root = path.resolve("public-project")
+  const file = path.join(root, "checks.py")
+  const pinned = {"checks.py": "original"}
+  const result = (line: number, actual: string, method = "test_round_trip") =>
+    `FAIL: ${method} (suite.Codec)\nTraceback (most recent call last):\n  File "${file}", line ${line}, in ${method}\n    self.assertEqual(result, expected)\nAssertionError: ${actual}\n\nRan 2 tests in 0.02s\n\nFAILED (failures=1)\n`
+  expect(next(root, result(83, "saved != loaded"), pinned, "tree-A", "receipt-A")).toBeUndefined()
+  const history = next(root, result(41, "invalid prefix"), pinned, "tree-B", "receipt-B")
+  expect(history?.currentSnapshot).toBe("tree-B")
+  expect(history?.currentReceipt).toBe("receipt-B")
+  expect(history?.previous).toHaveLength(1)
+  expect(history?.previous[0]).toMatchObject({snapshot: "tree-A", receipt: "receipt-A", currentFailure: {file: "checks.py", line: 41}})
+  expect(history?.previous[0].diagnostic).toContain("checks.py:83")
+  expect(history?.previous[0].diagnostic).toContain("saved != loaded")
+  expect(history?.status).toContain("no current result")
+  expect(next(root, result(41, "invalid prefix"), {}, "untrusted", "unknown")).toBeUndefined()
+  expect(next(root, result(58, "new failure", "test_headers"), pinned, "tree-C", "receipt-C")).toBeUndefined()
+  expect(next(root, result(41, "invalid prefix"), pinned, "tree-D", "receipt-D")).toBeUndefined()
 })
 
 test("failure replay anchors only observed lines of the named public CLI", () => {

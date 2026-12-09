@@ -237,6 +237,20 @@ export function checkedRegionsSchema(count: number): JSONSchema7 {
   }}}}
 }
 
+// Consume the wider opportunity only on an edit request. A separate diagnosis
+// may inspect the source first. The scope belongs to a single registered workflow.
+export function repairLocations() {
+  const restricted = new Set<string>()
+  return {
+    needsFullSource: (file: string) => restricted.has(file),
+    next(file: string, anchors: string[] | undefined, comparingBody: boolean) {
+      if (restricted.delete(file)) return {chooseRegions: true, anchors: undefined}
+      if (anchors?.length && !comparingBody) restricted.add(file)
+      return {chooseRegions: false, anchors}
+    },
+  }
+}
+
 export function checkedRegionContent(source: string, response: string, file?: string) {
   let value
   try { value = JSON.parse(response) } catch { return }
@@ -311,12 +325,12 @@ export function publicUnitLocations(root: string, output: string, immutable: Rec
 }
 
 // Keep failures from distinct test cases visible when a long traceback or diff dominates the raw log.
-export function publicUnitEvidence(root: string, output: string, immutable: Record<string, string>) {
+function publicUnitReport(root: string, output: string, immutable: Record<string, string>) {
   const locations = publicUnitLocations(root, output, immutable)
   if (!locations) return
   const failures = Object.keys(locations).sort()
   const limit = Math.min(failures.length, 6)
-  const records: string[] = []
+  const records: {name: string; diagnostic: string}[] = []
   const clip = (text: string, size: number) => text.length <= size ? text :
     text.slice(0, Math.ceil((size - 1) / 2)) + "…" + text.slice(-Math.floor((size - 1) / 2))
   for (const block of output.split(/^(?=(?:FAIL|ERROR): )/m)) {
@@ -331,12 +345,48 @@ export function publicUnitEvidence(root: string, output: string, immutable: Reco
     const exception = /^([A-Za-z_][\w.]*(?:: [^\n]*)?)$/m.exec(block.slice(last.index! + last[0].length))?.[1]
     const header = clip(name, 76) + " (" + clip(location.file, 64) + ":" + location.line + ")"
     const budget = Math.floor(1680 / limit) - header.length - 4
-    records.push(header + "\n" + clip(caller[4].trim(), Math.min(160, Math.floor(budget / 3))) +
-      "\n" + clip(exception ?? location.kind, Math.min(480, Math.floor(2 * budget / 3))))
+    records.push({name, diagnostic: header + "\n" + clip(caller[4].trim(), Math.min(160, Math.floor(budget / 3))) +
+      "\n" + clip(exception ?? location.kind, Math.min(480, Math.floor(2 * budget / 3)))})
   }
   if (!records.length) return
-  if (failures.length > records.length) records.push((failures.length - records.length) + " additional failures in the full output.")
-  return { failures, locations, diagnostic: records.join("\n\n") }
+  return {failures, locations, records}
+}
+
+export function publicUnitEvidence(root: string, output: string, immutable: Record<string, string>) {
+  const report = publicUnitReport(root, output, immutable)
+  if (!report) return
+  const records = report.records.map(record => record.diagnostic)
+  if (report.failures.length > records.length) records.push((report.failures.length - records.length) + " additional failures in the full output.")
+  return {failures: report.failures, locations: report.locations, diagnostic: records.join("\n\n")}
+}
+
+// A unittest method stops at its reported uncaught failure. Changing that
+// location alone does not establish what a different assertion would return.
+export function publicAssertionHistory() {
+  type Observation = {name: string; file: string; line: number; diagnostic: string; snapshot: string; receipt: string}
+  const observed = new Map<string, Observation>()
+  return (root: string, output: string, immutable: Record<string, string>, snapshot: string, receipt: string) => {
+    const report = publicUnitReport(root, output, immutable)
+    if (!report) return
+    for (const [key, item] of observed) if (!report.locations[item.name]) observed.delete(key)
+    const previous = [...observed.values()].reverse().filter(item => {
+      const now = report.locations[item.name]
+      return now?.file === item.file && now.line !== item.line
+    }).slice(0, 4).map(item => ({
+      diagnostic: item.diagnostic, snapshot: item.snapshot, receipt: item.receipt,
+      currentFailure: {file: item.file, line: report.locations[item.name].line},
+    }))
+    for (const {name, diagnostic} of report.records) {
+      const {kind, file, line} = report.locations[name]
+      if (kind !== "FAIL") continue
+      const key = JSON.stringify([name, file, line])
+      observed.delete(key)
+      observed.set(key, {name, file, line, diagnostic: diagnostic.slice(0, 400), snapshot, receipt})
+      if (observed.size > 24) observed.delete(observed.keys().next().value!)
+    }
+    if (previous.length) return {currentSnapshot: snapshot, currentReceipt: receipt,
+      status: "Last observed failing on the cited snapshots. The current run stopped at a different location in the same test. The earlier assertions have no current result.", previous}
+  }
 }
 
 export function unmetPublicExceptions(root: string, output: string, immutable: Record<string,string>) {
