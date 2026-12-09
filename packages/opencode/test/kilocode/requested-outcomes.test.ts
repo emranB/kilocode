@@ -5,7 +5,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -243,6 +243,17 @@ test("overflow verification requires a pinned public compiler caller and an obse
   expect(requiresUndefinedBehaviorCheck(cwd,"node public.js","",parts,pins)).toBe(true)
   expect(requiresUndefinedBehaviorCheck(cwd,"node public.js","",parts,{...pins,"public.js":"changed"})).toBe(false)
   expect(requiresUndefinedBehaviorCheck(cwd,"node public.js","",parts.filter(x=>x!==doc),pins)).toBe(false)
+})
+
+test("a supplemental sanitizer report preserves the primary assertion and passing observations", () => {
+  const source = path.join(cwd, "mix.c")
+  const primary = "Check failed at palette.c:16: mix(9) == 6\nPrevious observation: mix(3) returned 3"
+  const error = source + ":7:12: runtime error: signed integer overflow"
+  const reported = supplementalRuntimeError(cwd, source, primary, error)
+  expect(reported.split("\n")).toEqual([primary.split("\n")[0], "Supplemental UndefinedBehaviorSanitizer: " + error, primary.split("\n")[1]])
+  expect(supplementalRuntimeError(cwd, source, primary, primary)).toBe(primary)
+  expect(supplementalRuntimeError(cwd, source, primary, error.replace(source, "caller.c"))).toBe(primary)
+  expect(supplementalRuntimeError(cwd, source, primary, error.replace("runtime error", "error"))).toBe(primary)
 })
 
 test("a rejected draft correction can only change specific lines near its parser diagnostic", () => {

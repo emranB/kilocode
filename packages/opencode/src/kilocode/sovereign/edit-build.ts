@@ -282,6 +282,17 @@ export function draftCorrectionSchema(allowed: number[]): JSONSchema7 {
   }
 }
 
+export function supplementalRuntimeError(root: string, target: string, primary: string, output: string) {
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^(.+?):[1-9]\d*:[1-9]\d*: runtime error: [^\x00-\x1f]{1,600}$/.exec(line)
+    if (match && path.resolve(root, match[1]) === target) {
+      const [failure, ...context] = primary.split("\n")
+      return [failure, "Supplemental UndefinedBehaviorSanitizer: " + line, ...context].join("\n")
+    }
+  }
+  return primary
+}
+
 export function checkedRuntimeLine(root: string, target: string, diagnostic: string) {
   let line: number | undefined
   for (const match of diagnostic.matchAll(/File "([^"\n]+)", line (\d+)|(?:^|\s)([^\s:]+):(\d+):\d+: (?:runtime error|(?:fatal )?error):/gm)) {

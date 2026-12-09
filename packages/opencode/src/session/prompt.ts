@@ -10,7 +10,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { rangeDeletionAdvice } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
@@ -2739,7 +2739,11 @@ export const layer = Layer.effect(
           }
           const lastEdit = allowedTest && turnTools.findLast(part => mutationFiles([part]).length > 0)?.id
           const testKey = lastEdit || "initial"
-          const instrument = !!allowedTest && !!lastEdit && checkedExit === 0 && lastCheckEdit === testKey &&
+          const failedAssertion = checkedExit !== undefined && checkedExit !== 0 && checkDiagnostic && rewriteFile?.endsWith(".c") &&
+            nativePublicPhase(ctx.directory, rewriteFile, checkDiagnostic, immutableInputs ?? {}) === "runtime" &&
+            !turnTools.some(part => part.tool === "bash" && part.state.status === "error" && part.state.input.instrumentation === "undefined-behavior")
+            ? { file: rewriteFile, diagnostic: checkDiagnostic } : undefined
+          const instrument = !!allowedTest && !!lastEdit && (checkedExit === 0 || !!failedAssertion) && lastCheckEdit === testKey &&
             lastInstrumentedEdit !== testKey && !!immutableInputs && requiresUndefinedBehaviorCheck(ctx.directory, allowedTest, taskText, turnTools, immutableInputs)
           const sqlEvidence = allowedTest && lastEdit && checkedExit === 0 && lastCheckEdit === testKey && immutableInputs
             ? sqliteRequirements(ctx.directory, allowedTest, turnTools, immutableInputs) : undefined
@@ -3212,13 +3216,20 @@ export const layer = Layer.effect(
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const testPart = parts.find(p => p.type === "tool" && p.tool === "bash" && p.callID === localTest.id)
             if (testPart?.type === "tool" && testPart.state.status === "completed" && typeof testPart.state.metadata.exit === "number") {
-              testAttempts++
               const after = yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" })
-              if (!after || after !== testTree) {
+              if (!after || after !== testTree || (instrument && failedAssertion && after !== checkedTree)) {
                 terminal = "checkpoint-changed"
                 reason = "The workspace changed while the public check ran."
                 return "break" as const
               }
+              if (instrument && failedAssertion) {
+                // This extra run can explain the assertion. The ordinary check owns the verdict and retry budget.
+                if (testPart.state.metadata.instrumentation === "undefined-behavior" && testPart.state.metadata.exit !== 0) {
+                  checkDiagnostic = supplementalRuntimeError(ctx.directory, failedAssertion.file, failedAssertion.diagnostic, testPart.state.output)
+                }
+                return "continue" as const
+              }
+              testAttempts++
               checkedTree = after
               checkedExit = testPart.state.metadata.exit
               if (!instrument && !sqlCheck) {
@@ -3335,6 +3346,7 @@ export const layer = Layer.effect(
               }
               return "continue" as const
             }
+            if (instrument && failedAssertion) return "continue" as const
             terminal = "check-blocked"
             reason = "The requested check did not produce a completed native command receipt."
             return "break" as const
