@@ -20,7 +20,7 @@ import { workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
 import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
-import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, pendingCheckRecovery, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
 import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -3506,11 +3506,13 @@ export const layer = Layer.effect(
                 ? workerVerdict : undefined
               if (simulated || pendingWorker) {
                 const route = yield* parentRepairRoute(lastUser.model)
-                const action = pendingWorker?.blocked ? "stalled" : route.fail(simulated ? "text-only tool invocation" : "unverified worker checks")
+                const observed = directFailure && directFeedback ? directFailure.command : undefined
+                const workerRetry = pendingCheckRecovery(pendingWorker?.commands ?? [], observed)
+                const action = pendingWorker?.blocked ? "stalled" : route.fail(simulated ? "text-only tool invocation" : workerRetry.signature)
                 yield* Effect.logInfo("sovereign tool call recovery", { "session.id": sessionID, tool:simulated, action, model:route.model?.modelID })
                 if (action !== "stalled") {
                   actionRetry = simulated ? "Your previous response described a tool call in text. It did not execute. Continue the user's task by issuing a native tool call with the required arguments, or explain a concrete blocker." :
-                    "The current workspace needs results for its required checks. Run the approved checks on the current files. Use the recorded diagnostics to make a distinct permitted correction if a check fails."
+                    workerRetry.instruction
                   if (pendingWorker) actionRetry += " Outstanding project verification: " + pendingWorker.commands.join(", ") + "."
                   return "continue" as const
                 }

@@ -66,6 +66,21 @@ export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV
   }
 }
 
+// A completed failing check changes the next action on this snapshot.
+// The two fixed signatures let the existing repeat guard bound both phases.
+export function pendingCheckRecovery(commands: readonly string[], failedCommand?: string) {
+  if (failedCommand && commands.includes(failedCommand)) return {
+    signature: "required parent check failed",
+    instruction: "The parent already ran " + JSON.stringify(failedCommand) + " on the current source. " +
+      "Use its recorded diagnostic to inspect or correct the responsible source before asking for this check again.",
+  }
+  return {
+    signature: "unverified worker checks",
+    instruction: "The current workspace needs results for its required checks. Run the approved checks on the current files. " +
+      "Use the recorded diagnostics to make a distinct permitted correction if a check fails.",
+  }
+}
+
 // Keep the commands even after they pass. A later applied change in the same
 // turn needs fresh checks. Reads and denied or unchanged edits preserve receipts.
 export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: string, root: string) {

@@ -1,3 +1,4 @@
+import { recovery } from "@/kilocode/sovereign/recovery"
 import path from "node:path"
 import { registeredParentChecks } from "@/kilocode/sovereign/edit-build"
 import { test, expect } from "bun:test"
@@ -6,7 +7,23 @@ import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
 import { codingPolicyRefusal, debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
-import { lastParentFailure, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+import { lastParentFailure, pendingCheckRecovery, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+
+test("a reported parent failure gets a bounded repair turn after outstanding checks were requested", () => {
+  const commands = ["check palette", "check layout"]
+  const untested = pendingCheckRecovery(commands)
+  const failed = pendingCheckRecovery(commands, "check palette")
+  expect(pendingCheckRecovery(commands, "private branch check")).toEqual(untested)
+  expect(failed.instruction).toContain("before asking for this check again")
+  expect(untested.signature).not.toBe(failed.signature)
+  expect(pendingCheckRecovery(commands, "check layout").signature).toBe(failed.signature)
+  const selection = {providerID: "ollama", modelID: "final"}
+  const route = recovery([selection])
+  expect(route.fail(untested.signature)).toBe("diagnostic")
+  expect(route.fail(failed.signature)).toBe("requirements")
+  expect(route.fail(failed.signature)).toBe("diagnostic")
+  expect(route.fail(failed.signature)).toBe("stalled")
+})
 
 test("a parent check keeps its own failed receipt until the same source passes or the task moves on", () => {
   const root = path.resolve("project")
