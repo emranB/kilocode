@@ -10,7 +10,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { rangeDeletionAdvice } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
@@ -2897,8 +2897,9 @@ export const layer = Layer.effect(
               const nativeApi = nativeApis.get(rewrite)
               const freshNative = !attempt && nativeApi?.incomplete && repairContext.original === repairContext.source
               const completeCandidate = completeCandidatePending || freshNative
-              const draft = !completeCandidate && rejectedDraft?.file === rewrite && rejectedDraft.hash === current.file.sha ? rejectedDraft : undefined
+              const rejected = !completeCandidate && rejectedDraft?.file === rewrite && rejectedDraft.hash === current.file.sha ? rejectedDraft : undefined
               rejectedDraft = undefined
+              const draft = rejected && { ...rejected, repair: draftRepairScope(current.content!, rejected.text, rejected.line) }
               const draftLines = draft?.text.split(/\r?\n/) ?? []
               const draftInput = draft && "The parser rejected this draft. Repair its syntax while preserving the intended behavior. " +
                 "In the diff, '-' is the saved file and '+' is the rejected draft. Use the numbered draft lines for replacements. " +
@@ -2906,8 +2907,8 @@ export const layer = Layer.effect(
                 JSON.stringify({
                   parserError: draft.error,
                   publicCheckOnSavedFile: checkDiagnostic || undefined,
-                  changesNearError: draftChangesNearError(current.content!, draft.text, draft.line),
-                  draftLines: draftLines.map((source, index) => ({ line: index + 1, source })).filter(row => Math.abs(row.line - draft.line) <= 8),
+                  changes: draft.repair.changes,
+                  draftLines: draft.repair.lines.map(line => ({ line, source: draftLines[line - 1] })),
                 })
               const lines = current.content!.split(/\r?\n/)
               const diagnosisKey = [rewrite, current.file.sha, checkDiagnostic].join("\n")
@@ -2989,7 +2990,7 @@ export const layer = Layer.effect(
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
                 messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
-                scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors!) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.line, draftLines.length) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(!!anchors || patchCurrent, anchors),
+                scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors!) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.repair.lines) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(!!anchors || patchCurrent, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
@@ -3016,7 +3017,7 @@ export const layer = Layer.effect(
                 return "continue" as const
               }
               let rangeIssue: string | undefined
-              const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.line) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite, reason => { rangeIssue = reason }) : checkedProposalContent(visibleText(parts), current.content!, !!anchors || patchCurrent)
+              const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.repair.lines) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite, reason => { rangeIssue = reason }) : checkedProposalContent(visibleText(parts), current.content!, !!anchors || patchCurrent)
               const previousSyntaxError = content && invalidSources.get(rewrite, current.file.sha, content)
               const previousFailure = previousSyntaxError || (content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content])))
               if (answer !== "compact" && handle.message.finish === "stop" && content && !previousFailure) {

@@ -5,7 +5,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -247,28 +247,57 @@ test("overflow verification requires a pinned public compiler caller and an obse
 
 test("a rejected draft correction can only change specific lines near its parser diagnostic", () => {
   const source = "def value():\n    return max(2, 3\n"
-  expect(correctDraft(source, JSON.stringify({replacements:[{line:2,source:"    return max(2, 3)"}]}),2)).toBe("def value():\n    return max(2, 3)\n")
-  expect(correctDraft(source, JSON.stringify({replacements:[{line:20,source:"pass"}]}),2)).toBeUndefined()
+  const { lines } = draftRepairScope(source, source, 2)
+  expect(correctDraft(source, JSON.stringify({replacements:[{line:2,source:"    return max(2, 3)"}]}),lines)).toBe("def value():\n    return max(2, 3)\n")
+  expect(correctDraft(source, JSON.stringify({replacements:[{line:20,source:"pass"}]}),lines)).toBeUndefined()
 })
 
 test("a parser retry can restore a dropped block without shifting later replacements", () => {
   const saved = "def choose(active):\r\n    if active:\r\n        return 1\r\n    return 0\r\n"
   const draft = "def choose(active):\r\n    if active:\r\n    return -1\r\n"
-  const changes = draftChangesNearError(saved, draft, 3)
+  const { changes, lines } = draftRepairScope(saved, draft, 3)
   expect(changes).toContain("-        return 1")
   expect(changes).toContain("+    return -1")
-  expect(draftChangesNearError(saved, draft, 80)).toBeUndefined()
-  expect(draftChangesNearError(saved, saved, 3)).toBeUndefined()
+  expect(draftRepairScope(saved, draft, 80).changes).toBeUndefined()
+  expect(draftRepairScope(saved, saved, 3).changes).toBeUndefined()
   const payload = (replacements: { line: number; source: string }[]) => JSON.stringify({ replacements })
   const block = { line: 2, source: "    if active:\n        return 1" }
   const fallback = { line: 3, source: "    return 0" }
-  expect(correctDraft(draft, payload([block, fallback]), 3)).toBe(saved)
-  expect(correctDraft(draft, payload([fallback, block]), 3)).toBe(saved)
-  expect(correctDraft(draft, payload([block, block]), 3)).toBeUndefined()
-  expect(correctDraft(draft, payload([{ line: 2, source: "bad\rline" }]), 3)).toBeUndefined()
+  expect(correctDraft(draft, payload([block, fallback]), lines)).toBe(saved)
+  expect(correctDraft(draft, payload([fallback, block]), lines)).toBe(saved)
+  expect(correctDraft(draft, payload([block, block]), lines)).toBeUndefined()
+  expect(correctDraft(draft, payload([{ line: 2, source: "bad\rline" }]), lines)).toBeUndefined()
   const longLine = "message = " + JSON.stringify("x".repeat(8192))
-  expect(correctDraft(draft, payload([{ line: 3, source: longLine }]), 3)).toContain(longLine + "\r\n")
-  expect(draftCorrectionSchema(30, 31)).toHaveProperty("properties.replacements.items.properties.line.maximum", 31)
+  expect(correctDraft(draft, payload([{ line: 3, source: longLine }]), lines)).toContain(longLine + "\r\n")
+  expect(draftCorrectionSchema(lines)).toHaveProperty("properties.replacements.items.properties.line.enum", lines)
+})
+
+test("a distant parser error can be repaired at a single earlier edit", async () => {
+  const saved = [
+    "def measure(value):",
+    "    result = value",
+    "    if value:",
+    "        result = abs(value)",
+    ...Array.from({ length: 30 }, (_, i) => "    # sample " + i),
+    "    return result",
+    "",
+  ].join("\n")
+  const draft = saved.replace("    if value:", "if value:").replace("        result = abs", "    result = abs")
+  const reportedLine = 35
+  if (process.platform === "linux") {
+    const messages = [{ info: { role: "user" }, parts: [{ type: "text", text: "Implement the change and run the supplied public check." }] }] as MessageV2.WithParts[]
+    await expect(checkPythonRepair("measure.py", saved, draft, messages)).rejects.toThrow("at line " + reportedLine)
+  }
+  const scope = draftRepairScope(saved, draft, reportedLine)
+  expect(scope.lines).toEqual([3, 4, ...Array.from({ length: 10 }, (_, i) => 27 + i)])
+  expect(scope.changes).toContain("+if value:")
+  expect(draftCorrectionSchema(scope.lines)).toHaveProperty("properties.replacements.items.properties.line.enum", scope.lines)
+  const replacements = [{ line: 3, source: "    if value:" }, { line: 4, source: "        result = abs(value)" }]
+  expect(correctDraft(draft, JSON.stringify({ replacements }), scope.lines)).toBe(saved)
+  expect(correctDraft(draft, JSON.stringify({ replacements: [{ line: 16, source: "    pass" }] }), scope.lines)).toBeUndefined()
+
+  const severalEdits = draft.replace("# sample 12", "# other sample")
+  expect(draftRepairScope(saved, severalEdits, reportedLine).lines).toEqual(scope.lines.slice(2))
 })
 
 test("public fault locations and diagnosed source regions stay bound to the editable file", () => {

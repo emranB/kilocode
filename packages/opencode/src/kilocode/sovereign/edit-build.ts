@@ -199,8 +199,11 @@ export function requiresUndefinedBehaviorCheck(root: string, command: string, re
 const draftRadius = 8
 const diffPreviewLength = 4096
 
-// Line numbers in a rejected draft can differ from the file on disk.
-export function draftChangesNearError(saved: string, draft: string, line: number) {
+export function draftRepairScope(saved: string, draft: string, line: number) {
+  const length = draft.split("\n").length
+  const lines: number[] = []
+  if (!Number.isSafeInteger(line) || line < 1 || line > length) return { lines }
+  for (let n = Math.max(1, line - draftRadius); n <= Math.min(length, line + draftRadius); n++) lines.push(n)
   const patch = structuredPatch("", "", saved.replaceAll("\r\n", "\n"), draft.replaceAll("\r\n", "\n"), "", "", {
     context: 2,
     maxEditLength: 512,
@@ -217,10 +220,30 @@ export function draftChangesNearError(saved: string, draft: string, line: number
     }
   }
   const excerpt = changes.join("\n")
-  if (excerpt.length <= diffPreviewLength && changes.some(entry => /^[+-]/.test(entry))) return excerpt
+  if (changes.some(entry => /^[+-]/.test(entry))) {
+    return { lines, changes: excerpt.length <= diffPreviewLength ? excerpt : undefined }
+  }
+
+  // A parser can reject an unchanged statement after an earlier edit. If
+  // there is one small preceding hunk, expose its changed draft lines too.
+  const hunk = patch?.hunks.length === 1 ? patch.hunks[0] : undefined
+  if (!hunk || hunk.newStart >= lines[0]) return { lines }
+  const preview = hunk.lines.join("\n")
+  if (preview.length > diffPreviewLength) return { lines }
+  const changed = new Set<number>()
+  let next = hunk.newStart
+  for (const entry of hunk.lines) {
+    if (entry.startsWith("\\")) continue
+    // Deleted lines can be restored before the next surviving draft line.
+    if (/^[+-]/.test(entry)) changed.add(Math.max(1, Math.min(length, next)))
+    if (!entry.startsWith("-")) next++
+  }
+  const earlier = [...changed]
+  if (!earlier.length || earlier.length > draftRadius || earlier.some(n => n >= lines[0])) return { lines }
+  return { lines: [...earlier, ...lines], changes: preview }
 }
 
-export function correctDraft(source: string, response: string, line: number) {
+export function correctDraft(source: string, response: string, allowed: readonly number[]) {
   let value
   try { value = JSON.parse(response) } catch { return }
   if (!Array.isArray(value?.replacements) || !value.replacements.length || value.replacements.length > 4) return
@@ -229,7 +252,7 @@ export function correctDraft(source: string, response: string, line: number) {
   const seen = new Set<number>()
   for (const replacement of value.replacements) {
     if (!replacement || !Number.isSafeInteger(replacement.line) || replacement.line < 1 || replacement.line > lines.length ||
-        Math.abs(replacement.line - line) > draftRadius || seen.has(replacement.line) || typeof replacement.source !== "string" ||
+        !allowed.includes(replacement.line) || seen.has(replacement.line) || typeof replacement.source !== "string" ||
         /\r(?!\n)/.test(replacement.source)) return
     seen.add(replacement.line)
     // Assign to the original slot so earlier insertions cannot shift a later replacement.
@@ -239,7 +262,7 @@ export function correctDraft(source: string, response: string, line: number) {
   if (next !== source) return next
 }
 
-export function draftCorrectionSchema(line: number, length: number): JSONSchema7 {
+export function draftCorrectionSchema(allowed: number[]): JSONSchema7 {
   return {
     type: "object",
     required: ["replacements"],
@@ -250,7 +273,7 @@ export function draftCorrectionSchema(line: number, length: number): JSONSchema7
         items: {
           type: "object", required: ["line", "source"], additionalProperties: false,
           properties: {
-            line: { type: "integer", minimum: Math.max(1, line - draftRadius), maximum: Math.min(length, line + draftRadius) },
+            line: { type: "integer", enum: allowed },
             source: { type: "string", description: "Source replacing this draft line, including any additional lines needed." },
           },
         },
