@@ -1,10 +1,48 @@
+import path from "node:path"
+import { registeredParentChecks } from "@/kilocode/sovereign/edit-build"
 import { test, expect } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
 import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
 import { codingPolicyRefusal, debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
-import { pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+import { lastParentFailure, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+
+test("a parent check keeps its own failed receipt until the same source passes or the task moves on", () => {
+  const root = path.resolve("project")
+  const commands = registeredParentChecks(JSON.stringify({
+    success: {test: "check colors", lint: "check form"},
+    parallel: {plans: {preview: ["check", "colors", "--private"]}},
+  }))!
+  expect([...commands]).toEqual(["check colors", "check form"])
+  expect(registeredParentChecks('{"success":{"test":"single"}}')).toBeUndefined()
+  const user = {role: "user", id: "request", sessionID: "current"} as MessageV2.User
+  const step = (command: string, exit: number, tree = "source-A", options = {}, metadata = {}) => ({
+    info: {role: "assistant", parentID: user.id, sessionID: user.sessionID, id: "reply", path: {cwd: root}},
+    parts: [{type: "step-start", snapshot: tree}, {type: "tool", tool: "bash", id: "part", callID: "call",
+      state: {status: "completed", input: {command, ...options}, output: "invalid color", metadata: {exit, ...metadata}}},
+      {type: "step-finish", snapshot: tree}],
+  }) as unknown as MessageV2.WithParts
+  const failed = step("check colors", 1)
+  const find = (...rows: MessageV2.WithParts[]) => lastParentFailure(rows, user, root, commands)
+  expect(find(failed, step("check form", 0))).toMatchObject({command: "check colors", callID: "call", snapshot: "source-A", output: "invalid color"})
+  expect(find(failed, step("check colors", 0))).toBeUndefined()
+  expect(find(failed, step("check form", 0, "source-B"))).toBeUndefined()
+  expect(find(step("check colors --private", 1))).toBeUndefined()
+  expect(find(step("check colors", 1, "source-A", {candidateCheck: "private"}))).toBeUndefined()
+  expect(find(step("check colors", 1, "source-A", {workdir: "branch"}))).toBeUndefined()
+  expect(find(failed, step("compound", 0, "source-A", {}, {checks: [{command: "check colors", exit: 0}]}))).toBeUndefined()
+  expect(lastParentFailure([failed], {...user, sessionID: SessionID.make("ses_another")}, root, commands)).toBeUndefined()
+  const denied = step("check colors", 1)
+  denied.parts[1] = {...denied.parts[1], type: "tool", tool: "bash", state: {status: "error", input: {}, error: "The user rejected permission"}} as MessageV2.ToolPart
+  expect(find(failed, denied)).toBeUndefined()
+  const worker = step("check form", 0, "source-A", {action: "verify_parallel"})
+  const workerPart = worker.parts[1]
+  if (workerPart.type !== "tool") throw new Error("Expected a worker tool receipt")
+  worker.parts[1] = {...workerPart, tool: "background_process"}
+  expect(find(worker, failed)).toMatchObject({command: "check colors", exit: 1})
+  expect(find(failed, worker)).toBeUndefined()
+})
 
 function message(role: string, id: string, text: string, sessionID = "s", parentID = "u") {
   return { info: {role, id, agent: "debug", sessionID, parentID}, parts: [{type:"text", text}] } as MessageV2.WithParts

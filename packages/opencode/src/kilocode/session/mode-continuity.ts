@@ -2,6 +2,7 @@ import path from "node:path"
 import { Hash } from "@opencode-ai/core/util/hash"
 import { Permission } from "@/permission"
 import { mutationTools, unchangedPath } from "./unchanged-mutations"
+import { workerCommands } from "@/kilocode/sovereign/worker-turn"
 import { readOnlyBash } from "@/kilocode/agent"
 import type { MessageV2 } from "@/session/message-v2"
 
@@ -29,6 +30,40 @@ export function simulatedTool(parts: MessageV2.Part[], available: ReadonlySet<st
   const match = /^(?:\[(?:runs?|calls?|uses?|invokes?)\s+([\w-]+)\]\s*)?(?:call\s*:\s*)?([\w-]+)\s*(?:\{[\s\S]*\}|\(\s*\{[\s\S]*\}\s*\))$/i.exec(body)
   if (!match || (match[1] && match[1] !== match[2]) || !available.has(match[2])) return
   return match[2]
+}
+
+// Keep a failed parent check attached to its command and observed source tree.
+// A success for another check cannot certify it. A new tree or worker result
+// needs its own evidence.
+export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>) {
+  const turns = history.filter(row => row.info.role === "assistant" && row.info.parentID === user.id && row.info.sessionID === user.sessionID)
+  const snapshot = turns.at(-1)?.parts.findLast(part => part.type === "step-finish")?.snapshot
+  if (!snapshot) return
+  const seen = new Set<string>()
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]
+    const boundary = turn.parts.findLast(part => part.type === "step-finish")
+    if (boundary?.snapshot !== snapshot) return
+    const receipts = workerCommands(turn)
+    for (const part of [...turn.parts].reverse()) {
+      if (part.type !== "tool") continue
+      const state = part.state
+      if (state.status === "error" && (state.metadata?.permissionDecision || /user rejected|permission[^\n]*denied|cancell?ed|aborted/i.test(state.error))) return
+      if (state.status !== "completed") continue
+      if ((part.tool === "background_process" && state.input.action === "verify_parallel") ||
+          (part.tool === "question" && state.metadata?.dismissed)) return
+      if (part.tool !== "bash" || state.input.candidateCheck || state.input.instrumentation || state.input.sqliteSchema) continue
+      const row = receipts.find(row => row.partID === part.id)
+      if (!row || row.workdir !== path.resolve(root) || row.snapshot !== snapshot) continue
+      if (Array.isArray(state.metadata?.checks)) {
+        for (const result of state.metadata.checks) if (result?.exit === 0 && commands.has(result.command)) seen.add(result.command)
+        continue
+      }
+      if (!commands.has(row.command) || seen.has(row.command)) continue
+      seen.add(row.command)
+      if (row.exit !== 0) return {command: row.command, snapshot, callID: part.callID, exit: row.exit, output: state.output, outputPath: row.outputPath}
+    }
+  }
 }
 
 // Keep the commands even after they pass. A later applied change in the same
