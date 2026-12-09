@@ -47,12 +47,14 @@ export function checkSyntax(file: string, before: string, after: string) {
     if (ext === ".jsx" || ext === ".tsx" || !("reasonCode" in fault) || typeof fault.reasonCode !== "string") return
     // A new language feature may require a project-specific parser. Only block
     // structural errors such as a stray delimiter or a keyword in the wrong scope.
-    const delimiter =
-      fault.reasonCode === "UnexpectedToken" &&
-      "pos" in fault &&
-      typeof fault.pos === "number" &&
-      (fault.pos === after.length || [")", "]", "}"].includes(after.charAt(fault.pos)))
-    if (!delimiter && !structural.has(fault.reasonCode)) return
+    if (!structural.has(fault.reasonCode)) {
+      if (fault.reasonCode !== "UnexpectedToken" || !("pos" in fault) || typeof fault.pos !== "number") return
+      const remaining = after.slice(fault.pos)
+      // An extra closing brace can parse on its own. The parser sometimes
+      // reports the following clause as the first token outside its statement.
+      const misplacedClause = /^(?:else|catch|finally|case|default)(?![$\p{ID_Continue}\\\u200c\u200d])/u.test(remaining)
+      if (remaining && ![")", "]", "}"].includes(remaining[0]) && !misplacedClause) return
+    }
   }
   if (inspect(before)) return
   const scope = jsx ? "JSX" : "JavaScript"
