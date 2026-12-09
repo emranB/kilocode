@@ -26,6 +26,7 @@ import { captureFile } from "./worker-checkpoint"
 import { workerCheck } from "./worker-scope"
 import { checkContract, projectedSource } from "./check-contract"
 import { sourceCheckpoint } from "./checked-source"
+import { cAssertionTrace } from "./c-assertion"
 
 type Directory = Awaited<ReturnType<typeof directory>>
 type Allowed = (file: string) => boolean
@@ -94,6 +95,7 @@ export async function run(
   observe?: CheckObserver,
   checkpoint?: ReturnType<typeof sourceCheckpoint>,
   privateStage?: Stage,
+  publicInputs?: ImmutableInputs,
 ) {
   const launch = workspaceCommand(
     request.op === "bash" || request.op === "package" || request.op === "verify"
@@ -204,6 +206,15 @@ export async function run(
     contract,
   }
   const saved = await checkpoint?.(stage.handle.fd, result).catch(() => undefined)
+  if (exit && owned && publicInputs && request.op === "verify" && !request.instrumentation && !request.sqliteSchema) {
+    const trace = await cAssertionTrace("/proc/self/fd/" + stage.handle.fd, dir.target,
+      ["node", ...request.args].join(" "), result, publicInputs, async () => {
+        const timeout = AbortSignal.any([signal, AbortSignal.timeout(5000)])
+        return run(dir, request, timeout, session, allowed, limit, undefined, undefined, undefined, stage)
+      }).catch(() => undefined)
+    if (trace) result.output += "\n" + trace
+    signal.throwIfAborted()
+  }
   if (saved?.restoreChecked)
     result.output +=
       "\nThis change regressed a previously checked source file. The earlier exact source is available for a separately approved restoration: " +
@@ -515,6 +526,8 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
           grant,
           undefined,
           verification && dir.target === root ? sourceCheckpoint(ctx, root, params.command.trim()) : undefined,
+          undefined,
+          verification && dir.target === root ? ctx.extra?.immutableInputs as ImmutableInputs | undefined : undefined,
         ),
       )
       return {
