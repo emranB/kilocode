@@ -364,12 +364,22 @@ export function parserRejections() {
 // Consume the wider opportunity only on an edit request. A separate diagnosis
 // may inspect the source first. The scope belongs to a single registered workflow.
 export function repairLocations() {
-  const restricted = new Set<string>()
+  const broadNext = new Set<string>()
+  const tried = new Map<string, {evidence: string; locations: Set<string>}>()
   return {
-    needsFullSource: (file: string) => restricted.has(file),
-    next(file: string, anchors: string[] | undefined, comparingBody: boolean) {
-      if (restricted.delete(file)) return {chooseRegions: true, anchors: undefined}
-      if (anchors?.length && !comparingBody) restricted.add(file)
+    needsFullSource: (file: string) => broadNext.has(file),
+    next(file: string, anchors: string[] | undefined, comparingBody: boolean, evidence: string) {
+      if (broadNext.delete(file)) return {chooseRegions: true, anchors: undefined}
+      if (!anchors?.length || comparingBody) return {chooseRegions: false, anchors}
+      broadNext.add(file)
+      const prior = tried.get(file)
+      const locations = prior?.evidence === evidence ? prior.locations : new Set<string>()
+      const key = JSON.stringify([...new Set(anchors)].sort())
+      // The intervening full-file opportunity did not establish this diagnosis.
+      // Keep those statements as suggestions until the source or evidence changes.
+      if (locations.has(key)) return {chooseRegions: false, anchors: undefined, suggested: anchors}
+      locations.add(key)
+      tried.set(file, {evidence, locations})
       return {chooseRegions: false, anchors}
     },
   }
@@ -677,19 +687,19 @@ export function universalValidation(reference: string | undefined) {
   if (quote) return {requirement:quote,examples:["a single invalid item","an invalid item among valid items","all items invalid"]}
 }
 
-export function alternativePatchSchema(anchors: string[]): JSONSchema7 {
+export function alternativePatchSchema(anchors?: string[]): JSONSchema7 {
   return {type:"object",required:["alternatives"],additionalProperties:false,properties:{alternatives:{
     type:"array",minItems:2,maxItems:3,items:checkedProposalSchema(true,anchors),
   }}}
 }
 
-export function distinctPatches(response: string, source: string, anchors: string[], seen: Set<string>) {
+export function distinctPatches(response: string, source: string, anchors: string[] | undefined, seen: Set<string>) {
   let value
   try {value=JSON.parse(response)} catch {return []}
   if (!Array.isArray(value?.alternatives) || value.alternatives.length>3) return []
   const result = new Set<string>()
   for (const item of value.alternatives) {
-    if (!Array.isArray(item?.edits) || !item.edits.every((edit: {before?:unknown})=>typeof edit?.before==="string" && anchors.includes(edit.before))) continue
+    if (!Array.isArray(item?.edits) || !item.edits.every((edit: {before?:unknown})=>typeof edit?.before==="string" && (!anchors || anchors.includes(edit.before)))) continue
     const content = checkedProposalContent(JSON.stringify(item),source,true)
     if (content && Buffer.byteLength(content)<=65536 && !seen.has(content)) result.add(content)
   }

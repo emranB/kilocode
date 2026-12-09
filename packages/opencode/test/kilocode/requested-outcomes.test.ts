@@ -434,18 +434,54 @@ test("failed restricted edits reopen distant regions of the same file across sou
   const scope = repairLocations()
   const source = Array.from({length: 80}, (_, i) => "value_" + i + "()").join("\n")
   const anchors = exactSourceAnchors(source, new Set([11, 12, 13, 14]))!
-  expect(scope.next("codec", anchors, false)).toEqual({chooseRegions: false, anchors})
+  expect(scope.next("codec", anchors, false, "baseline")).toEqual({chooseRegions: false, anchors})
   expect(scope.needsFullSource("codec")).toBe(true)
   expect(scope.needsFullSource("independent")).toBe(false)
-  expect(scope.next("codec", anchors, false)).toEqual({chooseRegions: true, anchors: undefined})
+  expect(scope.next("codec", anchors, false, "baseline")).toEqual({chooseRegions: true, anchors: undefined})
   const changed = source.replace("value_11()", "retry_codec()")
   const regions = [{startLine: 3, endLine: 3, sourceCode: "start_codec()"}, {startLine: 76, endLine: 76, sourceCode: "finish_codec()"}]
   const result = checkedRegionContent(changed, JSON.stringify({regions}))
   expect(result).toBe(changed.replace("value_2()", "start_codec()").replace("value_75()", "finish_codec()"))
   expect(checkedRegionContent(changed, JSON.stringify({regions: [{...regions[0], endLine: 80}]}))).toBeUndefined()
   expect(scope.needsFullSource("codec")).toBe(false)
-  expect(scope.next("native", anchors, true).chooseRegions).toBe(false)
+  expect(scope.next("native", anchors, true, "baseline").chooseRegions).toBe(false)
   expect(scope.needsFullSource("native")).toBe(false)
+})
+
+test("a failed reader diagnosis allows a coordinated edit to the writer and reader on the same evidence", () => {
+  const scope = repairLocations()
+  const file = "palette.js"
+  const source = [
+    "export function pack(label) {", "  return [label]", "}", "",
+    "export function unpack(record) {", "  return record[0]", "}",
+  ].join("\n")
+  const reader = ["  return record[0]"]
+  const writer = "  return [label]"
+  const evidence = "unchanged source and public round-trip diagnostic"
+  expect(scope.next(file, reader, false, evidence).anchors).toEqual(reader)
+  expect(scope.next(file, reader, false, evidence).chooseRegions).toBe(true)
+  const retry = scope.next(file, reader, false, evidence)
+  expect(retry.anchors).toBeUndefined()
+  expect(retry.suggested).toEqual(reader)
+  const schema = checkedProposalSchema(true, retry.anchors)
+  expect(JSON.stringify(schema)).not.toContain('"enum"')
+  const answer = {edits: [
+    {before: writer, after: "  return {label}"},
+    {before: reader[0], after: "  return record.label"},
+  ]}
+  expect(checkedProposalContent(JSON.stringify(answer), source, true)).toBe(
+    source.replace(writer, answer.edits[0].after).replace(reader[0], answer.edits[1].after),
+  )
+  const expected = source.replace(writer, answer.edits[0].after).replace(reader[0], answer.edits[1].after)
+  const alternatives = JSON.stringify({alternatives: [answer, {edits: [{before: "unknown", after: "invalid"}]}]})
+  expect(distinctPatches(alternatives, source, reader, new Set())).toEqual([])
+  expect(distinctPatches(alternatives, source, retry.anchors, new Set())).toEqual([expected])
+  expect(distinctPatches(alternatives, source, retry.anchors, new Set([expected]))).toEqual([])
+  expect(scope.next(file, reader, false, evidence).chooseRegions).toBe(true)
+  expect(scope.next(file, reader, false, "new public failure").anchors).toEqual(reader)
+  expect(scope.next(file, reader, false, "new public failure").chooseRegions).toBe(true)
+  expect(scope.next(file, [writer], false, "new public failure").anchors).toEqual([writer])
+  expect(scope.next("another.js", reader, false, evidence).anchors).toEqual(reader)
 })
 
 test("a different failing assertion in the same pinned method retains its last observed snapshot", () => {
