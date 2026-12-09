@@ -1,5 +1,6 @@
 import path from "node:path"
 import { createHash } from "node:crypto"
+import { structuredPatch } from "diff"
 import type { JSONSchema7 } from "ai"
 import type { MessageV2 } from "@/session/message-v2"
 import { mutationFiles } from "./verification-progress"
@@ -183,27 +184,67 @@ export function requiresUndefinedBehaviorCheck(root: string, command: string, re
   return source && requirement && compiler
 }
 
+const draftRadius = 8
+const maxReplacementLength = 4096
+
+// Line numbers in a rejected draft can differ from the file on disk.
+export function draftChangesNearError(saved: string, draft: string, line: number) {
+  const patch = structuredPatch("", "", saved.replaceAll("\r\n", "\n"), draft.replaceAll("\r\n", "\n"), "", "", {
+    context: 2,
+    maxEditLength: 512,
+    timeout: 50,
+  })
+  const changes: string[] = []
+  for (const hunk of patch?.hunks ?? []) {
+    if (hunk.newStart > line + draftRadius || hunk.newStart + hunk.newLines < line - draftRadius) continue
+    let draftLine = hunk.newStart
+    for (const entry of hunk.lines) {
+      if (entry.startsWith("\\")) continue
+      if (Math.abs(draftLine - line) <= draftRadius) changes.push(entry)
+      if (!entry.startsWith("-")) draftLine++
+    }
+  }
+  const excerpt = changes.join("\n")
+  if (excerpt.length <= maxReplacementLength && changes.some(entry => /^[+-]/.test(entry))) return excerpt
+}
+
 export function correctDraft(source: string, response: string, line: number) {
   let value
   try { value = JSON.parse(response) } catch { return }
   if (!Array.isArray(value?.replacements) || !value.replacements.length || value.replacements.length > 4) return
   const lines = source.split(/\r?\n/)
+  const newline = source.includes("\r\n") ? "\r\n" : "\n"
   const seen = new Set<number>()
-  for (const item of value.replacements) {
-    if (!item || !Number.isSafeInteger(item.line) || item.line < 1 || item.line > lines.length || Math.abs(item.line - line) > 8 ||
-        seen.has(item.line) || typeof item.source !== "string" || /[\r\n]/.test(item.source)) return
-    seen.add(item.line)
-    lines[item.line - 1] = item.source
+  for (const replacement of value.replacements) {
+    if (!replacement || !Number.isSafeInteger(replacement.line) || replacement.line < 1 || replacement.line > lines.length ||
+        Math.abs(replacement.line - line) > draftRadius || seen.has(replacement.line) || typeof replacement.source !== "string" ||
+        replacement.source.length > maxReplacementLength || /\r(?!\n)/.test(replacement.source)) return
+    seen.add(replacement.line)
+    // Assign to the original slot so earlier insertions cannot shift a later replacement.
+    lines[replacement.line - 1] = replacement.source.replace(/\r?\n/g, newline)
   }
-  const next = lines.join(source.includes("\r\n") ? "\r\n" : "\n")
+  const next = lines.join(newline)
   if (next !== source) return next
 }
 
 export function draftCorrectionSchema(line: number, length: number): JSONSchema7 {
-  return { type: "object", required: ["replacements"], additionalProperties: false, properties: {
-    replacements: { type: "array", minItems: 1, maxItems: 4, items: { type: "object", additionalProperties: false, required: ["line","source"],
-      properties: { line: { type: "integer", minimum: Math.max(1,line-8), maximum: Math.min(length,line+8) }, source: { type: "string" } } } },
-  } }
+  return {
+    type: "object",
+    required: ["replacements"],
+    additionalProperties: false,
+    properties: {
+      replacements: {
+        type: "array", minItems: 1, maxItems: 4,
+        items: {
+          type: "object", required: ["line", "source"], additionalProperties: false,
+          properties: {
+            line: { type: "integer", minimum: Math.max(1, line - draftRadius), maximum: Math.min(length, line + draftRadius) },
+            source: { type: "string", maxLength: maxReplacementLength, description: "Source replacing this draft line, including any additional lines needed." },
+          },
+        },
+      },
+    },
+  }
 }
 
 export function checkedRuntimeLine(root: string, target: string, diagnostic: string) {

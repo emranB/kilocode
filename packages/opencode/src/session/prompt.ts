@@ -10,7 +10,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -2883,8 +2883,15 @@ export const layer = Layer.effect(
               const draft = !completeCandidate && rejectedDraft?.file === rewrite && rejectedDraft.hash === current.file.sha ? rejectedDraft : undefined
               rejectedDraft = undefined
               const draftLines = draft?.text.split(/\r?\n/) ?? []
-              const draftInput = draft && "The language parser rejected your proposed source before it was saved. Repair the syntax in this draft. Return replacement source lines at their original line numbers. Preserve all other lines.\n" +
-                JSON.stringify({ error: draft.error, lines: draftLines.map((source, index) => ({ line: index + 1, source })).filter(row => Math.abs(row.line - draft.line) <= 8) })
+              const draftInput = draft && "The parser rejected this draft. Repair its syntax while preserving the intended behavior. " +
+                "In the diff, '-' is the saved file and '+' is the rejected draft. Use the numbered draft lines for replacements. " +
+                "Each replacement may include new lines to restore a missing block. Other draft lines stay in place.\n" +
+                JSON.stringify({
+                  parserError: draft.error,
+                  publicCheckOnSavedFile: checkDiagnostic || undefined,
+                  changesNearError: draftChangesNearError(current.content!, draft.text, draft.line),
+                  draftLines: draftLines.map((source, index) => ({ line: index + 1, source })).filter(row => Math.abs(row.line - draft.line) <= 8),
+                })
               const lines = current.content!.split(/\r?\n/)
               const diagnosisKey = [rewrite, current.file.sha, checkDiagnostic].join("\n")
               const hasCandidate = !!lastEdit && attempt > 0

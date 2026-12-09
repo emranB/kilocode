@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftChangesNearError, draftCorrectionSchema, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -248,6 +248,25 @@ test("a rejected draft correction can only change specific lines near its parser
   const source = "def value():\n    return max(2, 3\n"
   expect(correctDraft(source, JSON.stringify({replacements:[{line:2,source:"    return max(2, 3)"}]}),2)).toBe("def value():\n    return max(2, 3)\n")
   expect(correctDraft(source, JSON.stringify({replacements:[{line:20,source:"pass"}]}),2)).toBeUndefined()
+})
+
+test("a parser retry can restore a dropped block without shifting later replacements", () => {
+  const saved = "def choose(active):\r\n    if active:\r\n        return 1\r\n    return 0\r\n"
+  const draft = "def choose(active):\r\n    if active:\r\n    return -1\r\n"
+  const changes = draftChangesNearError(saved, draft, 3)
+  expect(changes).toContain("-        return 1")
+  expect(changes).toContain("+    return -1")
+  expect(draftChangesNearError(saved, draft, 80)).toBeUndefined()
+  expect(draftChangesNearError(saved, saved, 3)).toBeUndefined()
+  const payload = (replacements: { line: number; source: string }[]) => JSON.stringify({ replacements })
+  const block = { line: 2, source: "    if active:\n        return 1" }
+  const fallback = { line: 3, source: "    return 0" }
+  expect(correctDraft(draft, payload([block, fallback]), 3)).toBe(saved)
+  expect(correctDraft(draft, payload([fallback, block]), 3)).toBe(saved)
+  expect(correctDraft(draft, payload([block, block]), 3)).toBeUndefined()
+  expect(correctDraft(draft, payload([{ line: 2, source: "bad\rline" }]), 3)).toBeUndefined()
+  expect(correctDraft(draft, payload([{ line: 1, source: "x".repeat(4097) }]), 3)).toBeUndefined()
+  expect(draftCorrectionSchema(30, 31)).toHaveProperty("properties.replacements.items.properties.line.maximum", 31)
 })
 
 test("public fault locations and diagnosed source regions stay bound to the editable file", () => {
