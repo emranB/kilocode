@@ -89,6 +89,18 @@ export function recovery(route: readonly Selection[]) {
 }
 
 export { mutationTools } from "./edit-receipts"
+
+// Each installed tier gets its chance before the parent uses its final alternative.
+export function invalidToolRetries() {
+  let usedAlternative = false
+  return (route: ReturnType<typeof recovery>) => {
+    if (route.advance()) return "handoff"
+    if (usedAlternative) return "stalled"
+    usedAlternative = true
+    return "alternative"
+  }
+}
+
 export function exhaustedReasoning(parts: MessageV2.WithParts["parts"], invalidTool: boolean) {
   if (!parts.some(part => part.type === "reasoning" && part.text.trim())) return false
   if (parts.some(part => part.type === "tool" && part.state.status === "completed")) return false

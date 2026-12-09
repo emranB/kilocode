@@ -43,7 +43,7 @@ import { Usage, type LLMEvent } from "@opencode-ai/llm"
 const DOOM_LOOP_THRESHOLD = 3
 export type Result = "compact" | "stop" | "continue"
 
-type GovernedToolRecovery = (attempt: {tool: string; fields: string[]; input: unknown; error: string; guardReached: boolean}) => boolean
+type GovernedToolRecovery = (attempt: {tool: string; fields: string[]; input: unknown; error: string; guardReached: boolean}) => Effect.Effect<boolean> // kilocode_change
 type ProcessInput = LLM.StreamInput & { holdEditReport?: boolean; recoverInvalidTool?: GovernedToolRecovery }
 
 export interface Handle {
@@ -332,8 +332,8 @@ const layer = Layer.effect(
         // The streak lives per user turn because each model step creates a new processor.
         const stopped = KiloSessionProcessor.malformedToolGuard.inspect(ctx.assistantMessage.parentID, error, match.part.tool)
         const target = KiloSessionProcessor.malformedToolName(error)
-        const handled = target && !ctx.blocked && !aborted && !ac.signal.aborted && !ctx.assistantMessage.error &&
-          recoverInvalidTool?.({tool: target, fields: Object.keys(match.part.state.input), input: match.part.state.input, error: errorMessage(error), guardReached: !!stopped})
+        const handled = target && recoverInvalidTool && !ctx.blocked && !aborted && !ac.signal.aborted && !ctx.assistantMessage.error &&
+          (yield* recoverInvalidTool({tool: target, fields: Object.keys(match.part.state.input), input: match.part.state.input, error: errorMessage(error), guardReached: !!stopped}))
         if (stopped && !handled && !ctx.assistantMessage.error) {
           ctx.blocked = true
           ctx.assistantMessage.error = stopped

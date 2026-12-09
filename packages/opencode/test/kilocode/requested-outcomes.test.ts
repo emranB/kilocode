@@ -4,7 +4,7 @@ import { checkPythonRepair } from "@/kilocode/sovereign/python-edit"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -202,10 +202,10 @@ test("a source-bound checked correction is atomic, exact and may preserve the re
 })
 
 test("multiple source edits bind to one snapshot, regardless of proposal order", () => {
-  const source = "function from() { return 'α' }\r\nfunction to() { return 'β' }\r\n"
-  const first = { before: "'α'", after: "'β'" }
-  const second = { before: "'β'", after: "'α'" }
-  const expected = "function from() { return 'β' }\r\nfunction to() { return 'α' }\r\n"
+  const source = "function from() { return '\u03b1' }\r\nfunction to() { return '\u03b2' }\r\n"
+  const first = { before: "'\u03b1'", after: "'\u03b2'" }
+  const second = { before: "'\u03b2'", after: "'\u03b1'" }
+  const expected = "function from() { return '\u03b2' }\r\nfunction to() { return '\u03b1' }\r\n"
   const proposal = (edits: typeof first[]) => checkedProposalContent(JSON.stringify({ edits }), source, true)
   for (const edits of [[first, second], [second, first]]) {
     expect(proposal(edits)).toBe(expected)
@@ -311,6 +311,22 @@ test("only a documented CLI imported by the public test can exercise an unsuppor
   expect(documentedUnsupportedCli(doc,"from item import convert",3)).toBeUndefined()
   expect(documentedUnsupportedCli({spec:doc.spec.replace("Reject unsupported versions.","")},"from item import convert",4)).toBeUndefined()
   expect(JSON.stringify(checkedProposalSchema(true,["    return 1"]))).toContain('"enum":["    return 1"]')
+})
+
+test("parser rejection belongs only to the unchanged file and the identical proposed bytes", () => {
+  const failures = parserRejections()
+  const file = path.resolve("ticket.py")
+  const broken = "def load():\nreturn 3\n"
+  const diagnostic = "Proposed change introduces a Python syntax error in " + file + ": expected an indented block at line 2"
+  failures.remember(file, "base-A", broken, diagnostic)
+  expect(failures.get(file, "base-A", broken)).toBe(diagnostic)
+  expect(failures.get(file, "base-A", broken.replace("return", "    return"))).toBeUndefined()
+  expect(failures.get(file, "base-B", broken)).toBeUndefined()
+  expect(failures.get(file + ".other", "base-A", broken)).toBeUndefined()
+  for (const error of ["User rejected the write", "Worker unavailable", "Permission denied"]) {
+    failures.remember(file, "base-B", broken, error)
+    expect(failures.get(file, "base-B", broken)).toBeUndefined()
+  }
 })
 
 test("failed restricted edits reopen distant regions of the same file across source revisions", () => {

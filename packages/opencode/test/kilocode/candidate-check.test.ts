@@ -108,6 +108,16 @@ test.if(process.platform === "linux")("a non-unittest compile failure keeps its 
   expect(result.outputPath).toBe("/logs/compile.log")
 })
 
+test.if(process.platform === "linux")("a bounded output preserves UTF-8 boundaries and accounts for its excerpt separator", async () => {
+  await using b = await box()
+  const output = "x".repeat(999) + "\u{1f642}".repeat(1350)
+  const [row] = await evaluateCandidateCheck(b.request, b.fd, async () => ({exit: 1, output}), b.stop.signal)
+  expect(Buffer.byteLength(row.original.output)).toBeLessThanOrEqual(4000)
+  expect(row.original.output).toContain("\n...\n")
+  expect(row.original.output).not.toContain("\ufffd")
+  expect(row.original.output.endsWith("\u{1f642}")).toBe(true)
+})
+
 test.if(process.platform === "linux")("private checks retain each pinned failure and its own full output receipt", async () => {
   await using b = await box()
   const cases = [

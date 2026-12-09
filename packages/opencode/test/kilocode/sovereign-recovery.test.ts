@@ -1,11 +1,28 @@
 import { expect, test } from "bun:test"
-import { dedupeObservations, exhaustedReasoning, narratedParallelTool, retryEvidence } from "@/kilocode/sovereign/recovery"
+import { dedupeObservations, exhaustedReasoning, invalidToolRetries, narratedParallelTool, recovery, retryEvidence } from "@/kilocode/sovereign/recovery"
 import { affectedBuild, changedHunk } from "@/kilocode/sovereign/verification-progress"
 import { completesParallelRequest, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel"
 import type { MessageV2 } from "@/session/message-v2"
 
 const initial = "{ before edit }".repeat(20)
 const changed = "{ after edit }".repeat(20)
+
+test("a parent's malformed calls reach its remaining installed tier before the final alternative", () => {
+  const small = {providerID: "ollama", modelID: "first"} as MessageV2.User["model"]
+  const large = {...small, modelID: "second"} as MessageV2.User["model"]
+  const parent = recovery([small, large])
+  const retry = invalidToolRetries()
+  expect(parent.model).toEqual(small)
+  expect(retry(parent)).toBe("handoff")
+  expect(parent.model).toEqual(large)
+  expect(retry(parent)).toBe("alternative")
+  expect(retry(parent)).toBe("stalled")
+  const only = recovery([small])
+  const pinned = invalidToolRetries()
+  expect(pinned(only)).toBe("alternative")
+  expect(pinned(only)).toBe("stalled")
+  expect(only.model).toEqual(small)
+})
 
 function tool(name: string, output: string) {
   return { type: "tool", tool: name, state: { status: "completed", output, time: {} } }

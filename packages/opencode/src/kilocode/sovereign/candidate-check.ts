@@ -139,14 +139,21 @@ export function candidateDiagnostic(root: string, outcome: CandidateCheckOutcome
   if (output.length <= 1100) return output
   const notices = output.split("\n").filter(line => /\b(?:error|fail(?:ed|ure)?|panic|fatal|exception)\b/i.test(line))
   const excerpts = [output.slice(0, 230), ...notices.slice(0, 3).map(line => line.trim().slice(0, 180)), output.slice(-250)]
-  return [...new Set(excerpts)].join("\n…\n")
+  return [...new Set(excerpts)].join("\n...\n")
 }
 
 function bounded(result: CandidateCheckOutcome, plan: CandidateCheckPlan): CandidateCheckOutcome {
   const unit = result.exit === 0 ? undefined : publicUnitEvidence(plan.root, result.output, plan.immutable)
   const bytes = Buffer.from(result.output)
-  const output = bytes.length <= 4000 ? result.output :
-    bytes.toString("utf8", 0, 1000) + "\n…\n" + bytes.toString("utf8", bytes.length - 2980)
+  let output = result.output
+  if (bytes.length > 4000) {
+    const separator = "\n...\n"
+    let head = 1000
+    while ((bytes[head] & 0xc0) === 0x80) head--
+    let tail = bytes.length - (4000 - head - Buffer.byteLength(separator))
+    while ((bytes[tail] & 0xc0) === 0x80) tail++
+    output = bytes.toString("utf8", 0, head) + separator + bytes.toString("utf8", tail)
+  }
   const diagnostic = !unit && result.exit !== 0 && output !== result.output ? candidateDiagnostic(plan.root, result) : undefined
   return { exit: result.exit, output, ...(diagnostic && { diagnostic }), ...(unit && { unit }), ...(result.outputPath && { outputPath: result.outputPath }) }
 }

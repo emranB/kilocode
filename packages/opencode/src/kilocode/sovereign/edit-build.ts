@@ -1,4 +1,5 @@
 import path from "node:path"
+import { createHash } from "node:crypto"
 import type { JSONSchema7 } from "ai"
 import type { MessageV2 } from "@/session/message-v2"
 import { mutationFiles } from "./verification-progress"
@@ -237,6 +238,26 @@ export function checkedRegionsSchema(count: number): JSONSchema7 {
   }}}}
 }
 
+// A native parser rejection is repeatable for these exact file versions.
+// Keep its diagnostic so another proposal can change any of the rejected bytes.
+export function parserRejections() {
+  const failures = new Map<string, string>()
+  const key = (file: string, base: string, source: string) =>
+    JSON.stringify([file, base, createHash("sha256").update(source).digest("hex")])
+  return {
+    remember(file: string, base: string, source: string, diagnostic: string) {
+      if (!diagnostic.startsWith("Proposed change introduces a Python syntax error in " + file + ": ") &&
+          !diagnostic.startsWith("Proposed complete Python source contains only imports or a docstring") &&
+          !diagnostic.startsWith("Proposed C source ends before an opened block is closed.") &&
+          !diagnostic.startsWith("Proposed write contains only the existing function ")) return
+      const id = key(file, base, source)
+      failures.set(id, diagnostic.slice(0, 1000))
+      if (failures.size > 48) failures.delete(failures.keys().next().value!)
+    },
+    get: (file: string, base: string, source: string) => failures.get(key(file, base, source)),
+  }
+}
+
 // Consume the wider opportunity only on an edit request. A separate diagnosis
 // may inspect the source first. The scope belongs to a single registered workflow.
 export function repairLocations() {
@@ -332,7 +353,7 @@ function publicUnitReport(root: string, output: string, immutable: Record<string
   const limit = Math.min(failures.length, 6)
   const records: {name: string; diagnostic: string}[] = []
   const clip = (text: string, size: number) => text.length <= size ? text :
-    text.slice(0, Math.ceil((size - 1) / 2)) + "…" + text.slice(-Math.floor((size - 1) / 2))
+    text.slice(0, Math.ceil((size - 3) / 2)) + "..." + text.slice(text.length - Math.floor((size - 3) / 2))
   for (const block of output.split(/^(?=(?:FAIL|ERROR): )/m)) {
     if (records.length === limit) break
     const name = /^(?:FAIL|ERROR): (.+)$/m.exec(block)?.[1].trim()

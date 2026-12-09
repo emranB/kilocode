@@ -10,7 +10,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, registeredBuild, pendingBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1625,7 +1625,19 @@ export const layer = Layer.effect(
       let retriedNarratedPlan = false
       let editRouting: ReturnType<typeof Sovereign.recovery> | undefined
       let stoppedEdit = false
-      let invalidToolFallbackUsed = false
+      const invalidToolRetry = Sovereign.invalidToolRetries()
+      const parentRepairRoute = Effect.fnUntraced(function* (requested: MessageV2.User["model"]) {
+        return recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, requested)))
+      })
+      const nextInvalidToolAction = Effect.fnUntraced(function* (requested: MessageV2.User["model"]) {
+        const route = yield* parentRepairRoute(requested)
+        if (KiloSessionPromptQueue.hasFollowup(sessionID)) return "stalled" as const
+        const action = invalidToolRetry(route)
+        if (action === "handoff") yield* Effect.logInfo("sovereign repair", {
+          "session.id": sessionID, action, model: route.model?.modelID, reason: "invalid tool arguments",
+        })
+        return action
+      })
       let invalidFinish: string | undefined
       let unresolvedInvalidTool: string | undefined
       let stoppedInvalidTool = false
@@ -1722,6 +1734,7 @@ export const layer = Layer.effect(
       let lastSchemaEdit: string | undefined
       let lastInstrumentedEdit: string | undefined
       const failedProposals = new Map<string,string>()
+      let invalidSources = parserRejections()
       let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations} | undefined
       const tracedBranches = new Map<string,Set<number>>()
       const nativeApis = new Map<string,Awaited<ReturnType<typeof nativePublicApi>>>()
@@ -2702,6 +2715,7 @@ export const layer = Layer.effect(
             if (workflow !== retryWorkflow) {
               retryWorkflow = workflow
               repairScope = repairLocations()
+              invalidSources = parserRejections()
               observeAssertions = publicAssertionHistory()
               earlierAssertions = undefined
             }
@@ -2952,7 +2966,7 @@ export const layer = Layer.effect(
                 const seen = privateSources.get(proof.tree) ?? new Set<string>()
                 privateSources.set(proof.tree,seen)
                 const contents = answer !== "compact" && handle.message.finish === "stop" ?
-                  (bodyComparison ? yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen)) : distinctPatches(visibleText(parts),current.content!,anchors,seen)).filter(content=>!failedProposals.has(JSON.stringify([checkedTree,rewrite,content]))) : []
+                  (bodyComparison ? yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen)) : distinctPatches(visibleText(parts),current.content!,anchors,seen)).filter(content => !failedProposals.has(JSON.stringify([checkedTree,rewrite,content])) && !invalidSources.get(rewrite, current.file!.sha, content)) : []
                 for (const source of contents) seen.add(source)
                 const relative = path.relative(ctx.directory,rewrite)
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
@@ -2962,26 +2976,27 @@ export const layer = Layer.effect(
                   actionRetry="Evaluate the scoped source alternatives on copies before publishing a change."
                 } else {
                   rejectedSources.set(proof.tree+rewrite,"The last proposed alternatives included no new applicable change. Select different source replacements.")
-                  const route=editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider,lastUser.model))
+                  const route=yield* parentRepairRoute(lastUser.model)
                   route.fail("duplicate private candidate set at "+proof.tree)
                   actionRetry="Generate a different repair for the observed failure."
                 }
                 return "continue" as const
               }
               const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.line) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite) : checkedProposalContent(visibleText(parts), current.content!, !!anchors || patchCurrent)
-              const previousFailure = content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content]))
+              const previousSyntaxError = content && invalidSources.get(rewrite, current.file.sha, content)
+              const previousFailure = previousSyntaxError || (content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content])))
               if (answer !== "compact" && handle.message.finish === "stop" && content && !previousFailure) {
                 proposedFrom = checkedTree ? {tree:checkedTree,file:rewrite,source:content} : undefined
                 checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
                 return "continue" as const
               }
-              if (checkedTree && !draft) {
+              if (checkedTree && (!draft || previousSyntaxError)) {
                 const response = visibleText(parts).slice(0,1200)
-                rejectedSources.set(checkedTree + rewrite, (previousFailure ? "The proposed source already failed this public workflow. Its actual check result was: " + previousFailure + ". Choose a different repair. " :
+                rejectedSources.set(checkedTree + rewrite, (previousSyntaxError ? "The native parser already rejected exactly this source on the current file. Write a different proposal. " + previousSyntaxError + " " : previousFailure ? "The proposed source already failed this public workflow. Its actual check result was: " + previousFailure + ". Choose a different repair. " :
                   "The last response produced no applicable source change. An unchanged replacement cannot fix the public failure. ") +
                   "Choose a distinct applicable change to the current source. Previous response: " + response)
               }
-              const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
+              const route = yield* parentRepairRoute(lastUser.model)
               if (route.fail("incomplete checked source proposal at " + checkedTree) === "stalled") {
                 if (useCompleteCandidate()) return "continue" as const
                 terminal = "repeated-failure"
@@ -2995,18 +3010,15 @@ export const layer = Layer.effect(
           const result = yield* handle.process({
             recoveryThinking,
             recoverInvalidTool: (recovery || standaloneToolRecovery) && !spec && agent.name === "code" && selection.providerID === "ollama" && format.type === "text"
-              ? ({tool, fields, input, error, guardReached}) => {
+              ? ({tool, fields, input, error, guardReached}) => Effect.gen(function* () {
                 if (KiloSessionPromptQueue.hasFollowup(sessionID)) return false
                 rejectedThisStep = true
                 unresolvedInvalidTool = error.slice(0, 1600)
                 const occurrences = evidence.invalidTool(tool, fields, error, selection.modelID)
                 if (guardReached && !handledGuard) {
-                  if (!recovery?.advance()) {
-                    if (invalidToolFallbackUsed) {
-                      if (!standaloneToolRecovery && !declared.size) return false
-                      exhaustedInvalidGuard = true
-                    }
-                    invalidToolFallbackUsed = true
+                  if ((yield* nextInvalidToolAction(lastUser.model)) === "stalled") {
+                    if (!standaloneToolRecovery && !declared.size) return false
+                    exhaustedInvalidGuard = true
                   }
                   handledGuard = true
                 }
@@ -3019,7 +3031,7 @@ export const layer = Layer.effect(
                   "The tool call failed input validation and did not execute. " + error.slice(0, 1600) +
                   "\nCorrect the rejected fields using the tool definition, or take a different permitted action. " + alternate
                 return true
-              } : undefined,
+              }) : undefined,
             // kilocode_change start - keep Ask/Plan tool filtering hardened against session allows
             user: { ...lastUser, model: selection },
             agent,
@@ -3149,7 +3161,7 @@ export const layer = Layer.effect(
                 return JSON.stringify({candidate:row.index+1,change:changedPublicStatements(offer.source,offer.contents[row.index]),diagnostic,fullOutput:failed.outputPath})
               }).join("\n")
               rejectedSources.set(offer.tree+offer.file,evidence)
-              const route=editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider,lastUser.model))
+              const route=yield* parentRepairRoute(lastUser.model)
               route.fail("private alternatives did not improve "+offer.tree)
               actionRetry="The scoped alternatives did not improve verified public behavior. Use the recorded failures for a different repair."
             }
@@ -3273,7 +3285,7 @@ export const layer = Layer.effect(
                   return "continue" as const
                 }
                 if (lastEdit) {
-                  const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
+                  const route = yield* parentRepairRoute(lastUser.model)
                   const next = route.fail("public test: " + checkDiagnostic)
                   if (next === "stalled" || testAttempts >= 16 || finalRestore) {
                     if (rewriteFile && useCompleteCandidate()) return "continue" as const
@@ -3323,8 +3335,10 @@ export const layer = Layer.effect(
                 if (relative && !relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative) &&
                     !immutableInputs?.[relative] && canReadDeclaration(target) &&
                     Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
-                  const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
+                  const route = yield* parentRepairRoute(lastUser.model)
                   const syntax = localWrite && rejected.callID === localWrite.id && /Python syntax error.*? at line (\d+)/i.exec(rejected.state.error)
+                  if (localWrite && rejected.callID === localWrite.id && localWrite.input.filePath === target)
+                    invalidSources.remember(target, localWrite.input.expectedSourceHash, localWrite.input.content, rejected.state.error)
                   if (localWrite && checkedTree) rejectedSources.set(checkedTree + target, rejected.state.error.slice(0,800))
                   if (syntax && localWrite && rewriteTries === 0 && Number(syntax[1]) > 0 && Number(syntax[1]) <= localWrite.input.content.split("\n").length) {
                     rejectedDraft = { file: target, hash: localWrite.input.expectedSourceHash, text: localWrite.input.content,
@@ -3360,7 +3374,7 @@ export const layer = Layer.effect(
                 return "break" as const
               }
               if (checkedExit !== 0 && current === checkedTree && lastCheckEdit === testKey) {
-                const route = editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model))
+                const route = yield* parentRepairRoute(lastUser.model)
                 if (route.fail("unresolved public check: " + checkedTree) === "stalled") {
                   terminal = "repeated-failure"
                   reason = "The available model route left the public check unresolved. " + checkDiagnostic
@@ -3379,7 +3393,7 @@ export const layer = Layer.effect(
             // kilocode_change start - a trusted policy refusal redirects work without approving the declined operation
             const policyRefusal = controlledMode === "code" && codingPolicyRefusal(parts, sovereign)
             if (policyRefusal && !workerVerdict?.blocked) {
-              const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider,lastUser.model)))
+              const route = yield* parentRepairRoute(lastUser.model)
               const action = route.fail("operator policy refused an action without verified progress")
               if (action !== "stalled") {
                 const inspect = ["read","glob","grep"].filter(name => tools[name])
@@ -3401,7 +3415,7 @@ export const layer = Layer.effect(
             // kilocode_change end
             if ((workerVerdict?.repeated || workerVerdict?.failedRepair) && !workerVerdict.blocked &&
                 parts.some(p => p.type === "tool") && !handle.message.error) {
-              const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model)))
+              const route = yield* parentRepairRoute(lastUser.model)
               const action = route.fail(workerVerdict.failedRepair ? "failed workspace repairs without a changed candidate" : "repeated worker recovery action: " + workerVerdict.repeated)
               if (action !== "stalled") {
                 actionRetry = workerVerdict.failedRepair
@@ -3469,7 +3483,7 @@ export const layer = Layer.effect(
               const pendingWorker = controlledMode === "code" && requestsWorkspaceWork(taskText) && !parts.some(p => p.type === "tool")
                 ? workerVerdict : undefined
               if (simulated || pendingWorker) {
-                const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model)))
+                const route = yield* parentRepairRoute(lastUser.model)
                 const action = pendingWorker?.blocked ? "stalled" : route.fail(simulated ? "text-only tool invocation" : "unverified worker checks")
                 yield* Effect.logInfo("sovereign tool call recovery", { "session.id": sessionID, tool:simulated, action, model:route.model?.modelID })
                 if (action !== "stalled") {
@@ -3597,7 +3611,7 @@ export const layer = Layer.effect(
               }
               if (receipt || next || stage || (file && debugRetries.has("opening"))) {
                 if (sovereign && needsCode && !reply && !workerVerdict?.blocked) {
-                  const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model)))
+                  const route = yield* parentRepairRoute(lastUser.model)
                   if (route.advance()) {
                     actionRetry = "The previous model exhausted its follow-up attempts. Continue the requested implementation using the recorded native observations and permitted project checks."
                     return "continue" as const
@@ -3714,8 +3728,7 @@ export const layer = Layer.effect(
                 "Take a different permitted action. Search for the failing behavior, read a bounded section of its implementation" +
                 (pending ? " in " + pending.path : "") + ", then use one small complete edit with a unique exact anchor or a permitted patch. Verify the change.")
             }
-            else if (canRecoverStandaloneTool && !invalidToolFallbackUsed) {
-              invalidToolFallbackUsed = true
+            else if (canRecoverStandaloneTool && (yield* nextInvalidToolAction(lastUser.model)) !== "stalled") {
               guidance = "The rejected tool call did not execute. " + previousInvalidTool +
                 "\nComplete the requested action with a valid native tool call, or choose a different permitted action that makes observable progress."
               return "continue" as const
@@ -3892,7 +3905,7 @@ export const layer = Layer.effect(
                 return "continue" as const
               }
               if (mayRetry && attempts >= budget) {
-                const route = recovery ?? (editRouting ??= Sovereign.recovery(yield* Sovereign.installed(provider, lastUser.model)))
+                const route = yield* parentRepairRoute(lastUser.model)
                 if (route.advance()) {
                   guidance = editGuidance(remaining.pending.at(-1)!)
                   yield* Effect.logInfo("edit recovery advanced model", { "session.id": sessionID, model: route.model?.modelID })
