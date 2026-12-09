@@ -275,6 +275,23 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
               },
             },
           }
+          const limited = {
+            ...ctx,
+            extra: {
+              ...ctx.extra,
+              workerCatalog: {
+                small: { id: "native-small", context: 64 },
+                large: { id: "native-large", context: 64 },
+              },
+            },
+          }
+          const oversized = await Effect.runPromise(confinedWorkers(limited, plan))
+          expect(oversized.metadata.parallel.resumable).toBe(false)
+          expect(oversized.output).toContain("no room for a reply")
+          expect(oversized.output).toContain("checkpoint " + oversized.metadata.parallel.checkpoint)
+          expect(oversized.output).toContain("left.txt, right.txt")
+          expect(oversized.output).toContain("paged read")
+          expect(requests).toHaveLength(0)
           const execute = () => Effect.runPromise(confinedWorkers(ctx, plan, undefined, phase > 0))
           const failed = await execute()
           expect(failed.metadata.parallel.status).toBe("branch-failed")

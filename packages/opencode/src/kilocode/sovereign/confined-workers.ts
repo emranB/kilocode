@@ -1140,7 +1140,7 @@ export function confinedWorkers(
       if (verified.length !== branches.length) {
         const resumable = mayResume && !!(verified.length || drafts.length)
         const output = [
-          "Worker verification failed before publication.",
+          "Worker verification failed before publication at checkpoint " + checkpoint + ".",
           "Declared editable project files: " + [...writes].join(", ") + ". The unverified worker changes are private.",
           ...failures.map(
             (failure) =>
@@ -1149,7 +1149,7 @@ export function confinedWorkers(
           ),
           resumable
             ? "Use verify_parallel with resumeParallel=true to revalidate passing branches and continue private failed candidates at this checkpoint."
-            : "Worker attempts at this checkout are exhausted. Inspect the saved candidate and failure, then take a distinct permitted action on the project.",
+            : "Inspect the declared project files with a paged read and use a permitted scoped edit where needed. Then run the project checks.",
           `Full worker evidence: ${file.file}`,
         ].join("\n")
         const status = "branch-failed" as const
