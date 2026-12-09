@@ -3,7 +3,7 @@ import { mkdir, open, readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { run as sandbox, type Profile } from "@kilocode/sandbox"
-import { authorizeRegistry, packageOutput, validatePackageOutput } from "@/kilocode/sovereign/packages"
+import { authorizeRegistry, initializerRetry, packageCommand, packageOutput, validatePackageOutput } from "@/kilocode/sovereign/packages"
 import { BackgroundProcess } from "@/kilocode/background-process"
 import { MessageID, SessionID } from "@/session/schema"
 import { bash } from "@/kilocode/sovereign/process"
@@ -12,6 +12,21 @@ import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
 import * as network from "@/kilocode/sandbox/network"
 import type { Tool } from "@/tool/tool"
 import { checkContract } from "@/kilocode/sovereign/check-contract"
+
+test("a refused initializer quotes only a command and directory paired by the user", () => {
+  const root = path.resolve("example")
+  const command = "npm create notebook@2 . -- --layout grid"
+  const attempted = packageCommand(command + " --destination copied", root)!
+  const task = "From labs/summer, run " + command + ", then install the dependencies."
+  expect(initializerRetry(task, root, attempted)).toEqual({ command, workdir: path.join("labs", "summer") })
+  expect(initializerRetry(task + " From labs/winter run " + command + ".", root, attempted)).toBeUndefined()
+  expect(initializerRetry("Use " + command + " in some project.", root, attempted)).toBeUndefined()
+  expect(initializerRetry(task.replace("labs/summer", "../outside"), root, attempted)).toBeUndefined()
+  expect(initializerRetry(task.replace("labs/summer", ".git"), root, attempted)).toBeUndefined()
+  expect(initializerRetry(task.replace("grid,", "grid && other,"), root, attempted)).toBeUndefined()
+  expect(initializerRetry(task.replace("grid,", "grid,other,"), root, attempted)).toBeUndefined()
+  expect(initializerRetry(task, root, { ...attempted, cwd: path.join(root, "labs/summer") })).toBeUndefined()
+})
 
 test("inspected browser errors retain the public locator and failing call", async () => {
   const script = 'const item = page.getByRole("button", {name:"Save"})\nawait item.waitFor()'

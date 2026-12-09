@@ -14,6 +14,7 @@ import { CommandTimeout } from "@/kilocode/command-timeout"
 import {
   authorizeRegistry,
   cacheDirectory,
+  initializerRetry,
   packageCommand,
   packageOutput,
   validatePackageOutput,
@@ -489,7 +490,22 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         if (development.request.action !== "build") yield* authorizeRegistry
         yield* Effect.promise(async (signal) => {
           const active = AbortSignal.any([signal, ctx.abort])
-          if (!grant.checkOnly) await checkPackage("capture", dir, grant.stage, grant.fd, development.request, active)
+          if (!grant.checkOnly) {
+            try {
+              await checkPackage("capture", dir, grant.stage, grant.fd, development.request, active)
+            } catch (error) {
+              if (development.request.action !== "create" || !(error instanceof Error) ||
+                  !error.message.trimEnd().endsWith("ValueError: Initializer requires an empty directory")) throw error
+              const user = ctx.messages.findLast(message => message.info.role === "user")
+              const task = user?.parts.flatMap(part => part.type === "text" && !part.synthetic && !part.ignored ? [part.text] : []).join("\n") ?? ""
+              const retry = initializerRetry(task, root, development)
+              const detail = retry && allowed(path.resolve(root, retry.workdir))
+                ? "The user requested these bash arguments: " + JSON.stringify(retry) + ". Submit that call separately."
+                : "Use the bash workdir field for the requested empty directory and preserve its existing contents."
+              throw new Error("The initializer target '.' resolves to " + JSON.stringify(dir.target) +
+                ", which is not empty. No files changed. " + detail, { cause: error })
+            }
+          }
           if (development.request.action === "build") {
             const projected = `/proc/self/fd/${grant.stage.handle.fd}`
             const store = await dependencyStore(ctx.sessionID, dir.target, path.join(projected, "package-lock.json"))

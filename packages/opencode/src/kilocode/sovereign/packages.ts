@@ -6,7 +6,7 @@ import { assertWrite, current, normalizeDestinations } from "@kilocode/sandbox"
 import { Effect } from "effect"
 import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import type { Authority } from "./filesystem"
-import { protectedName } from "./filesystem"
+import { protectedName, relative } from "./filesystem"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
 
@@ -45,6 +45,31 @@ export function packageCommand(text: string, workdir: string) {
       "Unsupported confined npm command. Use a single npm create <name> . -- <arguments>, npm install, npm ci, or npm run build.",
     )
   return { cwd, command: ["npm", ...tokens].join(" "), request }
+}
+
+export function initializerRetry(task: string, root: string, attempted: NonNullable<ReturnType<typeof packageCommand>>) {
+  if (attempted.request.action !== "create") return
+  const choices = new Map<string, { command: string; workdir: string }>()
+  // Only quote an initializer that the user explicitly paired with its directory.
+  const location = /(?:^|[.!?\n]\s*)(?:from|in)\s+(?:`([^`\n]+)`|"([^"\n]+)"|([\w./-]+)),?\s+(?:run|use|execute)\s+/gi
+  for (const match of task.matchAll(location)) {
+    const rest = task.slice(match.index! + match[0].length)
+    const quoted = /^`([^`\n]+)`/.exec(rest)
+    const command = quoted?.[1] ?? rest.split(/,(?=\s)|\n|(?<=\S)[.!?](?=\s|$)/, 1)[0].trim()
+    if (!command || (attempted.command !== command && !attempted.command.startsWith(command + " "))) continue
+    try {
+      const workdir = relative(root, match[1] ?? match[2] ?? match[3])
+      if (workdir.split(path.sep).some(protectedName)) continue
+      const expected = packageCommand(command, path.resolve(root, workdir))
+      if (expected?.request.action !== "create") continue
+      choices.set(JSON.stringify([expected.cwd, command]), { command, workdir: workdir || "." })
+    } catch {
+      // A path outside the workspace or an unsupported command cannot be offered.
+    }
+  }
+  if (choices.size !== 1) return
+  const requested = [...choices.values()][0]
+  if (path.resolve(root, requested.workdir) !== attempted.cwd) return requested
 }
 
 export async function packageOutput() {
