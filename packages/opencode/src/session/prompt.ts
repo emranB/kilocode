@@ -11,7 +11,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
-import { rangeDeletionAdvice } from "@/kilocode/sovereign/observed-lines" // kilocode_change
+import { observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1615,6 +1615,9 @@ export const layer = Layer.effect(
       let debugLookup: string | undefined
       let debugRead: string | undefined
       const debugRetries = new Set<string>()
+      let revisionRead: { input: { filePath: string; offset: number; limit: number }; accepted?: string } | undefined
+      const editReplays = new Map<string, string>()
+      const revisionAttempts = new Map<string, number>()
       const modeFailures = new Map<string, number>()
       let approvedDebugUser: string | undefined
       let approvedDebugFiles: string[] = []
@@ -2594,6 +2597,41 @@ export const layer = Layer.effect(
             // kilocode_change end
           )
 
+          const stopRevision = (text: string) => Effect.gen(function* () {
+            const end = Date.now()
+            yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+              text, time: { start: end, end } })
+            handle.message.finish = "stop"
+            handle.message.time.completed = end
+            yield* sessions.updateMessage(handle.message)
+            stoppedEdit = true
+            return "break" as const
+          })
+          if (revisionRead && controlledMode === "code" && sovereign) {
+            const { input: pageInput, accepted } = revisionRead
+            revisionRead = undefined
+            if (KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
+            if (isLastStep) return yield* stopRevision("The step limit was reached before a fresh read of " + pageInput.filePath + ". No replacement was applied.")
+            const id = ulid()
+            if (tools.read) {
+              yield* handle.process({
+                user: { ...lastUser, model: selection }, agent, model, sessionID,
+                permission: KiloSessionPrompt.guardPermissions({ agent, session }),
+                system: [], messages: [], tools: { read: tools.read }, localRead: { id, input: pageInput },
+              })
+            }
+            if (handle.message.error || KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const receipt = parts.find(p => p.type === "tool" && p.tool === "read" && p.callID === id)
+            const page = observedPage([...msgs, { info: handle.message, parts }], ctx.directory, pageInput.filePath)
+            if (receipt && page?.receipt === receipt.id) {
+              actionRetry = revisionGuidance(pageInput.filePath, page, accepted)
+              return "continue" as const
+            }
+            const detail = receipt?.type === "tool" && receipt.state.status === "error" ? receipt.state.error : "no current authorized file page"
+            return yield* stopRevision("Revision recovery stopped for " + pageInput.filePath + ". The rejected edit did not run. " + detail)
+          }
+
           if (lastUser.format?.type === "json_schema") {
             tools["StructuredOutput"] = createStructuredOutputTool({
               schema: lastUser.format.schema,
@@ -2624,9 +2662,10 @@ export const layer = Layer.effect(
             sys.mcp(agent, session.permission),
           ])
           const modelInput = () => {
-            if (!recovery) return msgs
-            const projected = spentReasoning.size ? msgs.map(message => spentReasoning.has(message.info.id)
-              ? { ...message, parts: message.parts.filter(part => part.type !== "reasoning") } : message) : msgs
+            const history = projectEditReplays(msgs, editReplays)
+            if (!recovery) return history
+            const projected = spentReasoning.size ? history.map(message => spentReasoning.has(message.info.id)
+              ? { ...message, parts: message.parts.filter(part => part.type !== "reasoning") } : message) : history
             return Sovereign.dedupeObservations(projected)
           }
           let modelMsgs = yield* MessageV2.toModelMessagesEffect(modelInput(), model).pipe(
@@ -3454,6 +3493,22 @@ export const layer = Layer.effect(
           if (controlledMode && (guidedMode || (!terminal && !outcomeReviewOffered && requestsWorkspaceWork(taskText))) &&
               !isLastStep && result === "continue" && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const lastTool = parts.findLast(p => p.type === "tool")
+            const revision = sovereign && controlledMode === "code" && !GoalState.active(sessionID) && lastTool?.type === "tool" &&
+              rejectedEditRevision([...msgs, { info: handle.message, parts }], ctx.directory, lastTool)
+            if (revision) {
+              if (revision.accepted && lastTool?.type === "tool") editReplays.set(lastTool.id, revision.accepted)
+              const attempts = (revisionAttempts.get(revision.key) ?? 0) + 1
+              revisionAttempts.set(revision.key, attempts)
+              if (attempts >= 3) {
+                return yield* stopRevision("The same edit and revision precondition were rejected three times for " + revision.filePath +
+                  " at observed revision " + revision.page.sourceHash + ". The requested change remains unverified.")
+              }
+              if (revision.read) revisionRead = { input: revision.read, accepted: revision.accepted }
+              actionRetry = revision.read ? "Read the affected source page before preparing a distinct edit." :
+                revisionGuidance(revision.filePath, revision.page, revision.accepted)
+              return "continue" as const
+            }
             const workerVerdict = controlledMode === "code" && requestsWorkspaceWork(taskText)
               ? pendingWorkerChecks([...msgs, {info:handle.message, parts}], lastUser.id, ctx.directory) : undefined
             if (allowedTest && checkedTree && checkedExit !== 0 && !workerVerdict?.blocked) {

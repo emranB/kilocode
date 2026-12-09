@@ -5,6 +5,10 @@ import { sourceDigest } from "./source-edit"
 type Page = { receipt: string; sourceHash: string; start: number; end: number; text: string }
 
 export function observedPage(messages: MessageV2.WithParts[], root: string, target: string): Page | undefined {
+  return findPage(messages, root, target, false)
+}
+
+function findPage(messages: MessageV2.WithParts[], root: string, target: string, beforeEdit: boolean): Page | undefined {
   const user = messages.findLast((row) => row.info.role === "user")?.info
   if (!user) return
   for (let n = messages.length - 1; n >= 0; n--) {
@@ -21,7 +25,9 @@ export function observedPage(messages: MessageV2.WithParts[], root: string, targ
       )
         continue
       if (part.tool !== "read") {
-        if (s.status === "completed" || /denied|rejected permission|policy declined/i.test(s.error)) return
+        if (s.status === "completed") {
+          if (!beforeEdit) return
+        } else if (/denied|rejected permission|policy declined|user dismissed/i.test(s.error)) return
         continue
       }
       if (s.status !== "completed") return
@@ -59,17 +65,82 @@ export function deletesBeyondReplacement(selected: readonly string[], replacemen
     (sameAt(removed) && selected.slice(0, removed).some(line => line.trim()))
 }
 
+const changedAfterRead = "The file changed after the authorized read. Read the current file before preparing another edit."
+const staleSuppliedRevision = "The supplied expectedSourceHash does not match this file. Read the current file to obtain its revision, then retry using that read."
+const differsFromRead = (hash: string) => "The supplied expectedSourceHash differs from the authorized read (" + hash +
+  "). Prepare a new edit from the read only if that revision meets the user's requirements."
+
+export function rejectedEditRevision(messages: MessageV2.WithParts[], root: string, part: MessageV2.ToolPart) {
+  const state = part.state
+  if (!["edit", "edit_lines"].includes(part.tool) || state.status !== "error" || state.metadata?.permissionDecision ||
+      typeof state.input.filePath !== "string") return
+  if (state.error !== changedAfterRead && state.error !== staleSuppliedRevision &&
+      !state.error.startsWith("The supplied expectedSourceHash differs from the authorized read (")) return
+  const filePath = path.resolve(root, state.input.filePath)
+  const name = path.relative(root, filePath)
+  if (!name || name === ".." || name.startsWith(".." + path.sep) || path.isAbsolute(name)) return
+  const current = observedPage(messages, root, filePath)
+  const available = current && state.error === differsFromRead(current.sourceHash)
+  if (!available && state.error !== changedAfterRead && state.error !== staleSuppliedRevision) return
+  // A historical page locates a new read. Only a current authorized page can bind an edit.
+  const page = current ?? findPage(messages, root, filePath, true)
+  if (!page) return
+  const user = messages.findLast(row => row.info.role === "user")!.info
+  const parts = messages.filter(row => row.info.role === "assistant" && row.info.parentID === user.id && row.info.sessionID === user.sessionID)
+    .flatMap(row => row.parts)
+  const accepted = parts.findLast(p => p.type === "tool" && p.tool === "edit" && p.state.status === "completed" &&
+    p.state.metadata?.filepath === filePath && p.state.metadata?.observedRead === page.receipt && p.state.metadata?.filediff?.patch &&
+    typeof state.input.oldString === "string" && p.state.input.oldString === state.input.oldString &&
+    p.state.input.newString === state.input.newString && p.state.input.replaceAll === state.input.replaceAll &&
+    p.state.input.expectedSourceHash === state.input.expectedSourceHash)
+  const anchor = typeof state.input.oldString === "string" ? state.input.oldString.replaceAll("\r\n", "\n") : ""
+  const at = anchor ? page.text.indexOf(anchor) : -1
+  const line = at >= 0 && at === page.text.lastIndexOf(anchor) ? page.start + page.text.slice(0, at).split("\n").length - 1 :
+    Number.isSafeInteger(state.input.startLine) && state.input.startLine >= page.start && state.input.startLine <= page.end
+      ? state.input.startLine : page.start
+  const offset = Math.max(1, line - 4)
+  const limit = Math.min(48, Math.max(12, line - offset + anchor.split("\n").length + 4))
+  const key = sourceDigest(Buffer.from(JSON.stringify([name, page.sourceHash, state.input.expectedSourceHash,
+    state.input.oldString, state.input.newString, state.input.startLine, state.input.endLine, state.input.replaceAll])))
+  return { filePath, key, page, read: available ? undefined : { filePath, offset, limit }, accepted: accepted?.id }
+}
+
+// Keep the full tool calls in session storage. On the wire, refer back to an identical
+// completed edit when a rejected replay would resend a large replacement.
+export function projectEditReplays(messages: MessageV2.WithParts[], replays: ReadonlyMap<string, string>) {
+  if (!replays.size) return messages
+  const receipts = new Set<string>(messages.flatMap(message => message.parts.map(part => part.id)))
+  return messages.map(message => ({
+    ...message,
+    parts: message.parts.map(part => {
+      const accepted = replays.get(part.id)
+      if (!accepted || !receipts.has(accepted) || part.type !== "tool" || part.state.status !== "error") return part
+      const input = part.state.input
+      if (typeof input.oldString !== "string" || typeof input.newString !== "string" ||
+          input.oldString.length + input.newString.length <= 1024) return part
+      const reference = "[identical to completed edit receipt " + accepted + "]"
+      return { ...part, state: { ...part.state, input: { ...input, oldString: reference, newString: reference } } }
+    }),
+  }))
+}
+
+export function revisionGuidance(file: string, page: Page, accepted?: string) {
+  return (accepted ? "The identical earlier edit completed in receipt " + accepted + ". " : "") +
+    "Use the authorized read of " + JSON.stringify(file) + ", lines " + page.start + "-" + page.end + ", SHA-256 " + page.sourceHash +
+    ". Compare the current source with the outstanding requirement. For a distinct change, use edit with a unique oldString and your newString, " +
+    "or edit_lines with inclusive startLine, endLine and your newString from this page. Read a different page if needed. " +
+    "Preserve any revision required by the user. The rejected edit did not run."
+}
+
 // A caller may add a stricter precondition. It cannot substitute another
 // revision for a file the current turn already observed.
 export function checkedEditRevision(page: Page | undefined, bytes: Buffer, supplied?: string) {
   if (!page && supplied === undefined) return
   const current = sourceDigest(bytes)
   if (page && current !== page.sourceHash)
-    throw new Error("The file changed after the authorized read. Read the current file before preparing another edit.")
+    throw new Error(changedAfterRead)
   if (supplied !== undefined && supplied !== current)
-    throw new Error(page
-      ? "The supplied expectedSourceHash differs from the authorized read (" + page.sourceHash + "). Omit expectedSourceHash to use that read, or copy its exact SHA-256."
-      : "The supplied expectedSourceHash does not match this file. Read the current file to obtain its revision, then retry using that read.")
+    throw new Error(page ? differsFromRead(page.sourceHash) : staleSuppliedRevision)
   return current
 }
 
