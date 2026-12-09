@@ -1,8 +1,10 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import { applyPatch, parsePatch } from "diff"
 import type { MessageV2 } from "@/session/message-v2"
-import { editGuidance, pendingEdits, observedWorkspacePath } from "@/kilocode/session/edit-recovery"
+import { editGuidance, pendingEdits, laterEdit, replacementEvidence, observedWorkspacePath } from "@/kilocode/session/edit-recovery"
 
 import { replace } from "@/tool/edit"
 
@@ -31,6 +33,40 @@ test("tracks the requested replacement across a rejected broad edit and a succes
   expect(pendingEdits(receipts, "request", cwd).pending.map((item) => item.path)).toEqual([target])
   receipts.push(turn([edit("panel.txt", "Old Heading", "New Heading")]))
   expect(pendingEdits(receipts, "request", cwd).pending).toEqual([])
+})
+
+test("only a completed later mutation warrants checking a rejected edit", () => {
+  const file = path.join(cwd, "palette.mjs")
+  const reject = { ...edit(file, "teal", "green", failed), id: "rejected" }
+  const prior = { ...edit(file, "one", "two"), id: "earlier" }
+  const later = { ...edit(file, "blue", "violet"), id: "later" }
+  const same = { ...later, state: { ...later.state, metadata: { unchanged: true, filepath: file } } }
+  const inspect = (...items: unknown[]) => {
+    const row = turn(items)
+    const pending = pendingEdits([row], "request", cwd).pending
+    expect(pending.map(item => item.failureReceipt)).toEqual(["rejected"])
+    return laterEdit(row.parts.filter(part => part.type === "tool"), pending)
+  }
+  expect(inspect(prior, reject, same)).toBeUndefined()
+  expect(inspect(reject, { ...edit(file, "blue", "violet", "The user rejected permission"), id: "denied" })).toBeUndefined()
+  expect(inspect(reject, later)).toBe("later")
+})
+
+test.skipIf(process.platform !== "linux")("reports rejected replacement text from current permitted source", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "replacement-evidence-"))
+  try {
+    const file = path.join(root, "palette.txt")
+    const pending = pendingEdits([turn([{ ...edit(file, "teal", "green", failed), id: "rejected" }])], "request", root).pending
+    await writeFile(file, "violet\n")
+    expect((await replacementEvidence(root, pending, () => true))[0]).toMatch(/at [0-9a-f]{64}: submitted replacement text is absent/)
+    await writeFile(file, "green\n")
+    expect((await replacementEvidence(root, pending, () => true))[0]).toContain("submitted replacement text is present")
+    expect((await replacementEvidence(root, pending, () => false))[0]).toContain("no authorized source comparison")
+    expect((await replacementEvidence(root, [{ ...pending[0], path: path.dirname(root) }], () => true))[0])
+      .toContain("no authorized source comparison")
+  } finally {
+    await rm(root, { recursive: true })
+  }
 })
 
 test("locates an unmatched edit using only observed lines from its current workspace file", () => {

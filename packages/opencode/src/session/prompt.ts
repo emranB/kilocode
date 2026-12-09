@@ -37,7 +37,7 @@ import os from "os"
 import { pendingPackageChecks } from "@/kilocode/session/package-check"
 import { unchangedMutations, unchangedPath } from "@/kilocode/session/unchanged-mutations"
 import { pendingServiceChanges, trackedStop } from "@/kilocode/session/tracked-stop"
-import { pendingEdits, editGuidance, editStatus, observedWorkspacePath } from "@/kilocode/session/edit-recovery" // kilocode_change
+import { pendingEdits, editGuidance, editStatus, laterEdit, replacementEvidence, observedWorkspacePath } from "@/kilocode/session/edit-recovery" // kilocode_change
 import { delegatesRepair, latestCheckedRepair, repairDirection, requestsRepair } from "@/kilocode/session/checked-repair"
 import { directoryName, directoryPath } from "@/kilocode/session/directory-lookup" // kilocode_change
 import { KiloSessionPrompt } from "@/kilocode/session/prompt" // kilocode_change
@@ -1725,6 +1725,7 @@ export const layer = Layer.effect(
       const replacementKey = (item: ReturnType<typeof pendingEdits>["pending"][number]) =>
         JSON.stringify([item.path, item.change.before, item.change.after, item.all])
       let criteria: ReturnType<typeof requestedOutcomes> = []
+      let editReview: { edit: string; tree: string; commands: string[]; evidence: string[]; rejections: Set<string> } | undefined
       let requestedTest = false
       let projectChecks: ReadonlySet<string> | null | undefined
       let publicTest: string | null | undefined
@@ -2713,9 +2714,9 @@ export const layer = Layer.effect(
           }
           const inspectParentChecks = sovereign && controlledMode === "code" && requestsWorkspaceWork(taskText) &&
             !!immutableInputs?.["sovereign.verify.json"] && canReadDeclaration(manifestPath)
-          if (inspectParentChecks && projectChecks === undefined && turnTools.some(part => part.state.status === "completed" && (
+          if (inspectParentChecks && projectChecks === undefined && ((testAllowed && pending) || turnTools.some(part => part.state.status === "completed" && (
               (part.tool === "bash" && typeof part.state.metadata?.exit === "number" && part.state.metadata.exit !== 0) ||
-              (part.tool === "background_process" && part.state.input.action === "verify_parallel")))) {
+              (part.tool === "background_process" && part.state.input.action === "verify_parallel"))))) {
             projectChecks = yield* Effect.promise(() => captureFile(ctx.directory, "sovereign.verify.json", false)
               .then(file => file.content && file.file?.sha === immutableInputs!["sovereign.verify.json"]
                 ? registeredParentChecks(file.content) ?? null : null).catch(() => null))
@@ -2753,7 +2754,9 @@ export const layer = Layer.effect(
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
           const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localComparison = privateCheck && allowedTest && {id:ulid(),input:{command:allowedTest,workdir:".",candidateCheck:privateCheck.token}}
-          const localBuild = localComparison || localTest || (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
+          const reviewCommand = testAllowed && editReview?.commands[0]
+          const reviewCheck = reviewCommand ? { id: ulid(), input: { command: reviewCommand, workdir: "." } } : undefined
+          const localBuild = reviewCheck || localComparison || localTest || (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
             pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined)
           const readback = tools.read && !localBuild && !reread && outcomeReadback(findings, turnTools, ctx.directory, requestedReads, immutableInputs)
           if (readback) requestedReads.add(readback.key)
@@ -2812,7 +2815,7 @@ export const layer = Layer.effect(
           ].filter(Boolean).join("\n\n")
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
-            pending && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
+            pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
             repairState?.needsInspection && repairDirection(repairState.site)].filter(Boolean).join("\n")
           guidance = undefined
           if (!fieldSearch) actionRetry = undefined
@@ -3222,6 +3225,40 @@ export const layer = Layer.effect(
               route.fail("private alternatives did not improve "+offer.tree)
               actionRetry="The scoped alternatives did not improve verified public behavior. Use the recorded failures for a different repair."
             }
+            return "continue" as const
+          }
+          if (reviewCheck && editReview) {
+            if (handle.message.error || KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const receipt = parts.find(part => part.type === "tool" && part.tool === "bash" && part.callID === reviewCheck.id)
+            const after = yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" })
+            const state = receipt?.type === "tool" ? receipt.state : undefined
+            const command = reviewCheck.input.command
+            editReview.commands.shift()
+            let incomplete = false
+            if (after !== editReview.tree) {
+              editReview.evidence.push("The workspace changed during " + command + ". Verification of this revision is incomplete.")
+              incomplete = true
+            } else if (state?.status === "completed" && typeof state.metadata.exit === "number") {
+              const exit = state.metadata.exit
+              editReview.evidence.push(command + " exited " + exit + (exit ? ": " + candidateDiagnostic(ctx.directory, { exit, output: state.output }) : "."))
+            } else {
+              editReview.evidence.push(command + " did not complete: " + (state?.status === "error" ? state.error : "no completed check receipt"))
+              incomplete = true
+            }
+            if (incomplete || !editReview.commands.length) {
+              if (incomplete && editReview.commands.length) editReview.evidence.push("Checks not run: " + editReview.commands.join(", ") + ".")
+              const end = Date.now()
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: editReview.evidence.join("\n"), time: { start: end, end } })
+              if (incomplete) {
+                stoppedEdit = true
+                return "break" as const
+              }
+              // A new check result gives the model fresh evidence for a read and a distinct repair.
+              if (repairKey) editAttempts.delete(repairKey)
+              actionRetry = "Compare the recorded check results with the request. Correct remaining issues using a distinct permitted action or report the specific blocker."
+            } else actionRetry = "Continue the requested verification."
             return "continue" as const
           }
           if (localTest && testTree && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
@@ -3990,6 +4027,32 @@ export const layer = Layer.effect(
             }
             if (remaining.pending.length && !awaitingCheck && (result === "stop" || blocked ||
                 (outstanding && (attempts >= budget || !parts.some(part => part.type === "tool"))))) {
+              const currentTools = [...turnTools, ...parts.filter((part): part is MessageV2.ToolPart => part.type === "tool")]
+              const interrupted = result === "stop" && parts.some(part => part.type === "tool" && part.state.status === "error")
+              const edit = testAllowed && !blocked && !interrupted ? laterEdit(currentTools, remaining.pending) : undefined
+              if (edit && edit !== editReview?.edit) {
+                const commands = projectChecks ?? (publicTest ? new Set([publicTest]) : undefined)
+                const tree = commands?.size && (yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }))
+                if (commands && tree) {
+                  const observations = yield* Effect.promise(() => replacementEvidence(ctx.directory, remaining.pending, canReadDeclaration))
+                  editReview = {
+                    edit, tree, commands: [],
+                    rejections: new Set(remaining.pending.map(item => item.failureReceipt)),
+                    evidence: ["Verification of workspace " + tree + " after edit " + edit + ".", ...observations],
+                  }
+                  for (const command of commands) {
+                    const denied = Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action === "deny" ||
+                      currentTools.some(part => part.tool === "bash" && part.state.input.command === command &&
+                        part.state.status === "error" && (part.state.metadata?.permissionDecision || /user rejected|user dismissed|cancelled|aborted/i.test(part.state.error)))
+                    if (denied) editReview.evidence.push(command + " was denied and remains unverified.")
+                    else editReview.commands.push(command)
+                  }
+                  if (editReview.commands.length) {
+                    actionRetry = "Verify the later edit against the registered project checks."
+                    return "continue" as const
+                  }
+                }
+              }
               const mayRetry = outstanding && result !== "stop" && !blocked &&
                 !session.parentID && !input.resume && !GoalState.active(sessionID) && !KiloSessionPromptQueue.hasFollowup(sessionID)
               if (mayRetry && attempts < budget && !search && !candidateRead) {
@@ -4017,7 +4080,7 @@ export const layer = Layer.effect(
               stoppedEdit = true
               const end = Date.now()
               yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
-                text: editStatus(remaining), time: { start: end, end } })
+                text: [editStatus(remaining), ...(edit === editReview?.edit ? editReview?.evidence ?? [] : [])].join("\n"), time: { start: end, end } })
               handle.message.finish = "stop"
               handle.message.time.completed = end
               yield* sessions.updateMessage(handle.message)
