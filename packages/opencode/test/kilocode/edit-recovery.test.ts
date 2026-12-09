@@ -3,6 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import { applyPatch, parsePatch } from "diff"
+import { PartID } from "@/session/schema"
 import type { MessageV2 } from "@/session/message-v2"
 import { editGuidance, pendingEdits, laterEdit, replacementEvidence, observedWorkspacePath } from "@/kilocode/session/edit-recovery"
 
@@ -39,7 +40,7 @@ test("only a completed later mutation warrants checking a rejected edit", () => 
   const file = path.join(cwd, "palette.mjs")
   const reject = { ...edit(file, "teal", "green", failed), id: "rejected" }
   const prior = { ...edit(file, "one", "two"), id: "earlier" }
-  const later = { ...edit(file, "blue", "violet"), id: "later" }
+  const later = { ...edit(file, "blue", "violet"), id: PartID.ascending() }
   const same = { ...later, state: { ...later.state, metadata: { unchanged: true, filepath: file } } }
   const inspect = (...items: unknown[]) => {
     const row = turn(items)
@@ -49,7 +50,7 @@ test("only a completed later mutation warrants checking a rejected edit", () => 
   }
   expect(inspect(prior, reject, same)).toBeUndefined()
   expect(inspect(reject, { ...edit(file, "blue", "violet", "The user rejected permission"), id: "denied" })).toBeUndefined()
-  expect(inspect(reject, later)).toBe("later")
+  expect(inspect(reject, later)).toBe(later.id)
 })
 
 test.skipIf(process.platform !== "linux")("reports rejected replacement text from current permitted source", async () => {
