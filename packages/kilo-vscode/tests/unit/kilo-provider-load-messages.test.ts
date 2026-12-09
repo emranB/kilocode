@@ -2,6 +2,7 @@ import { describe, it, expect, spyOn } from "bun:test"
 import { createKiloClient, type SessionStatus } from "@kilocode/sdk/v2/client"
 import * as vscode from "vscode"
 import type { PartUpdate } from "../../src/shared/stream-messages"
+import type { MessagesLoadedMessage } from "../../webview-ui/src/types/messages"
 import type { AbortRequest, ClearSessionRequest } from "../../webview-ui/src/types/messages/webview-messages"
 import { REVERT_ERROR_CODE } from "../../src/shared/revert-error"
 import { fixture } from "../fixtures/run"
@@ -1201,6 +1202,53 @@ describe("KiloProvider revert failure reporting", () => {
 })
 
 describe("KiloProvider.handleLoadMessages / focus mode freshness", () => {
+  it.each(["before", "after"])("keeps the completed reply when the initial snapshot arrives %s turn close", async (order) => {
+    const initial = defer<ReturnType<typeof mkResult>>()
+    const requested = defer<void>()
+    const user = mkMessage("user", "user", 1)
+    const assistant = {
+      ...mkMessage("reply", "assistant", 2, "user"),
+      parts: [{ id: "text", type: "text", text: "First reply" }],
+    }
+    const client = createClient()
+    const reads: number[] = []
+    client.session.messages = async ({ limit }) => {
+      reads.push(limit ?? 0)
+      if (reads.length > 1) return mkResult([user, assistant])
+      requested.resolve()
+      return initial.promise
+    }
+    const { provider, internal } = makeProvider(client)
+    const recovered = defer<void>()
+    const pages: MessagesLoadedMessage[] = []
+    internal.webview = { postMessage: async value => {
+      const page = value as MessagesLoadedMessage
+      if (page.type !== "messagesLoaded") return
+      pages.push(page)
+      if (page.messages.some(row => row.id === "reply")) recovered.resolve()
+    } }
+    provider.setSessionDirectory("s1", "/repo")
+    internal.trackedSessionIds.add("s1")
+    internal.contextSessionID = "s1"
+    const initialRead = internal.handleLoadMessages("s1", { mode: "reconcile" })
+    try {
+      await requested.promise
+      if (order === "before") {
+        initial.resolve(mkResult([user]))
+        await initialRead
+      }
+      internal.handleEvent({ type: "session.turn.close", id: "close", properties: { sessionID: "s1", reason: "completed" } })
+      await recovered.promise
+      initial.resolve(mkResult([user]))
+      await initialRead
+      expect(pages).toHaveLength(order === "before" ? 2 : 1)
+      expect(pages.at(-1)?.messages.at(-1)?.parts).toEqual(assistant.parts)
+      expect(reads).toEqual([80, 2])
+    } finally {
+      provider.dispose()
+    }
+  })
+
   it.each(["focus", "clear"])(
     "cancels an old worktree transcript when %s changes the local selection",
     async (action) => {

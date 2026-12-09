@@ -562,7 +562,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
   private readonly aborts = new SessionAbort()
   private projectID: string | undefined // Current workspace project ID used to filter sessions.
   private loadMessagesAbort: AbortController | null = null // Current load request cancellation.
-  private lastReconciledAt = new Map<string, number>() // Per-session focus-mode reconcile timestamp.
+  private latestReconcile = new Map<string, { started: number }>()
   private pendingSessionRefresh = false // Refresh requested before the client is ready.
   private readonly streams = new SessionStreamScheduler((msg) => this.postMessage(msg))
   private readonly inputs = new ToolInputStream((msg) => this.streams.push(msg), (part, input, raw) => {
@@ -2585,6 +2585,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
       before?: string
       limit?: number
       preserveStream?: boolean
+      transcriptOnly?: boolean
     } = {},
   ): Promise<void> {
     const mode = options.mode ?? "replace"
@@ -2605,7 +2606,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     if (mode === "focus") {
       this.refreshSessionDetails(sessionID, dir)
       // Reconcile tail so SSE drops self-heal. Throttled to skip rapid tab-switching bursts.
-      if (Date.now() - (this.lastReconciledAt.get(sessionID) ?? 0) < 1000) return
+      if (Date.now() - (this.latestReconcile.get(sessionID)?.started ?? 0) < 1000) return
       await this.handleLoadMessages(sessionID, { mode: "reconcile", limit: options.limit ?? MESSAGE_PAGE_LIMIT })
       return
     }
@@ -2616,7 +2617,9 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     }
     const revision = this.revisions.get(sessionID)
     const details = abort ? this.refreshSessionDetails(sessionID, dir, abort.signal) : undefined
-    const since = mode === "reconcile" ? Date.now() : undefined
+    const previousReconcile = this.latestReconcile.get(sessionID)
+    const reconcile = mode === "reconcile" ? { started: Date.now() } : undefined
+    if (reconcile) this.latestReconcile.set(sessionID, reconcile)
     try {
       const page = await fetchMessagePage(this.client, {
         sessionID,
@@ -2632,30 +2635,32 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
           }),
       })
       if (abort?.signal.aborted) return
+      if (reconcile && this.latestReconcile.get(sessionID) !== reconcile) return
       // Drop results for a session deleted mid-fetch. Prepend/reconcile have
       // no abort controller, so this guard prevents ghost entries.
       if (!this.trackedSessionIds.has(sessionID)) return
+      if (mode === "replace" && this.latestReconcile.get(sessionID) !== previousReconcile) {
+        return this.handleLoadMessages(sessionID, options)
+      }
       const messages = page.items.map((m) => ({
         ...this.slimInfo(m.info),
         parts: this.slimParts(m.parts),
         createdAt: new Date(m.info.time.created).toISOString(),
       }))
-      if (mode === "replace" || mode === "reconcile") {
+      if ((mode === "replace" || mode === "reconcile") && !options.transcriptOnly) {
         void this.recoverSessionGitStatus(
           page.items.flatMap((message) => message.parts),
           sessionID,
           page.cursor,
         )
+        this.resetMessageCosts(sessionID, messages)
       }
       for (const message of messages) {
         this.connectionService.recordMessageSessionId(message.id, message.sessionID)
       }
-      if (mode === "replace" || mode === "reconcile") this.resetMessageCosts(sessionID, messages)
-      // Authoritative snapshots normally supersede buffered deltas. A newly
-      // opened sub-agent viewer has no earlier renderer state, so its buffered
-      // updates arrived during this fetch and must follow the snapshot.
-      if ((mode === "replace" || mode === "reconcile") && !options.preserveStream) this.streams.drop(sessionID)
-      if (mode === "reconcile") this.lastReconciledAt.set(sessionID, Date.now())
+      // Reconcile merges live changes into a snapshot that can predate them.
+      if (mode === "replace" && !options.preserveStream) this.streams.drop(sessionID)
+      if (reconcile) this.streams.flush(sessionID)
       this.postMessage({
         type: "messagesLoaded",
         sessionID,
@@ -2663,15 +2668,21 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
         mode,
         cursor: page.cursor,
         hasMore: Boolean(page.cursor),
-        since,
+        since: reconcile?.started,
       })
       if (options.preserveStream) this.streams.flush(sessionID)
       // Recover any prompts missed while the webview was loading or during an SSE reconnection.
-      this.recoverPendingPrompts()
+      if (!options.transcriptOnly) this.recoverPendingPrompts()
     } catch (error) {
       if (abort?.signal.aborted) return
+      if (reconcile) {
+        if (this.latestReconcile.get(sessionID) !== reconcile) return
+        this.latestReconcile.delete(sessionID)
+      }
       console.error("[Kilo New] KiloProvider: Failed to load messages:", error)
-      this.postMessage({ type: "error", message: getErrorMessage(error) || "Failed to load messages", sessionID })
+      if (!options.transcriptOnly) {
+        this.postMessage({ type: "error", message: getErrorMessage(error) || "Failed to load messages", sessionID })
+      }
     }
   }
 
@@ -2916,7 +2927,7 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.sessionGitDirectories.delete(sessionID)
     this.sessionGitRecoveries.delete(sessionID)
     this.aborts.delete(sessionID)
-    this.lastReconciledAt.delete(sessionID)
+    this.latestReconcile.delete(sessionID)
     this.checkpoints.delete(sessionID)
     this.revisions.delete(sessionID)
     this.refreshes.delete(sessionID)
@@ -6287,6 +6298,10 @@ export class KiloProvider implements vscode.WebviewViewProvider, TelemetryProper
     this.postMessage(next)
     const sid = event.type === "session.turn.close" ? event.properties.sessionID : sessionID
     if (!sid) return
+    // A fast reply can finish between the initial transcript read and live delivery.
+    if (next.type === "sessionTurnClosed" && next.reason === "completed" && sid === this.contextSessionID) {
+      void this.handleLoadMessages(sid, { mode: "reconcile", limit: 2, transcriptOnly: true })
+    }
     const status = this.sessionStatusMap.get(sid)
     if (!status || status === "idle") return
     if (
