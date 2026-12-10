@@ -1223,13 +1223,18 @@ export function confinedWorkers(
       }
       if (verified.length !== branches.length) {
         const resumable = mayResume && !!(verified.length || drafts.length)
+        // Share the checked source inline when it fits a portion of the parent context.
+        // Any remaining code units are available through the same revision-bound page action.
+        const parentContext = extra.model?.limit?.context ?? extra.workerCatalog?.[policy.parent]?.context ?? 0
+        const fileCount = drafts.reduce((count, draft) => count + Object.keys(draft.files).length, 0)
+        const previewUnits = Math.max(1, Math.floor(parentContext / Math.max(1, fileCount)))
         const output = [
           "Worker verification failed before publication at checkpoint " + checkpoint + ".",
           "Declared editable project files: " + [...writes].join(", ") + ". The unverified worker changes are private.",
           ...drafts.flatMap(draft => Object.keys(draft.files).map(name => {
             const read = { action: "verify_parallel", privateDraft: {
               branch: draft.branch, file: name, candidate: draft.latestCheck.snapshot, offset: 0 } }
-            const page = draftPage(draft.files[name], 0, 1000)
+            const page = draftPage(draft.files[name], 0, previewUnits)
             return "Checked private file: " + JSON.stringify({ read, ...page, command: draft.latestCheck.command,
               passedSubtests: testNames(draft.latestCheck.diagnostic, true),
               completedPublicSteps: draft.latestCheck.contract?.progress?.steps.length })
