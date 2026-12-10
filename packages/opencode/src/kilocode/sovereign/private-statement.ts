@@ -143,8 +143,16 @@ export function lostObservedRole(previous: Facts, next: Facts) {
   if (!previous.sites.some(site => next.sites.some(current =>
     site.file === caller.file && current.file === site.file && current.line === site.line && current.text === site.text))) return
   if (before.required.role !== after.required.role || before.required.name !== after.required.name ||
-    before.required.exact !== after.required.exact || before.reportedWithRole !== 1 || after.reportedWithRole !== 0) return
-  return "the same public locator previously observed a control with the required role and now observes none"
+    before.required.exact !== after.required.exact || before.reportedWithRole !== 1) return
+  if (after.reportedWithRole === 0)
+    return "the same public locator previously observed a control with the required role and now observes none"
+  const site = previous.sites[0]
+  const current = next.sites[0]
+  const name = before.reportedNames[0]
+  if (previous.requirement === next.requirement && previous.page?.location.path === next.page?.location.path &&
+      site.file === current.file && site.line === current.line && site.text === current.text &&
+      after.reportedWithRole === 1 && name?.trim() && after.reportedNames[0]?.trim() === "")
+    return "the unique control for the same public locator previously had accessible name " + JSON.stringify(name) + " and now has an empty name"
 }
 
 export function statementScope(command: string, target: PrivateStatement) {

@@ -146,6 +146,31 @@ test("a public locator retains the observed role when its accessible name still 
   expect(lostObservedRole(after, before)).toBeUndefined()
 })
 
+test("the same failed locator preserves a unique control's previously observed name", async () => {
+  const caller = [
+    "const picker = page.getByRole('listbox', { name: 'Regions', exact: true })",
+    "await picker.waitFor()",
+    "await picker.waitFor()",
+  ].join("\n")
+  const observe = async (names: string[], line = 2) => (await checkContract("node forms.mjs", [
+    "[sovereign browser controls] " + JSON.stringify(names.map(name => ({ role: "listbox", name }))),
+    "locator.waitFor: timed out",
+    "waiting for getByRole('listbox', { name: 'Regions', exact: true })",
+    "    at /app/forms.mjs:" + line + ":1",
+  ].join("\n"), "/app", async file => file === "forms.mjs" ? caller : undefined))!
+  const named = await observe(["Area"])
+  const unnamed = await observe([""])
+  expect(lostObservedRole(named, unnamed)).toContain('"Area"')
+  expect(lostObservedRole(unnamed, named)).toBeUndefined()
+  expect(lostObservedRole(named, await observe(["District"]))).toBeUndefined()
+  expect(lostObservedRole(named, await observe(["", ""]))).toBeUndefined()
+  expect(lostObservedRole(await observe(["Area", "Area"]), unnamed)).toBeUndefined()
+  expect(lostObservedRole(named, await observe([""], 3))).toBeUndefined()
+  expect(lostObservedRole({ ...named, requirement: "editor" }, { ...unnamed, requirement: "viewer" })).toBeUndefined()
+  const page = (path: string) => ({ location: { path, query: false }, events: [] })
+  expect(lostObservedRole({ ...named, page: page("/edit") }, { ...unnamed, page: page("/view") })).toBeUndefined()
+})
+
 function receiverTest(
   source: string,
   needle: string,
