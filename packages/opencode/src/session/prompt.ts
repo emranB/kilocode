@@ -3744,7 +3744,7 @@ export const layer = Layer.effect(
               const check = tools.bash && cached.untriedCommands.find(command => projectChecks?.has(command) &&
                 Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action !== "deny")
               const file = tools.read && cached.unreadFiles.find(name => canReadDeclaration(path.resolve(ctx.directory, name)))
-              const next = check ? "Request this untried published check from the project root: " + JSON.stringify(check) + "." :
+              const next = check ? "The bash tool can run this untried published check from the project root: " + JSON.stringify(check) + "." :
                 file ? "Read the declared implementation file " + JSON.stringify(file) + ", which the parent has not inspected at this checkpoint." :
                 "Use the available parent tools and the recorded direct diagnostics for a distinct permitted correction, or report the concrete blocker."
               if (cached.attempts >= 2) {
@@ -3755,7 +3755,7 @@ export const layer = Layer.effect(
                   return "break" as const
                 }
               }
-              actionRetry = "The last worker call reused its saved receipt. Another default dispatch at this checkpoint will return that report. " + next
+              actionRetry = "The last worker call returned its saved receipt without running new checks. " + next
               return "continue" as const
             }
             if ((workerVerdict?.repeated || workerVerdict?.failedRepair) && !workerVerdict.blocked &&
