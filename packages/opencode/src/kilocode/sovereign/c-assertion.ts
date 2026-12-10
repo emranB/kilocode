@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto"
 import { open, writeFile } from "node:fs/promises"
 import path from "node:path"
+import type { Node } from "web-tree-sitter"
+import { loadRequiredLanguageParsers } from "@kilocode/kilo-indexing/tree-sitter"
 import { registeredPublicTest } from "./edit-build"
 import type { ImmutableInputs } from "./immutable-inputs"
 
@@ -67,6 +69,64 @@ async function pinned(stage: string, file: string, inputs: ImmutableInputs) {
   if (createHash("sha256").update(data).digest("hex") === inputs[file]) return data
 }
 
+function fileScope(scope: Node | null | undefined) {
+  return scope?.type === "translation_unit" || (scope?.type === "preproc_ifdef" &&
+    scope.parent?.type === "translation_unit" && /^#\s*ifndef\s+(\w+)\s*\n\s*#\s*define\s+\1\b/.test(scope.text))
+}
+
+// Use only direct declarations in the pinned caller and its quoted public headers.
+// Conflicting declarations, macros and indirect calls do not establish names.
+async function parameterNames(stage: string, file: string, source: string, inputs: ImmutableInputs, name: string) {
+  const language = (await loadRequiredLanguageParsers([file])).c
+  if (!language) return
+  const sources = new Map([[file, source]])
+  let names: (string | undefined)[] | undefined
+  try {
+    for (const [relative, text] of sources) {
+      const tree = language.parser.parse(text)
+      try {
+        if (!tree || tree.rootNode.hasError) return
+        for (const include of tree.rootNode.descendantsOfType("preproc_include")) {
+          const target = include?.childForFieldName("path")?.text
+          if (target?.startsWith("<")) continue
+          const header = /^"((?:[\w.-]+\/)*[\w.-]+\.h)"$/.exec(target ?? "")?.[1]
+          if (!header || header.split("/").includes("..") || !fileScope(include?.parent)) return
+          const local = path.join(path.dirname(relative), header)
+          if (sources.has(local)) continue
+          if (sources.size >= 8) return
+          const bytes = await pinned(stage, local, inputs)
+          if (!bytes) return
+          sources.set(local, bytes.toString())
+        }
+        for (const id of tree.rootNode.descendantsOfType("identifier")) {
+          if (id?.text !== name) continue
+          const fn = id.parent
+          if (fn?.type === "call_expression" && fn.childForFieldName("function")?.id === id.id) continue
+          if (fn?.type !== "function_declarator" || fn.childForFieldName("declarator")?.id !== id.id ||
+              !["declaration", "function_definition"].includes(fn.parent?.type ?? "")) return
+          if (!fileScope(fn.parent?.parent)) return
+          const params = fn.childForFieldName("parameters")?.namedChildren.filter(node => node?.type !== "comment")
+          if (!params || params.length < 2) return
+          if (params.some(param => param?.type !== "parameter_declaration") || (names && names.length !== params.length)) return
+          names ??= Array<string | undefined>(params.length)
+          for (const [position, param] of params.entries()) {
+            let binding = param?.childForFieldName("declarator")
+            while (binding?.type === "pointer_declarator" || binding?.type === "array_declarator")
+              binding = binding.childForFieldName("declarator")
+            if (binding?.type !== "identifier") continue
+            if (names[position] && names[position] !== binding.text) return
+            names[position] = binding.text
+          }
+        }
+      } finally { tree?.delete() }
+    }
+    return names
+  } finally {
+    language.parser.delete()
+    language.query.delete()
+  }
+}
+
 export async function cAssertionTrace(
   stage: string,
   cwd: string,
@@ -74,7 +134,7 @@ export async function cAssertionTrace(
   original: { exit: number | null; output: string },
   inputs: ImmutableInputs,
   replay: () => Promise<{ exit: number | null; output: string; outputPath?: string }>,
-): Promise<{ text: string; comparisons: CComparisonTrace | undefined } | undefined> {
+) {
   const site = location(original.output, cwd)
   const driver = /^node ((?:[\w.-]+\/)*[\w.-]+\.[cm]?js)$/.exec(command)?.[1]
   if (!original.exit || !site || !driver || driver.split("/").includes("..")) return
@@ -87,13 +147,13 @@ export async function cAssertionTrace(
   if (!failed || !site.message.replace(/\s/g, "").includes((failed[3] + "==" + failed[5]).replace(/\s/g, ""))) return
 
   const token = "c_trace_" + randomBytes(8).toString("hex")
-  const expressions = new Map<number, string>()
+  const expressions = new Map<number, { call: string; expected: string }>()
   for (let i = Math.max(0, site.line - 40); i < site.line; i++) {
     const match = comparison.exec(lines[i])
     if (!match || match[3].length > 180 || match[2] !== failed[2] || match[4] !== failed[4] ||
         lines[i - 1]?.trimEnd().endsWith("\\")) continue
     const [, indent, macro, call, , expected] = match
-    expressions.set(i + 1, call + " == " + expected)
+    expressions.set(i + 1, { call, expected })
     const a = token + "_a"
     const b = token + "_b"
     const equal = token + "_equal"
@@ -140,20 +200,28 @@ export async function cAssertionTrace(
     const rows = Array.from(result.output.matchAll(pattern)).slice(-8)
     const last = rows.at(-1)
     if (!last || +last[1] !== site.line || last[4] !== "0" || rows.some(r => !expressions.has(+r[1]))) return
-    const trace = rows.map(r => `${site.file}:${r[1]} ${expressions.get(+r[1])} returned ${r[2]}, expected ${r[3]}`)
-    if (result.outputPath) trace.push("Replay output: " + result.outputPath)
+    const names = failed[3].includes(",") ? await parameterNames(stage, site.file, data.toString(), inputs, failed[4]).catch(() => undefined) : undefined
+    const trace = rows.map(row => {
+      const { call, expected } = expressions.get(+row[1])!
+      const args = call.slice(call.indexOf("(") + 1, -1).split(",").map(arg => arg.trim())
+      const bindings = names?.length === args.length ? names.flatMap((name, i) => name ? [name + "=" + args[i]] : []) : []
+      return `${site.file}:${row[1]} ${call} == ${expected} returned ${row[2]}, expected ${row[3]}` +
+        (bindings.length ? " (" + bindings.join(", ") + ")" : "")
+    })
     // A full ring can omit earlier visits. A repeated line can represent a
     // different loop iteration. Keep both in the display but out of comparisons.
     const steps = rows.map(row => ({ line: Number(row[1]), actual: row[2], expected: row[3], passed: row[4] === "1" }))
     const comparable = rows.length < 8 && new Set(steps.map(step => step.line)).size === steps.length
-    const comparisons = comparable ? {
+    const comparisons: CComparisonTrace | undefined = comparable ? {
       command,
       file: site.file,
       sourceHash: inputs[site.file],
       firstLine: expressions.keys().next().value!,
       steps,
     } : undefined
-    return { text: "Public C comparison replay:\n" + trace.join("\n"), comparisons }
+    const observation = "Public C comparison replay:\n" + trace.join("\n")
+    const text = observation + (result.outputPath ? "\nReplay output: " + result.outputPath : "")
+    return { text, observation, comparisons }
   } finally {
     await writeFile(file, data)
   }

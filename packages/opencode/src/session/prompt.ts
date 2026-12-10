@@ -12,7 +12,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore, revertedGuidance, revertedPatches } from "@/kilocode/sovereign/checked-source" // kilocode_change
@@ -1765,6 +1765,7 @@ export const layer = Layer.effect(
       let proposedFrom: {tree:string;file:string;source:string} | undefined
       let checkedExit: number | undefined
       let checkDiagnostic: string | undefined
+      let checkObservation: string | undefined // kilocode_change
       let testAttempts = 0
       let finalRestore = false
       let parentOffers: { user: string; checks: Set<string>; lastCheck: string; tree: string; editID?: string } | undefined
@@ -1775,7 +1776,7 @@ export const layer = Layer.effect(
       const bestPublic = new Map<string, {cases?:string[]; locations?:PublicUnitLocations; cComparisons?:CComparisonTrace; runtime:boolean; baselinePassed:boolean; supplemental?:string[]; source:string; tree:string}>()
       const previousContractFailure = new Map<string,{tree:string; key:string}>()
       const checkedSourceLineage = new Map<string,string>()
-      const rejectedSources = new Map<string, string>()
+      let rejectedSources = rejectedRepairs() // kilocode_change
       let editValidation: { file: string; tree: string; hash: string; reasons: string[] } | undefined
       const sourceDiagnoses = new Map<string, ReturnType<typeof checkedDiagnosis>>()
       let repairScope = repairLocations()
@@ -2828,6 +2829,7 @@ export const layer = Layer.effect(
             const workflow = JSON.stringify([lastUser.id, allowedTest])
             if (workflow !== retryWorkflow) {
               retryWorkflow = workflow
+              rejectedSources = rejectedRepairs()
               repairScope = repairLocations()
               invalidSources = parserRejections()
               observeAssertions = publicAssertionHistory()
@@ -3161,7 +3163,7 @@ export const layer = Layer.effect(
                   draftLines: draft.repair.lines.map(line => ({ line, source: draftLines[line - 1] })),
                 })
               const lines = current.content!.split(/\r?\n/)
-              const diagnosisKey = [rewrite, current.file.sha, checkDiagnostic].join("\n")
+              const diagnosisKey = JSON.stringify([retryWorkflow, rewrite, current.file.sha, checkObservation ?? checkDiagnostic]) // kilocode_change
               const hasCandidate = !!lastEdit && attempt > 0
               const fault = checkedRuntimeLine(ctx.directory, rewrite, checkDiagnostic ?? "")
               const numbered = lines.map((source, index) => [index + 1, source])
@@ -3251,10 +3253,10 @@ export const layer = Layer.effect(
               if (validationFeedback) editValidation = undefined
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + (priorRepair ? "\n" + priorRepair : "") + rangeGuidance + feedback + validationFeedback + previousComparison +
+                messages: rejectedSources.messages(ctx.directory, checkedTree && checkedTree + rewrite, proposalInput + (priorRepair ? "\n" + priorRepair : "") + rangeGuidance + feedback + validationFeedback + previousComparison +
                   (observedReturn?.tree === checkedTree && observedReturn?.file === rewrite && observedReturn.sha === current.file.sha
                     ? "\nA confined replay of the original failed assertion at " + observedReturn.caller + ":" + observedReturn.assertion +
-                      " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + " on source revision " + observedReturn.sha + "." : "")) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                      " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + " on source revision " + observedReturn.sha + "." : "")),
                 scopedEditSchema: bodyComparison || pythonScope ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.repair.lines) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(exactEdit, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -3545,6 +3547,7 @@ export const layer = Layer.effect(
               if (instrument && failedAssertion) {
                 // This extra run can explain the assertion. The ordinary check owns the verdict and retry budget.
                 if (testPart.state.metadata.instrumentation === "undefined-behavior" && testPart.state.metadata.exit !== 0) {
+                  if (checkObservation) checkObservation = supplementalRuntimeError(ctx.directory, failedAssertion.file, checkObservation, testPart.state.output) // kilocode_change
                   checkDiagnostic = supplementalRuntimeError(ctx.directory, failedAssertion.file, failedAssertion.diagnostic, testPart.state.output)
                 }
                 return "continue" as const
@@ -3552,6 +3555,7 @@ export const layer = Layer.effect(
               testAttempts++
               checkedTree = after
               checkedExit = testPart.state.metadata.exit
+              checkObservation = testPart.state.metadata.publicObservation // kilocode_change
               if (!instrument && !sqlCheck) {
                 if (checkedExit === 0) observeAssertions = publicAssertionHistory()
                 earlierAssertions = checkedExit === 0 ? undefined :
@@ -3642,7 +3646,7 @@ export const layer = Layer.effect(
                             const regression = lostComparison ?? (lostAssertion ? "An original public test that previously reached an assertion now exits earlier with an error." : lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
                               failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
                               "The previous implementation reached a public runtime assertion. This change failed to compile.")
-                            rejectedSources.set(prior.tree + file, regression + "\\nRejected change diagnostic: " + checkDiagnostic.slice(-1200))
+                            rejectedSources.restored(prior.tree + file, prior.source, candidate.content, regression, checkDiagnostic) // kilocode_change
                             checkedWrite = {filePath:file,content:prior.source,expectedSourceHash:candidate.file.sha}
                             actionRetry = "Restore the checked source before applying another repair. " + regression
                           } else if (baselinePassed || phase === "runtime" || (failedCases && (!prior?.cases || failedCases.every(name => prior.cases!.includes(name))))) {
