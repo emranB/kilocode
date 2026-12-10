@@ -153,7 +153,9 @@ export function retryEvidence() {
   const focus = checkContext()
   const attempts = new Map<string, Attempt>()
   const browserReads = new Map<string, {file: string; input: boolean; excerpt: string}>()
-  const workers = new Map<string, { tool: string; result: string }>()
+  type RejectedWorkerEdit = Pick<ReturnType<ReturnType<typeof editReceipts>["results"]>[number],
+    "receiptID" | "sessionID" | "tool" | "path" | "outcome" | "detail">
+  const workers = new Map<string, { tool: string; result: string; rejectedEdit?: RejectedWorkerEdit }>()
   const rejected = new Map<string, {tool: string; fields: string[]; error: string; model: string; count: number}>()
   const interruptions = new Map<string, {checkpoint?: string; model: string; detail: string; count: number}>()
   const consumed = new Set<string>()
@@ -302,7 +304,14 @@ export function retryEvidence() {
         if (failedEdits.size && part.tool === "read" && state.status === "completed" && typeof state.input.filePath === "string")
           observations.set(path.relative(root, path.resolve(root, state.input.filePath)), modelReadOutput(state.output).slice(0, 700))
         if (part.tool === "task" || (part.tool === "background_process" && state.input.action === "verify_parallel")) {
-          const row = {tool: part.tool, result: (state.status === "error" ? state.error : state.output).slice(0, 1500)}
+          // A context reset can remove the original tool reply. Keep the cause and
+          // the child receipt together even when the display text must be shortened.
+          const delegated = editReceipts()
+          delegated.merge(state.metadata?.workerEdits)
+          const failed = delegated.results(Infinity).findLast(edit => edit.outcome === "rejected")
+          const rejectedEdit = failed && {receiptID: failed.receiptID, sessionID: failed.sessionID,
+            tool: failed.tool, path: failed.path, outcome: failed.outcome, detail: failed.detail}
+          const row = {tool: part.tool, result: (state.status === "error" ? state.error : state.output).slice(0, 1500), rejectedEdit}
           if (part.tool === "task" && Array.isArray(state.metadata?.workerEdits) && state.metadata.workerEdits.some(row => row?.outcome === "applied")) {
             workerChanges = true
             verifyAccepted = true
@@ -375,7 +384,7 @@ export function retryEvidence() {
         record.latestReads = {}
         if (focus.parserCheck(candidate)) {
           record.attempts[0].details = "See the current parser diagnostic and full output receipt."
-          record.workerFindings = []
+          record.workerFindings = record.workerFindings.filter(row => row.rejectedEdit)
           record.interruptedAttempts = []
         }
         // A context reset can remove every original tool message from the next request.
@@ -383,7 +392,9 @@ export function retryEvidence() {
         record.editResults = record.editResults.filter(row => row.outcome === "applied" || recentEdits.has(row)).map(row => ({
           ...row, before: undefined, after: undefined, detail: recentEdits.has(row) ? row.detail.slice(0, 160) : "",
         }))
-        record.workerFindings = record.workerFindings.slice(-1).map(row => ({ ...row, result: row.result.slice(0, 240) }))
+        const lastDelegatedFailure = record.workerFindings.findLast(row => row.rejectedEdit)
+        record.workerFindings = record.workerFindings.filter((row, index, all) =>
+          row === lastDelegatedFailure || index === all.length - 1).map(row => ({...row, result: row.result.slice(0, 240)}))
         record.nextAction = record.nextAction.split("\n\nLatest verification failure:")[0]
       }
       projectionLimit -= publicContext.length
