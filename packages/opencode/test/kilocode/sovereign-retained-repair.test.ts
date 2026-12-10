@@ -49,6 +49,9 @@ test
     "equivalent edit outcomes",
     "varying runtime messages",
     "last scheduled rejection",
+    "promoted continuation",
+    "different draft author",
+    "equal promoted progress",
     "equal starter progress",
     "Stop",
     "provider denial",
@@ -113,6 +116,7 @@ test
     },
   )
 
+  let promoted = false
   let resumed = false
   const captures: {
     file: string
@@ -155,6 +159,10 @@ test
           let next = 2
           if (kind === "independent") next = -2
           else if (resumed && scenario !== "last scheduled rejection") next = captures.length === 1 ? 1 : 0
+          if (["promoted continuation", "different draft author", "equal promoted progress"].includes(scenario)) {
+            if (promoted) next = scenario === "equal promoted progress" ? 2 : 0
+            else next = (payload.model === "large") === (scenario !== "different draft author") ? 2 : -1
+          }
           let content = file === checkedFile ? source(next) : "export const ready = true"
           // A fresh spelling at the same anchor still gets verified. It produces the same public loss.
           if (resumed && scenario === "equivalent edit outcomes" && kind === "proposal")
@@ -237,6 +245,22 @@ test
         const first = await Effect.runPromise(confinedWorkers(ctx, plan))
         expect(first.metadata.parallel.workers.map((w) => w.branch)).toEqual(["ready"])
         expect(first.metadata.parallel.resumable).toBe(true)
+        if (["promoted continuation", "different draft author", "equal promoted progress"].includes(scenario)) {
+          promoted = true
+          const upper = { ...ctx, extra: { ...ctx.extra, model: { providerID: "ollama", id: "large" } } }
+          const fresh = await Effect.runPromise(confinedWorkers(upper, plan))
+          expect(fresh.metadata.parallel.resumable).toBe(true)
+          resumed = true
+          const continued = await Effect.runPromise(confinedWorkers(upper, plan, undefined, true))
+          const expected = scenario === "different draft author" ? 0 : 2
+          const firstFailedBranch = captures.find(row => row.file === checkedFile)
+          expect(firstFailedBranch?.candidate).toBe(revision(expected))
+          expect(firstFailedBranch?.text).toBe(source(expected))
+          const events = await readFile(continued.metadata.parallel.receipt, "utf8")
+          expect(events.includes('"phase":"handoff-draft-check"')).toBe(scenario === "promoted continuation")
+          expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
+          return
+        }
         resumed = true
         const resume = () => confinedWorkers(ctx, plan, undefined, true)
         if (scenario === "Stop" || scenario === "provider denial") {

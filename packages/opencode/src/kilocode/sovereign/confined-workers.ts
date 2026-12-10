@@ -64,6 +64,7 @@ type CheckObservation = {
   clearedRuntime?: string[]
 }
 type Draft = Receipt & {
+  checkedBy: string
   latestCheck: FailedCheck
   diagnostic: string
   rejectedEdit?: unknown
@@ -214,6 +215,11 @@ function advancedCheck(
   const before = new Set(testNames(previous.diagnostic, true))
   const after = new Set(testNames(next.diagnostic, true))
   return after.size > before.size && [...before].every((name) => after.has(name))
+}
+
+function strongerCheck(before: FailedCheck, after: FailedCheck, commands: readonly (readonly string[])[], writable: readonly string[]) {
+  return !lostCheckProgress(before, after, commands, writable) &&
+    (advancedCheck(before, after, commands, writable) || !!lostCheckProgress(after, before, commands, writable))
 }
 
 function rejectedChanges(files: Record<string, string | null>, proposal: { path: string; content: string }[]) {
@@ -562,7 +568,7 @@ export function confinedWorkers(
       const recorded = retained.get(key)
       const local = !turn || recorded?.failure?.turn === turn ? recorded : undefined
       // An escalated parent can recheck successful work from this turn before asking its model to repeat it.
-      const handoff = !privateDraft && turn && policy.retry && local?.checkpoint !== checkpoint
+      const handoff = !privateDraft && turn && policy.retry && (resume || local?.checkpoint !== checkpoint)
         ? policy.allowed.slice(0, policy.allowed.indexOf(policy.parent))
             .flatMap(id => {
               const saved = retained.get(hash([accessKey, id]))
@@ -570,11 +576,12 @@ export function confinedWorkers(
             })
             .sort((a, b) => b.time - a.time)[0]
         : undefined
+      const continuationState = local?.checkpoint === checkpoint ? local : handoff ?? local
       const branch = privateDraft && branches.find(row => row.branch.name === privateDraft.branch)?.branch
       const prior = privateDraft && turn
         ? [...retained.values()].filter(saved => saved.accessKey === accessKey && saved.checkpoint === checkpoint &&
             saved.failure?.turn === turn).sort((a, b) => b.time - a.time)[0]
-        : resume ? handoff ?? local : undefined
+        : resume ? continuationState : undefined
       const checked = branch && prior?.drafts?.find(draft => draft.branch === branch.name)
       const editsRequested = privateDraft?.edits !== undefined
       const parentEdits = [...(prior?.parentEdits ?? [])]
@@ -610,7 +617,7 @@ export function confinedWorkers(
           throw new Error("Private corrections for this checked revision have repeated or exhausted their attempts. Inspect the failed check or continue in the project workspace.")
         parentEdits.push({ candidate, patch })
       }
-      const priorFailure = (resume ? handoff ?? local : local)?.failure
+      const priorFailure = (resume ? continuationState : local)?.failure
       if (
         !privateDraft && turn &&
         priorFailure?.turn === turn &&
@@ -709,31 +716,37 @@ export function confinedWorkers(
             const previous = owner?.receipts.find(receipt => receipt.branch === branch.name && receipt.source === source &&
               (!fromOtherTier || permitted.includes(receipt.model)))
             const integrationIssue = owner?.integrationOwners?.[branch.name]
-            const draft = prior?.drafts?.find(saved => saved.branch === branch.name && saved.source === source &&
-              (!fromOtherTier || permitted.includes(saved.model)))
+            let draft = prior?.drafts?.find(saved => saved.branch === branch.name && saved.source === source &&
+              (!fromOtherTier || (permitted.includes(saved.model) && permitted.includes(saved.checkedBy))))
             const commands = [plan.contracts?.[branch.name], plan.plans[branch.name]].filter((c) => c !== undefined)
-            if (previous && (!owner?.integrationFailed || (owner.integrationOwners && !integrationIssue))) {
-              let valid = true
+            async function recheck(saved: Receipt, phase: "retained-check" | "handoff-draft-check") {
               for (const command of commands) {
+                abort.throwIfAborted()
+                await verifyAuthority!("dispatch")
                 const check = await checkCandidate(
-                  { ...original, ...previous.files },
-                  command,
-                  ctx,
-                  abort,
-                  inputs,
-                  engine.observeFailedTest,
-                  branch.files,
+                  { ...original, ...saved.files }, command, ctx, abort, inputs, engine.observeFailedTest, branch.files,
                 )
-                await event("retained-check", { branch: branch.name, checkpoint, ...check })
-                if (!check.passed) {
-                  valid = false
-                  break
-                }
+                await event(phase, { branch: branch.name, checkpoint, ...check })
+                if (!check.passed) return check
               }
-              if (valid) {
+            }
+            if (previous && (!owner?.integrationFailed || (owner.integrationOwners && !integrationIssue))) {
+              if (!await recheck(previous, "retained-check")) {
                 await event("reused", { branch: branch.name, model: previous.model, checkpoint, source })
                 return previous
               }
+            }
+            // A fresh dispatch by the new parent has already run. On an explicit continuation,
+            // compare its failed draft with earlier eligible progress at the identical checkpoint.
+            const alternate = resume && !privateDraft && prior === local && draft && handoff?.drafts?.find(saved =>
+              saved.branch === branch.name && saved.source === source && permitted.includes(saved.checkedBy) && permitted.includes(saved.model))
+            if (alternate && draft && strongerCheck(draft.latestCheck, alternate.latestCheck, commands, branch.files) &&
+                hash({ ...original, ...alternate.files }) === alternate.latestCheck.snapshot) {
+              const check = await recheck(alternate, "handoff-draft-check")
+              if (!check) return { branch: branch.name, model: alternate.checkedBy, files: alternate.files, source }
+              const latestCheck = { ...check, snapshot: alternate.latestCheck.snapshot }
+              if (strongerCheck(draft.latestCheck, latestCheck, commands, branch.files))
+                draft = { ...alternate, latestCheck, diagnostic: check.diagnostic }
             }
             const lastModel = draft?.model ?? (integrationIssue ? previous?.model : undefined)
             const route =
@@ -746,6 +759,7 @@ export function confinedWorkers(
               ? "The combined changes failed integration. Review your scoped implementation against its public contract."
               : (draft?.diagnostic ?? "")
             let edits: Output = previous?.files ?? draft?.files ?? Object.create(null)
+            let checkedBy = draft?.checkedBy
             let latestCheck = draft?.latestCheck
             let rejectedEdit = draft?.rejectedEdit
             let rejectedStatement = draft?.rejectedStatement
@@ -806,9 +820,7 @@ export function confinedWorkers(
                 }
               }
               const repairRejection = pending.length > 0 && !!starterCheck && !!latestCheck &&
-                !lostCheckProgress(starterCheck, latestCheck, commands, branch.files) &&
-                (advancedCheck(starterCheck, latestCheck, commands, branch.files) ||
-                  !!lostCheckProgress(latestCheck, starterCheck, commands, branch.files))
+                strongerCheck(starterCheck, latestCheck, commands, branch.files)
               if (!scheduled && !repairRejection) break
               // Failed construction and empty replies use up this opportunity too.
               if (repairRejection) {
@@ -1091,6 +1103,7 @@ export function confinedWorkers(
                       )
                     }
                     edits = proposedEdits
+                    checkedBy = selected
                     latestCheck = proposedCheck
                     rejectedEdit = undefined
                     rejectedStatement = undefined
@@ -1220,10 +1233,11 @@ export function confinedWorkers(
               }
             }
             let draftPath: string | undefined
-            if (latestCheck && Object.keys(edits).length) {
+            if (latestCheck && checkedBy && Object.keys(edits).length) {
               const draft = {
                 branch: branch.name,
                 model: finalModel,
+                checkedBy,
                 files: edits,
                 source,
                 latestCheck,
