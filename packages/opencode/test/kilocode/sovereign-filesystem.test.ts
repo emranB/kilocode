@@ -207,6 +207,44 @@ test.if(process.platform === "linux")(
   },
 )
 
+test.if(process.platform === "linux")("checked C writes and partial edits preserve a parseable source on a stray closing brace", async () => {
+  await using box = await fixture()
+  const target = path.join(box.root, "scale.c")
+  const source = "int scale(int value) {\n  return value;\n}\n"
+  await writeFile(target, source)
+  await writeFile(path.join(box.root, "sovereign.verify.json"), "{}")
+  const user = MessageID.make("msg_scale")
+  const session = SessionID.make("session")
+  const text = "Update scale.c and run the supplied public check."
+  const approvals: string[] = []
+  const options = {
+    messages: [{
+      info: { id: user, role: "user", sessionID: session } as Tool.Context["messages"][number]["info"],
+      parts: [{ type: "text" as const, text, id: PartID.make("prt_scale"), messageID: user, sessionID: session }],
+    }],
+    extra: { immutableInputs: { "sovereign.verify.json": sourceDigest(Buffer.from("{}")) } },
+    filesystem: { choose: () => Effect.succeed("Authorize this target") },
+    ask: (request: Parameters<Tool.Context["ask"]>[0]) => Effect.sync(() => { approvals.push(request.permission) }),
+  }
+  const broken = source + "}\n"
+  const location = /unmatched top-level closing brace \(4:1\)/
+  await rejects(invoke(box.root, text, target, options, "write", { content: broken }), location)
+  await rejects(invoke(box.root, text, target, options, "edit", { oldString: "return value;", newString: "return value;\n}" }), location)
+  expect(await readFile(target, "utf8")).toBe(source)
+  expect(approvals).toEqual([])
+  const fixed = source.replace("return value;", "return value + 1;")
+  await invoke(box.root, text, target, options, "write", { content: fixed })
+  expect(await readFile(target, "utf8")).toBe(fixed)
+  expect(approvals).toEqual(["edit"])
+  const anchored = { oldString: fixed, newString: fixed + "}\n" }
+  await rejects(invoke(box.root, text, target, { ...options, ask: () => Effect.die(new Error("Permission denied")) },
+    "edit", anchored), /Permission denied/)
+  expect(await readFile(target, "utf8")).toBe(fixed)
+  await invoke(box.root, text, target, options, "edit", anchored)
+  expect(approvals).toEqual(["edit", "edit"])
+  expect(await readFile(target, "utf8")).toBe(anchored.newString)
+})
+
 test("JavaScript checks respect CommonJS wrappers, existing incomplete source and project syntax", () => {
   for (const ext of ["js", "cjs"]) expect(() => checkSyntax("entry." + ext, "", "if (disabled) return")).not.toThrow()
   expect(() => checkSyntax("entry.js", "export {}", "export {}; return 1")).toThrow(/outside of function/)

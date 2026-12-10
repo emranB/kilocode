@@ -1,10 +1,29 @@
+import type { Node } from "web-tree-sitter"
 import { loadRequiredLanguageParsers } from "@kilocode/kilo-indexing/tree-sitter"
 
-// A snippet consisting solely of an existing C function is an exact range
-// edit when the checked module has other definitions and project includes.
+function unmatchedTopLevelBrace(before: Node, after: Node, source: string, proposal: string) {
+  const errors = after.namedChildren.filter(node => node?.hasError)
+  const error = errors[0]
+  if (errors.length !== 1 || !error?.isError || error.childCount !== 1 || error.child(0)?.type !== "}") return
+
+  // Branches, substituted tokens and line splices can change delimiter pairing.
+  const directives = (text: string) => text.split(/\r?\n/).filter(line => /^\s*(?:#|%:|\?\?=)/.test(line))
+  const headers = directives(proposal)
+  if (/\\\r?\n/.test(proposal) || headers.some(line => !/^\s*#\s*include\s*[<"]/.test(line)) ||
+      headers.join("\n") !== directives(source).join("\n")) return
+
+  // A standalone call or identifier from an included header may expand to a block boundary.
+  const statements = (root: Node) => root.descendantsOfType("expression_statement")
+    .map(node => node?.namedChild(0))
+    .filter(node => node?.type === "identifier" || node?.type === "call_expression")
+    .map(node => node!.text)
+    .join("\n")
+  if (statements(before) === statements(after)) return error.startPosition
+}
+
+// Inspect parsed source without invoking the project compiler or preprocessor.
 export async function inspectCModule(file: string, source: string, proposal: string) {
-  if (!file.endsWith(".c") || !/^\s*#\s*include\s*"/m.test(source) ||
-      source.length > 131072 || proposal.length > 131072) return
+  if (!file.endsWith(".c") || source.length > 131072 || proposal.length > 131072) return
   const language = (await loadRequiredLanguageParsers([file])).c
   if (!language) return
   const before = language.parser.parse(source)
@@ -12,13 +31,15 @@ export async function inspectCModule(file: string, source: string, proposal: str
   try {
     if (!before || !after || before.rootNode.hasError) return
     if (after.rootNode.hasError) {
-      if (/^\s*#\s*(?:if|else|elif)\b/m.test(proposal)) return
+      const extra = unmatchedTopLevelBrace(before.rootNode, after.rootNode, source, proposal)
+      if (extra) return { kind: "extraClose" as const, line: extra.row + 1, column: extra.column + 1 }
+      if (!/^\s*#\s*include\s*"/m.test(source) || /^\s*#\s*(?:if|ifdef|ifndef|else|elif)\b/m.test(proposal)) return
       const opening = after.rootNode.descendantsOfType("{").length
       const closing = after.rootNode.descendantsOfType("}").filter(node => node && !node.isMissing).length
       if (opening > closing) return {kind:"incomplete" as const}
       return
     }
-    if (/^\s*#/m.test(proposal)) return
+    if (!/^\s*#\s*include\s*"/m.test(source) || /^\s*#/m.test(proposal)) return
     const nodes = after.rootNode.namedChildren.filter(node => node && node.type !== "comment")
     const next = nodes.length === 1 && nodes[0]?.type === "function_definition" ? nodes[0] : undefined
     const name = next?.childForFieldName("declarator")?.descendantsOfType("identifier")[0]?.text

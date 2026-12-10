@@ -383,6 +383,19 @@ test("a truncated generated C module keeps its previous parseable source", async
   expect(await inspectCModule("units.c",src,src + "#if ENABLED\nint extra() {\n#endif")).toBeUndefined()
 })
 
+test("C closing-brace evidence excludes preprocessing, quoted tokens and existing parse failures", async () => {
+  const source = '#include "blocks.h"\r\nint shade(int n) { return n; }\r\n'
+  const prefix = '#include "blocks.h"\n'
+  const inspect = (next: string, previous = source) => inspectCModule("shade.c", previous, next)
+  expect(await inspect(source + "}\r\n")).toEqual({ kind: "extraClose", line: 3, column: 1 })
+  expect(await inspect(source.replace("return n;", "/* } */ const char *s = \"} {\"; return s[0] + n;"))).toBeUndefined()
+  expect(await inspect(prefix + "#ifdef LOCAL\nint shade(int n) {\n#else\nint shade(int n) {\n#endif\nreturn n;\n}")).toBeUndefined()
+  expect(await inspect(prefix + "#define ENTER() {\nint shade(int n) { ENTER(); return n; } }")).toBeUndefined()
+  expect(await inspect(prefix + "int shade(int n) { enter_scope(); return n; } }")).toBeUndefined()
+  expect(await inspect(source.replace('"blocks.h"', '"alternate.h"') + "}")).toBeUndefined()
+  expect(await inspect(source, source + "}")).toBeUndefined()
+})
+
 test("exact patch anchors preserve whitespace and distinguish repeated statements", () => {
   const text = "if invalid:\n    stop()\nif stale:\n    stop()\n"
   expect(exactSourceAnchors(text)).toContain("if stale:\n    stop()")

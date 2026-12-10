@@ -3532,7 +3532,7 @@ export const layer = Layer.effect(
               }
               const rejected = parts.findLast(p => p.type === "tool" && ["edit", "edit_lines", "write"].includes(p.tool) &&
                 p.state.status === "error" && !p.state.metadata?.permissionDecision &&
-                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed change would break (?:JavaScript|JSX) in|Proposed complete Python source contains only|Proposed C source ends before|Proposed write contains only)/i.test(p.state.error))
+                /(?:invalid arguments|Read the intended lines|Could not find oldString|Found multiple matches|Proposed change introduces a Python syntax error|Proposed change would break (?:JavaScript|JSX|C) in|Proposed complete Python source contains only|Proposed C source ends before|Proposed write contains only)/i.test(p.state.error))
               if (rejected?.type === "tool" && rejected.state.status === "error" && typeof rejected.state.input.filePath === "string") {
                 const target = path.resolve(ctx.directory, rejected.state.input.filePath)
                 const relative = path.relative(ctx.directory, target)

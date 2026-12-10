@@ -383,7 +383,7 @@ export function rejectedSyntaxLine(file: string, diagnostic: string) {
   if (diagnostic.startsWith(python)) {
     location = / at line (\d+)(?:\.|$)/.exec(diagnostic.slice(python.length))
   } else {
-    const prefix = ["JavaScript", "JSX"].map(language => "Proposed change would break " + language + " in " + file + ": ")
+    const prefix = ["JavaScript", "JSX", "C"].map(language => "Proposed change would break " + language + " in " + file + ": ")
       .find(prefix => diagnostic.startsWith(prefix))
     if (prefix) location = /\((\d+):\d+\) The file was not changed\./.exec(diagnostic.slice(prefix.length))
   }
