@@ -1,5 +1,5 @@
 import { nativePublicApi, nativeFunctionScope, nativeBodyAlternatives, type NativeFunctionScope } from "@/kilocode/sovereign/module-fragment"
-import { candidateDiagnostic, comparisonFeedback, type CheckedComparison, improvedPublicCandidate, registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
+import { candidateChange, candidateDiagnostic, checkedSourceKey, checkedProposalMessage, validationFeedback, type EditValidation, type CheckedComparison, type CheckedTrace, improvedPublicCandidate, registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check" // kilocode_change
 import { receipt } from "@/kilocode/session/local-read" // kilocode_change
 import { intent, readable, removal } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
@@ -1754,12 +1754,12 @@ export const layer = Layer.effect(
       let supplementalProof: {tree:string;sqliteSchema?:SqliteSchemaPlan;instrumentation?:"undefined-behavior";passed:string[];failures?:string[];locations?:PublicUnitLocations;returnAssertion?:{file:string;line:number;receipt:string}} | undefined
       const returnProbes = new Set<string>()
       let observedReturn: {tree: string; file: string; sha: string; caller: string; assertion: number; line: number} | undefined
-      const tracedBranches = new Map<string,Set<number>>()
+      const tracedBranches = new Map<string, CheckedTrace>()
       const nativeApis = new Map<string,Awaited<ReturnType<typeof nativePublicApi>>>()
       let nativeFailure: {tree:string;file:string;source:string;sites:ReadonlySet<number>;scope?:NativeFunctionScope} | undefined
       let privateCheck: {token:string;tree:string;file:string;sha:string;source:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
       const privateChecks = new Map<string,number>()
-      let lastComparison: CheckedComparison | undefined
+      const comparisonsBySource = new Map<string, CheckedComparison>() // kilocode_change
       const privateSources = new Map<string,Set<string>>()
       let comparisons = 0
       let proposedFrom: {tree:string;file:string;source:string} | undefined
@@ -1773,11 +1773,11 @@ export const layer = Layer.effect(
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
-      const bestPublic = new Map<string, {cases?:string[]; locations?:PublicUnitLocations; cComparisons?:CComparisonTrace; runtime:boolean; baselinePassed:boolean; supplemental?:string[]; source:string; tree:string}>()
+      const bestPublic = new Map<string, {cases?:string[]; locations?:PublicUnitLocations; cComparisons?:CComparisonTrace; runtime:boolean; baselinePassed:boolean; supplemental?:string[]; source:string; sha:string; tree:string}>()
       const previousContractFailure = new Map<string,{tree:string; key:string}>()
       const checkedSourceLineage = new Map<string,string>()
       let rejectedSources = rejectedRepairs() // kilocode_change
-      let editValidation: { file: string; tree: string; hash: string; reasons: string[] } | undefined
+      let editValidation: EditValidation | undefined
       const sourceDiagnoses = new Map<string, ReturnType<typeof checkedDiagnosis>>()
       let repairScope = repairLocations()
       let retryWorkflow: string | undefined
@@ -2829,7 +2829,10 @@ export const layer = Layer.effect(
             const workflow = JSON.stringify([lastUser.id, allowedTest])
             if (workflow !== retryWorkflow) {
               retryWorkflow = workflow
-              rejectedSources = rejectedRepairs()
+              tracedBranches.clear()
+              comparisonsBySource.clear()
+              rejectedSources = rejectedRepairs() // kilocode_change
+              editValidation = undefined
               repairScope = repairLocations()
               invalidSources = parserRejections()
               observeAssertions = publicAssertionHistory()
@@ -2925,7 +2928,12 @@ export const layer = Layer.effect(
           const rewriteGuidance = rewrite && "Use the native write tool to replace the ENTIRE file " + rewrite +
             ". Provide complete source including imports, entry points and unchanged definitions. Implement all requested behavior and preserve the public interface. Review your solution against each requirement and test before submitting."
           const attempt = rewrite ? checkedProposals.get(rewrite) ?? 0 : 0
-          const rejectedSource = rewrite && checkedTree ? rejectedSources.get(checkedTree + rewrite) : undefined
+          const proposalTree = rewrite && checkedTree
+            ? yield* snapshots.track({sessionID, messageID: msg.id, snapshotInitialization: "wait"}) : undefined
+          const proposalKey = rewrite && proposalTree && proposalTree === checkedTree && repairContext?.sourceHash
+            ? checkedSourceKey(proposalTree, rewrite, repairContext.sourceHash) : undefined
+          const rejectedSource = proposalKey ? rejectedSources.get(proposalKey) ??
+            (comparisonsBySource.has(proposalKey) ? "The checked alternatives did not improve the public result." : undefined) : undefined
           const patchCurrent = !!rejectedSource || attempt % 3 === 1
           const checkedCurrent = rewrite && !patchCurrent && hasCheckedComparisons(
             bestPublic.get(rewrite), checkedTree, allowedTest, immutableInputs, repairContext?.sourceHash,
@@ -3136,7 +3144,7 @@ export const layer = Layer.effect(
           if (localWrite || (rewrite && checkedWrite?.filePath !== rewrite)) checkedWrite = undefined
           if (!localComparison && !localWrite && rewrite && focusedInput && repairContext?.source !== undefined && tools.write) {
             const current = yield* Effect.promise(() => captureFile(ctx.directory, path.relative(ctx.directory, rewrite), false).catch(() => undefined))
-            if (current?.file && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
+            if (current?.file && (!repairContext.sourceHash || current.file.sha === repairContext.sourceHash) && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
               if (/\.(?:cc|cpp|cxx)$/i.test(rewrite) && immutableInputs && !nativeApis.has(rewrite)) {
                 const relative = path.relative(ctx.directory,rewrite)
                 const api = yield* Effect.promise(() => nativePublicApi(relative,repairContext.original ?? current.content!,immutableInputs,async name => {
@@ -3196,9 +3204,11 @@ export const layer = Layer.effect(
                 return "continue" as const
               }
               const diagnosis = sourceDiagnoses.get(diagnosisKey)
-              const proof = supplementalProof?.tree === checkedTree ? supplementalProof : undefined
-              const traced = checkedTree && tracedBranches.get(checkedTree+rewrite) || undefined
-              const branchExits = missingException && diagnosis?.lines.length ? conditionalPythonExits(current.content!,diagnosis.lines,traced) : undefined
+              const proof = proposalTree === checkedTree && supplementalProof?.tree === proposalTree ? supplementalProof : undefined
+              const currentKey = proposalTree ? checkedSourceKey(proposalTree, rewrite, current.file.sha) : undefined
+              const traced = currentKey && proposalTree === checkedTree
+                ? tracedBranches.get(currentKey) : undefined
+              const branchExits = missingException && diagnosis?.lines.length ? conditionalPythonExits(current.content!,diagnosis.lines,traced?.lines) : undefined
               const repeat = !!trace || !!rejectedSource || attempt>=3 || !!branchExits
               const diagnosisFocus = proof?.failures && diagnosis?.lines.length ? new Set(diagnosis.lines.flatMap(line=>[line-1,line,line+1])) : undefined
               const canCompare = !!(repeat && proof && immutableInputs && allowedTest && comparisons < 4 && (privateChecks.get(proof.tree) ?? 0)<2)
@@ -3219,13 +3229,13 @@ export const layer = Layer.effect(
                 sourceFile:path.relative(ctx.directory,rewrite),earlierAssertions,requiredSignature:bodyComparison.signature,publicRequirements:repairContext.documents,publicApi:nativeApi,
                 publicFailure:normalizedCheck?.split("\n").slice(0,4).join("\n"),
                 instruction:"Independently implement this function from the immutable requirements, declarations and helper definitions. Give up to three distinct complete function bodies enclosed in braces, with no surrounding explanation. Preserve the declared signature."})
-              const anchorInput = (anchors || suggested) && JSON.stringify({request:taskText,publicReferences:repairContext.context,
-                file:path.relative(ctx.directory,rewrite),earlierAssertions,suggestedStatements:suggested,currentSource:suggested ? numbered : traced && branchExits ? checkedSourceWindow(lines,branchExits) : observedSource,executedConditionalExits:traced && branchExits ? [...branchExits] : undefined,latestPublicCheck:normalizedCheck,diagnosis,requiredFailure:expectedFailure,reportedSourceLine:fault,documentedCases:cases,
-                lastRejected:rejectedSource || undefined,comparison:comparison ? "Supply two or three distinct candidate repairs for this same observed source. Each alternative is a complete independent set of exact before/after edits. Each must satisfy every documented example. The host tests each on a disposable copy. Include a genuinely different strategy if the preceding edit failed. Retain any guard lines copied into the before text to distinguish repeated statements. Read input data from the caller; never insert literal test fixtures into the implementation." : undefined,instruction:suggested ? "The earlier proposal restricted edits to the suggested statements. The public check remains unresolved. Copy exact, unique before strings from anywhere in the current file and correct cooperating locations together if needed." : "Select the exact existing statement that causes this observed failure. Its before text must be one of the supplied source anchors. Replace it with the smallest working change. Keep indentation and retain any needed neighboring context."})
+              const anchorInput = (anchors || suggested) && {request:taskText,publicReferences:repairContext.context,
+                file:path.relative(ctx.directory,rewrite),earlierAssertions,suggestedStatements:suggested,currentSource:suggested ? numbered : traced && branchExits ? checkedSourceWindow(lines,branchExits) : observedSource,latestPublicCheck:normalizedCheck,diagnosis,requiredFailure:expectedFailure,reportedSourceLine:fault,documentedCases:cases,
+                lastRejected:rejectedSource || undefined,comparison:comparison ? "Supply two or three distinct candidate repairs for this same observed source. Each alternative is a complete independent set of exact before/after edits. Each must satisfy every documented example. The host tests each on a disposable copy. Include a genuinely different strategy if the preceding edit failed. Retain any guard lines copied into the before text to distinguish repeated statements. Read input data from the caller; never insert literal test fixtures into the implementation." : undefined,instruction:suggested ? "The earlier proposal restricted edits to the suggested statements. The public check remains unresolved. Copy exact, unique before strings from anywhere in the current file and correct cooperating locations together if needed." : "Select the exact existing statement that causes this observed failure. Its before text must be one of the supplied source anchors. Replace it with the smallest working change. Keep indentation and retain any needed neighboring context."}
               const localRegions = chooseRegions || (!completeCandidate && !draft && !anchors && !suggested && !rejectedSource && (diagnosis || fault) && (hasCandidate || !attempt))
-              const regionInput = localRegions ? JSON.stringify({request:taskText,publicReferences:repairContext.context,
+              const regionInput = localRegions ? {request:taskText,publicReferences:repairContext.context,
                 file:path.relative(ctx.directory,rewrite),source:numbered,earlierAssertions,lastRejected:rejectedSource || undefined,locationChoice:chooseRegions ? "The previous restricted proposal did not complete the repair. Reconsider its diagnosis against the entire numbered file. You may select any permitted source region, including multiple cooperating locations." : undefined,requiredFailure:expectedFailure,universalValidation:validation,latestPublicCheck:normalizedCheck,diagnosis,reportedSourceLine:fault,
-                instruction:(!hasCandidate ? "Implement the incomplete source at its current location. Preserve the working functions and public entry points around it. " : "") + "Address the current failures and account for last-observed assertions whose current outcomes are unknown. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."}) : undefined
+                instruction:(!hasCandidate ? "Implement the incomplete source at its current location. Preserve the working functions and public entry points around it. " : "") + "Address the current failures and account for last-observed assertions whose current outcomes are unknown. Do not copy adjacent statements outside your chosen region. Inspect the surrounding code for repeated side effects or missing control flow. Return one to four disjoint regions of the numbered editable source, with inclusive startLine, endLine and exact replacement sourceCode. Empty replacement deletes those lines. Preserve behavior already exercised successfully. Also satisfy the relevant original documented requirements."} : undefined
               const strongest = completeCandidate ? bestPublic.get(rewrite) : undefined
               const completeInput = completeCandidate && (nativeApi?.incomplete ? JSON.stringify({request:taskText,
                 publicRequirements:repairContext.documents,publicApi:nativeApi,earlierAssertions,originalInterface:repairContext.original,
@@ -3239,24 +3249,23 @@ export const layer = Layer.effect(
               checkedProposals.set(rewrite, attempt + 1)
               const existingDiagnosis = rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : ""
               const proposalInput = pythonInput ?? bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + existingDiagnosis))
-              const previousComparison = comparison ? comparisonFeedback(lastComparison, checkedTree, rewrite, current.file.sha) : ""
-              const rangeGuidance = rejectedSource === rangeDeletionAdvice && !proposalInput.includes(rangeDeletionAdvice)
+              const rangeGuidance = rejectedSource === rangeDeletionAdvice && typeof proposalInput === "string" && !proposalInput.includes(rangeDeletionAdvice)
                 ? "\n" + rangeDeletionAdvice
                 : ""
               const latestRejection = !completeCandidate && !comparison && !draft && invalidSources.latest(rewrite, current.file.sha)
               const feedback = latestRejection
                 ? "\nA native write rejected an earlier proposal on this exact base file. Correct the reported source error.\n" + JSON.stringify(latestRejection)
                 : ""
-              const validationFeedback = editValidation?.file === rewrite && editValidation.tree === checkedTree &&
-                editValidation.hash === current.file.sha ? "\nValidation of the previous exact edits against this original file " + current.file.sha +
-                ". Every before string must match the same original source. Each alternative is atomic.\n" + editValidation.reasons.join("\n") : ""
-              if (validationFeedback) editValidation = undefined
+              const validationMessage = validationFeedback(editValidation, proposalTree, rewrite, current.file.sha)
+              if (validationMessage) editValidation = undefined
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: rejectedSources.messages(ctx.directory, checkedTree && checkedTree + rewrite, proposalInput + (priorRepair ? "\n" + priorRepair : "") + rangeGuidance + feedback + validationFeedback + previousComparison +
-                  (observedReturn?.tree === checkedTree && observedReturn?.file === rewrite && observedReturn.sha === current.file.sha
+                messages: [checkedProposalMessage(ctx.directory, proposalInput,
+                  (priorRepair ? "\n" + priorRepair : "") + rangeGuidance + feedback + validationMessage +
+                  (observedReturn?.tree === proposalTree && observedReturn?.file === rewrite && observedReturn.sha === current.file.sha
                     ? "\nA confined replay of the original failed assertion at " + observedReturn.caller + ":" + observedReturn.assertion +
-                      " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + " on source revision " + observedReturn.sha + "." : "")),
+                      " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + " on source revision " + observedReturn.sha + "." : ""),
+                  {tree: proposalTree, file: rewrite, sha: current.file.sha, comparison: currentKey ? comparisonsBySource.get(currentKey) : undefined, trace: traced, exits: branchExits}, rejectedSources)],
                 scopedEditSchema: bodyComparison || pythonScope ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.repair.lines) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(exactEdit, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -3274,7 +3283,7 @@ export const layer = Layer.effect(
                   (pythonScope ? (yield* Effect.promise(() => pythonBodyAlternatives(current.content!,pythonScope,visibleText(parts),seen))).filter(content => !previouslyRejected(content)) :
                    bodyComparison ? (yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen))).filter(content => !previouslyRejected(content)) :
                     distinctPatches(visibleText(parts),current.content!,anchors,seen,reason => issues.push(reason),previouslyRejected)) : []
-                if (issues.length) editValidation = { file: rewrite, tree: proof.tree, hash: current.file.sha, reasons: issues }
+                if (issues.length) editValidation = { file: rewrite, tree: proof.tree, sha: current.file.sha, reasons: issues }
                 for (const source of contents) seen.add(source)
                 const relative = path.relative(ctx.directory,rewrite)
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
@@ -3287,7 +3296,7 @@ export const layer = Layer.effect(
                   privateCheck={token,tree:proof.tree,file:rewrite,sha:current.file.sha,source:current.content!,contents,proof}
                   actionRetry="Evaluate the scoped source alternatives on copies before publishing a change."
                 } else {
-                  rejectedSources.set(proof.tree+rewrite,"The last proposed alternatives included no new applicable change. Select different source replacements.")
+                  rejectedSources.set(checkedSourceKey(proof.tree, rewrite, current.file.sha),"The last proposed alternatives included no new applicable change. Select different source replacements.")
                   const route=yield* parentRepairRoute(lastUser.model)
                   route.fail("duplicate private candidate set at "+proof.tree)
                   actionRetry="Generate a different repair for the observed failure."
@@ -3297,7 +3306,7 @@ export const layer = Layer.effect(
               const editIssues: string[] = []
               let rangeIssue: string | undefined
               const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? correctDraft(draft.text, visibleText(parts), draft.repair.lines) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite, reason => { rangeIssue = reason }) : checkedProposalContent(visibleText(parts), current.content!, exactEdit, reason => editIssues.push(reason))
-              if (checkedTree && editIssues.length) editValidation = { file: rewrite, tree: checkedTree, hash: current.file.sha, reasons: editIssues }
+              if (proposalTree && editIssues.length) editValidation = { file: rewrite, tree: proposalTree, sha: current.file.sha, reasons: editIssues }
               const previousSyntaxError = content && invalidSources.get(rewrite, current.file.sha, content)
               const previousFailure = previousSyntaxError || (content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content])))
               if (answer !== "compact" && handle.message.finish === "stop" && content && !previousFailure) {
@@ -3305,13 +3314,13 @@ export const layer = Layer.effect(
                 checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
                 return "continue" as const
               }
-              if (checkedTree && rangeIssue) {
-                rejectedSources.set(checkedTree + rewrite, rangeIssue)
-              } else if (checkedTree && editIssues.length) {
-                rejectedSources.set(checkedTree + rewrite, "The previous exact edits failed validation on this source.")
-              } else if (checkedTree && (!draft || previousSyntaxError)) {
+              if (currentKey && rangeIssue) {
+                rejectedSources.set(currentKey, rangeIssue)
+              } else if (currentKey && editIssues.length) {
+                rejectedSources.set(currentKey, "The previous exact edits failed validation on this source.")
+              } else if (currentKey && (!draft || previousSyntaxError)) {
                 const response = visibleText(parts).slice(0,1200)
-                rejectedSources.set(checkedTree + rewrite, (previousSyntaxError ? "The native parser already rejected exactly this source on the current file. Write a different proposal. " + previousSyntaxError + " " : previousFailure ? "The proposed source already failed this public workflow. Its actual check result was: " + previousFailure + ". Choose a different repair. " :
+                rejectedSources.set(currentKey, (previousSyntaxError ? "The native parser already rejected exactly this source on the current file. Write a different proposal. " + previousSyntaxError + " " : previousFailure ? "The proposed source already failed this public workflow. Its actual check result was: " + previousFailure + ". Choose a different repair. " :
                   "The last response produced no applicable source change. ") +
                   "Choose a distinct applicable change to the current source. Previous response: " + response)
               }
@@ -3457,8 +3466,14 @@ export const layer = Layer.effect(
             const rows=(receipt.state.metadata.candidateResults as CandidateCheckResult[]).filter(row=>
               Number.isInteger(row.index) && row.index>=0 && row.index<offer.contents.length)
             const traceLines=receipt.state.metadata.executedSourceLines
-            if (Array.isArray(traceLines) && traceLines.length && traceLines.length<=256 && traceLines.every(line=>Number.isInteger(line) && line>0 && line<=16384))
-              tracedBranches.set(offer.tree+offer.file,new Set(traceLines))
+            if (rows.length && rows.every(row => row.original.exit !== 0) &&
+                Array.isArray(traceLines) && traceLines.length && traceLines.length <= 256) {
+              const limit = Math.min(16384, offer.source.replace(/\n$/, "").split("\n").length)
+              if (traceLines.every(line => Number.isInteger(line) && line > 0 && line <= limit))
+                tracedBranches.set(checkedSourceKey(offer.tree, offer.file, offer.sha), {
+                  tree: offer.tree, file: offer.file, sha: offer.sha, lines: new Set(traceLines), receipt: receipt.callID,
+                })
+            }
             const observation = receipt.state.metadata.returnObservation
             const caller = offer.proof.returnAssertion
             if (caller && observation?.caller === caller.file && observation.line === caller.line &&
@@ -3484,13 +3499,12 @@ export const layer = Layer.effect(
               actionRetry="Request the normal write approval for a privately checked improvement, then rerun the public checks on the workspace."
             } else {
               const evidence=rows.map(row=>{
-                const failed=row.original.exit===0 && row.supplemental ? row.supplemental : row.original
-                const diagnostic=candidateDiagnostic(ctx.directory,failed)
-                failedProposals.set(JSON.stringify([offer.tree,offer.file,offer.contents[row.index]]),diagnostic)
-                return JSON.stringify({candidate:row.index+1,change:changedPublicStatements(offer.source,offer.contents[row.index]),diagnostic,fullOutput:failed.outputPath})
+                const entry = candidateChange(ctx.directory, offer, row, receipt.callID)
+                failedProposals.set(JSON.stringify([offer.tree,offer.file,offer.contents[row.index]]),entry.diagnostic)
+                return JSON.stringify(entry)
               }).join("\n")
-              lastComparison = {tree: offer.tree, file: offer.file, sha: offer.sha, evidence}
-              rejectedSources.set(offer.tree+offer.file,evidence)
+              const key = checkedSourceKey(offer.tree, offer.file, offer.sha)
+              comparisonsBySource.set(key, {tree: offer.tree, file: offer.file, sha: offer.sha, evidence})
               const route=yield* parentRepairRoute(lastUser.model)
               route.fail("private alternatives did not improve "+offer.tree)
               actionRetry="The scoped alternatives did not improve verified public behavior. Use the recorded failures for a different repair."
@@ -3620,7 +3634,7 @@ export const layer = Layer.effect(
                             const earlier = previousContractFailure.get(file)
                             if (key && earlier && earlier.tree !== after && earlier.key === key) {
                               const change = latestMutation.state.metadata?.filediff?.patch
-                              rejectedSources.set(after + file, "The previous source edit did not alter this public failure. Check whether the changed statement ran. " +
+                              rejectedSources.set(checkedSourceKey(after, file, candidate.file.sha), "The previous source edit did not alter this public failure. Check whether the changed statement ran. " +
                                 key + (typeof change === "string" ? "\nPrevious change:\n" + change.slice(-1600) : ""))
                             }
                             if (key) previousContractFailure.set(file,{tree:after,key})
@@ -3629,7 +3643,7 @@ export const layer = Layer.effect(
                             const acceptedHere=prior.cases.filter(name=>!failedCases.includes(name))
                             const acceptedBefore=failedCases.filter(name=>!prior.cases!.includes(name))
                             if (acceptedHere.length && acceptedBefore.length) {
-                              rejectedSources.set(after+file,JSON.stringify({
+                              rejectedSources.set(checkedSourceKey(after, file, candidate.file.sha),JSON.stringify({
                                 currentPassed:acceptedHere,alternatePassed:acceptedBefore,
                                 changeFromCurrent:changedPublicStatements(candidate.content!,prior.source),
                                 instruction:"Two real source versions passed different original cases. Compare only the changed code and use the documented input conditions to preserve both sets. Repeating either version loses an observed case."}))
@@ -3646,11 +3660,11 @@ export const layer = Layer.effect(
                             const regression = lostComparison ?? (lostAssertion ? "An original public test that previously reached an assertion now exits earlier with an error." : lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
                               failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
                               "The previous implementation reached a public runtime assertion. This change failed to compile.")
-                            rejectedSources.restored(prior.tree + file, prior.source, candidate.content, regression, checkDiagnostic) // kilocode_change
+                            rejectedSources.restored(checkedSourceKey(prior.tree, file, prior.sha), prior.source, candidate.content, regression, checkDiagnostic) // kilocode_change
                             checkedWrite = {filePath:file,content:prior.source,expectedSourceHash:candidate.file.sha}
                             actionRetry = "Restore the checked source before applying another repair. " + regression
                           } else if (baselinePassed || phase === "runtime" || (failedCases && (!prior?.cases || failedCases.every(name => prior.cases!.includes(name))))) {
-                            bestPublic.set(file,{cases:failedCases,locations,cComparisons,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,tree:after})
+                            bestPublic.set(file,{cases:failedCases,locations,cComparisons,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,sha:candidate.file.sha,tree:after})
                           }
                         } else bestPublic.delete(file)
                       }
@@ -3761,9 +3775,10 @@ export const layer = Layer.effect(
                     Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action === "allow") {
                   const route = yield* parentRepairRoute(lastUser.model)
                   const syntax = localWrite && rejected.callID === localWrite.id && rejectedSyntaxLine(target, rejected.state.error)
-                  if (localWrite && rejected.callID === localWrite.id && localWrite.input.filePath === target)
+                  if (localWrite && rejected.callID === localWrite.id && localWrite.input.filePath === target) {
                     invalidSources.remember(target, localWrite.input.expectedSourceHash, localWrite.input.content, rejected.state.error)
-                  if (localWrite && checkedTree) rejectedSources.set(checkedTree + target, rejected.state.error.slice(0,800))
+                    rejectedSources.set(checkedSourceKey(checkedTree, target, localWrite.input.expectedSourceHash), rejected.state.error.slice(0,800))
+                  }
                   if (syntax && localWrite && rewriteTries === 0 && syntax <= localWrite.input.content.split("\n").length) {
                     rejectedDraft = { file: target, hash: localWrite.input.expectedSourceHash, text: localWrite.input.content,
                       line: syntax, error: rejected.state.error.slice(0, 800) }
