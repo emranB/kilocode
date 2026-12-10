@@ -190,7 +190,7 @@ export function comparisonFeedback(last: CheckedComparison | undefined, tree: st
   return "\nPrevious alternatives checked on this exact source. Each change and result came from the same disposable copy.\n" + last.evidence
 }
 
-export type EditValidation = Checkpoint & {reasons: string[]}
+export type EditValidation = Checkpoint & {reasons: string[]; rejectedAlternatives?: boolean}
 
 export function validationFeedback(last: EditValidation | undefined, tree: string | undefined, file: string, sha: string) {
   if (!last || !matches(last, tree, file, sha)) return ""

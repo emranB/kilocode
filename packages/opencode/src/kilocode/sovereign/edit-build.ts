@@ -561,6 +561,8 @@ export function repairLocations() {
   }
 }
 
+export const unchangedRegionsAdvice = "The proposed regions leave the source unchanged. Select the original lines that need to change and supply different replacement text."
+
 export function checkedRegionContent(source: string, response: string, file?: string, rejected?: (reason: string) => void) {
   let value
   try { value = JSON.parse(response) } catch { return }
@@ -618,7 +620,7 @@ export function checkedRegionContent(source: string, response: string, file?: st
   }
   const next = lines.join("\n")
   if (next === source) {
-    rejected?.("The proposed regions leave the source unchanged. Select the original lines that need to change and supply different replacement text.")
+    rejected?.(unchangedRegionsAdvice)
     return
   }
   if (next.trim() && next.length <= 256000) return next

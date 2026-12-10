@@ -13,7 +13,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
-import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, lostPublicAssertions, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, draftRepairScope, publicCheckRecovery, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, lostPublicAssertions, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, unchangedRegionsAdvice, checkedRegionsSchema, checkedRuntimeLine, draftRepairScope, publicCheckRecovery, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore, revertedGuidance, revertedPatches } from "@/kilocode/sovereign/checked-source" // kilocode_change
@@ -3238,7 +3238,11 @@ export const layer = Layer.effect(
                     current.content!, repairContext.callers, proof?.locations)) : undefined
               const restricted = !completeCandidate && !evidence && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus))
               const proposedAnchors = restricted ? exactSourceAnchors(current.content!,trace ?? fault ?? (traced && branchExits ? branchExits : branchExits ? new Set([...branchExits,...(diagnosisFocus ?? [])]) : diagnosisFocus)) : undefined
-              const {anchors, suggested, chooseRegions} = completeCandidate || evidence || draft || pythonScope ? {anchors: undefined, suggested: undefined, chooseRegions: false} :
+              const validationMessage = validationFeedback(editValidation, proposalTree, rewrite, current.file.sha)
+              // Keep the wider edit queued while the model pages through rejected alternatives.
+              const pendingRegions = !!(evidence && !draft && !completeCandidate && editValidation?.rejectedAlternatives &&
+                validationMessage && repairScope.needsFullSource(rewrite))
+              const {anchors, suggested, chooseRegions} = completeCandidate || evidence || draft || pythonScope ? {anchors: undefined, suggested: undefined, chooseRegions: pendingRegions} :
                 repairScope.next(rewrite, proposedAnchors, !!(canCompare && repeat && nativeScope), diagnosisKey)
               const exactEdit = !!evidence || !!anchors || !!suggested || patchCurrent
               const comparison = !!pythonScope || (canCompare && repeat && !!(anchors?.length || suggested?.length))
@@ -3267,7 +3271,7 @@ export const layer = Layer.effect(
                   verifiedSupplemental:strongest.supplemental,remainingUnitCases:strongest.cases},
                 previousProposal:rejectedSource || undefined,instruction:"The local patch attempts did not yield a working change. Return the complete corrected implementation as sourceCode. Use the original public declarations and the actual public calls. Preserve behavior that passed. Keep the implementation concise and complete; omit explanatory comments."}))
               const existingDiagnosis = rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : ""
-              const freshInput = evidence && !draft && {request: taskText, file: scope.file,
+              const freshInput = evidence && !draft && !chooseRegions && {request: taskText, file: scope.file,
                 savedSource: current.content, publicReferences: repairContext.context, publicFailure: normalizedCheck, lastRejected: rejectedSource,
                 instruction: completeCandidate ? "Return a fresh complete replacement of the saved source." :
                   "Return a fresh atomic set of exact edits against savedSource. Use the read-only drafts as evidence for a distinct correction."}
@@ -3279,7 +3283,6 @@ export const layer = Layer.effect(
               const feedback = latestRejection
                 ? "\nA native write rejected an earlier proposal on this exact base file. Correct the reported source error.\n" + JSON.stringify(latestRejection)
                 : ""
-              const validationMessage = validationFeedback(editValidation, proposalTree, rewrite, current.file.sha)
               const editSchema: JSONSchema7 = bodyComparison || pythonScope
                 ? {type: "object", additionalProperties: false, required: ["bodies"], properties: {
                     bodies: {type: "array", minItems: 1, maxItems: 3, uniqueItems: true, items: {type: "string", minLength: 2, maxLength: 16000}},
@@ -3312,6 +3315,7 @@ export const layer = Layer.effect(
                 reason = "The draft page request was invalid or repeated. The saved source is unchanged."
                 return "break" as const
               }
+              if (pendingRegions) repairScope.next(rewrite, undefined, false, diagnosisKey)
               if (validationMessage) editValidation = undefined
               rejectedDraft = undefined
               checkedProposals.set(rewrite, attempt + 1)
@@ -3335,7 +3339,7 @@ export const layer = Layer.effect(
                       })) : []
                 drafts.remember(scope, handle.message.id, "Atomic validation failed.", fragments)
                 const contents = proposals.filter(source => !drafts.rejects(scope, source))
-                if (issues.length) editValidation = { file: rewrite, tree: proof.tree, sha: current.file.sha, reasons: issues }
+                if (issues.length) editValidation = { file: rewrite, tree: proof.tree, sha: current.file.sha, reasons: issues, rejectedAlternatives: !contents.length }
                 for (const source of contents) seen.add(source)
                 const relative = path.relative(ctx.directory,rewrite)
                 if (contents.length && !immutableInputs[relative] && Permission.evaluate("edit",relative,agent.permission,session.permission ?? []).action==="allow") {
@@ -3359,7 +3363,7 @@ export const layer = Layer.effect(
               let rangeIssue: string | undefined
               const content = completeCandidate ? checkedProposalContent(visibleText(parts),current.content!,false) : draft ? syntaxRepairContent(current.content!, draft, response, draft.repair.lines) : localRegions ? checkedRegionContent(current.content!,visibleText(parts),rewrite, reason => { rangeIssue = reason }) : checkedProposalContent(visibleText(parts), current.content!, exactEdit, reason => editIssues.push(reason))
               if (proposalTree && editIssues.length) editValidation = { file: rewrite, tree: proposalTree, sha: current.file.sha, reasons: editIssues }
-              if (finished && !content && (rangeIssue || editIssues.length))
+              if (finished && !content && rangeIssue !== unchangedRegionsAdvice && (rangeIssue || editIssues.length))
                 drafts.remember(scope, handle.message.id, rangeIssue ?? editIssues.join("\n"), rejectedFragments(current.content!, response, rewrite))
               const replayedDraft = content && drafts.rejects(scope, content)
               const previousSyntaxError = content && invalidSources.get(rewrite, current.file.sha, content, checkedTree)
