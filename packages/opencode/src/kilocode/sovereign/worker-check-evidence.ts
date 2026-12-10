@@ -43,9 +43,11 @@ const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 // Count top-level numbered TAP passes while sealing the output. A block can
 // split the number, the directive, or the word boundary following SKIP / TODO.
 function tapCounter() {
-  const ordinals = new Set<number>()
-  // "ok ", up to 16 safe-integer digits, and the delimiter after the number.
-  const prefixLength = 20
+  const results = new Map<number, boolean>()
+  // A TAP producer may put its plan before or after the result lines.
+  let planEnd = Infinity
+  // "not ok ", up to 16 safe-integer digits, and the delimiter after the number.
+  const prefixLength = 24
   let header = ""
   let tail = ""
   let excluded = false
@@ -54,27 +56,37 @@ function tapCounter() {
     for (const [index, line] of lines.entries()) {
       const end = index < lines.length - 1 || eof
       if (header.length < prefixLength) header += line.slice(0, prefixLength - header.length)
-      const result = /^ok (\d{1,16})(?:\s|$)/.exec(header)
-      if (result && !excluded) {
+      const result = /^(ok|not ok) (\d{1,16})(?:\s|$)/.exec(header)
+      if (result?.[1] === "ok" && !excluded) {
         // Normalize spacing so even a directive split after arbitrary whitespace
         // fits in the suffix " # skip". A block ending in "skip" may say "skipper".
         const label = (tail + line + (end ? " " : "")).replace(/\s+/g, " ")
         excluded = / # ?(?:skip|todo)(?=\W)/i.test(label)
         tail = label.slice(-7)
-        if (end && !excluded) {
-          // Direct checks share stdout with the application. Replaying a result
-          // (even with a different label) is still evidence for the same slot.
-          const ordinal = Number(result[1])
-          if (Number.isSafeInteger(ordinal) && ordinal > 0) ordinals.add(ordinal)
-        }
       }
       if (end) {
+        const plan = /^1\.\.(\d{1,16})(?:\s|$)/.exec(header)
+        if (plan) planEnd = Math.min(planEnd, Number(plan[1]))
+        if (result) {
+          const ordinal = Number(result[2])
+          if (Number.isSafeInteger(ordinal) && ordinal > 0 && ordinal <= planEnd) {
+            // Application output can repeat a slot. A failure or directive for
+            // that slot rules it out, regardless of the order of the records.
+            const passed = result[1] === "ok" && !excluded
+            results.set(ordinal, passed && results.get(ordinal) !== false)
+          }
+        }
         header = ""
         tail = ""
         excluded = false
       }
     }
-    return ordinals.size
+    if (!eof) return 0
+    let passes = 0
+    for (const [ordinal, passed] of results) {
+      if (passed && ordinal <= planEnd) passes++
+    }
+    return passes
   }
 }
 

@@ -100,6 +100,7 @@ test
     "varying runtime messages",
     "passing subtests from a direct Node script",
     "replayed passing TAP record",
+    "passing TAP record outside the plan",
     "additional passing subtest with a duplicate label",
     "renamed duplicate passing subtest",
     "shorter TAP comment with unchanged results",
@@ -123,7 +124,8 @@ test
   const longComment = scenario === "additional passing subtest after a long TAP comment"
   const duplicate = scenario === "additional passing subtest with a duplicate label"
   const replayed = scenario === "replayed passing TAP record"
-  const directScript = replayed || duplicate || renamed || shortened || longComment || scenario === "passing subtests from a direct Node script"
+  const extraRecord = scenario === "passing TAP record outside the plan" ? "ok 3 - sample" : replayed ? "ok 1 - available" : undefined
+  const directScript = !!extraRecord || duplicate || renamed || shortened || longComment || scenario === "passing subtests from a direct Node script"
   const expression = scenario === "whole-file repair after a rejected expression"
   const twoFiles = expression || scenario === "independent retry changes one of two files"
   const checkedFile = expression ? "caption.mjs" : "level.mjs"
@@ -140,10 +142,10 @@ test
     '  console.log("not ok 3 - complete")',
     '  process.exitCode = 1',
     '})',
-  ].join("\n") : replayed ? [
+  ].join("\n") : extraRecord ? [
     'import("./level.mjs").then(({ level }) => {',
     '  console.log("TAP version 13\\n1..2\\nok 1 - available\\nnot ok 2 - complete")',
-    '  if (level === 1) console.log("ok 1 - available")',
+    `  if (level === 1) console.log(${JSON.stringify(extraRecord)})`,
     '  process.exitCode = 1',
     '})',
   ].join("\n") : renamed ? [
@@ -519,7 +521,7 @@ test
           expect(await readFile(path.join(project.root, sibling), "utf8")).toBe(draftLabel)
           return
         }
-        if (renamed || shortened || replayed) {
+        if (renamed || shortened || extraRecord) {
           const progress = events.find(row => row.phase === "continuation-evidence")
           expect(last.metadata.parallel.checkpoint).toBe(first.metadata.parallel.checkpoint)
           expect(events.some(row => row.phase === "branch-check" && row.candidate === revision(1))).toBe(true)
@@ -531,19 +533,21 @@ test
             expect(after.diagnostic).toContain("ok 2 - intermediate")
             expect(await readFile(before.outputPath, "utf8")).toContain("\nok 2 - intermediate\n")
           }
-          if (replayed) {
+          if (extraRecord) {
             const before = initial.find(row => row.phase === "branch-check" && row.candidate === revision(0))
             const after = events.find(row => row.phase === "branch-check" && row.candidate === revision(1))
             const output = await readFile(before.outputPath, "utf8")
-            expect(await readFile(after.outputPath, "utf8")).toBe(output + "ok 1 - available\n")
+            expect(await readFile(after.outputPath, "utf8")).toBe(output + extraRecord + "\n")
             expect(before.passingSubtests).toBe(1)
             expect(after.passingSubtests).toBe(1)
           }
           expect(initial.find(row => row.phase === "continuation-evidence").newlyPassed).toContain(
-            JSON.stringify(["level", "node checks.cjs", "passing subtests", replayed ? 1 : 2]))
+            JSON.stringify(["level", "node checks.cjs", "passing subtests", extraRecord ? 1 : 2]))
           expect(progress.newlyPassed).toEqual([])
           expect(last.metadata.parallel.resumable).toBe(false)
+          const dispatched = captures.length
           expect((await Effect.runPromise(resume())).metadata.parallel.receipt).toBe(last.metadata.parallel.receipt)
+          expect(captures).toHaveLength(dispatched)
           return
         }
         if (directScript) {

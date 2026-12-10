@@ -32,6 +32,20 @@ test("sealed TAP counts identify a split ordinal across repeated and relabeled r
   expect(saved.row[checkOutputSeal].passingSubtests).toBe(2)
 })
 
+test("a trailing top-level TAP plan bounds the count across a block boundary", async () => {
+  const results = "ok 1 - sample\nnot ok 2 - failed\nok 3 - outside\n    1..0\n#"
+  const prefix = results.padEnd(8192 - "\n1..".length, ".")
+  await using saved = await artifact(prefix + "\n1..2\r\n")
+  expect(saved.row[checkOutputSeal].passingSubtests).toBe(1)
+})
+
+test("a repeated TAP slot with a failure, skip or todo cannot contribute a pass", async () => {
+  await using saved = await artifact([
+    "1..4", "ok 1", "not ok 2", "ok 2", "ok 3", "ok 3 # SKIP", "ok 4 # TODO", "ok 4",
+  ].join("\n"))
+  expect(saved.row[checkOutputSeal].passingSubtests).toBe(1)
+})
+
 test("check pages reconstruct a long UTF-8 receipt through EOF with the rejected revision on every page", async () => {
   const content = "x".repeat(2047) + "🍃".repeat(6200) + "\nnot ok 2 - changed result\n"
   await using saved = await artifact(content)
