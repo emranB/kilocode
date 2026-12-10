@@ -1,5 +1,5 @@
 import { nativeExceptionLines, publicEqualAssertion, publicUnitEvidence, tracedPublicLines, unmetPublicExceptions } from "./edit-build"
-import { candidateDiagnostic, claimCandidateCheck, evaluateCandidateCheck, improvedPublicCandidate } from "./candidate-check"
+import { candidateDiagnostic, claimCandidateCheck, evaluateCandidateCheck, improvedPublicCandidate, type PublicReturnObservation } from "./candidate-check"
 import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
@@ -438,7 +438,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
           }
           return {rows,outputPath,executed}
         })
-        let returnSite: number | undefined
+        let returnObservation: PublicReturnObservation | undefined
         if (assertion && module && originalUnit && results.rows.length && results.rows.every(row => row.original.exit !== 0) &&
             !improvedPublicCandidate(root, immutable, results.rows, originalUnit.failures, originalUnit.locations)) {
           const traceReturn = {file: plan.file, line: assertion.line, callerHash: immutable[assertion.file], sourceHash: plan.baseHash}
@@ -452,7 +452,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
               return error instanceof Permission.RejectedError || error instanceof Permission.DeniedError ||
                 error instanceof Permission.CorrectedError ? Effect.succeed(false) : Effect.failCause(cause)
             }))
-          if (approved) returnSite = yield* Effect.promise(async signal => {
+          if (approved) returnObservation = yield* Effect.promise(async signal => {
             const active = AbortSignal.any([signal, ctx.abort, AbortSignal.timeout(CommandTimeout.clamp(params.timeout ?? 120000).timeout)])
             // The replay can read its pinned caller and implementation. Other project files stay outside its projection.
             const inputs = [path.join(root, assertion.file), path.join(root, plan.file)]
@@ -460,17 +460,20 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
             const trace = await run(dir, {op: "verify", args: [module], traceReturn}, active, ctx.sessionID, traceScope, MAX_LINES)
               .catch(() => { signal.throwIfAborted(); ctx.abort.throwIfAborted(); return undefined })
             const sites = trace?.exit === 0 && tracedPublicLines(trace.output, plan.file)
-            return sites && sites.length === 1 ? sites[0] : undefined
+            if (trace && sites && sites.length === 1) return {...traceReturn, caller: assertion.file, returnLine: sites[0],
+              originalOutputPath: assertion.receipt, outputPath: trace.outputPath}
           })
         }
         return {title:"Compare proposed source using "+params.command,metadata:{exit:null,outputPath:results.outputPath,
-          candidateCheck:params.candidateCheck,candidateResults:results.rows,executedSourceLines:results.executed,returnSite},output:results.rows.map(row => {
+          candidateCheck:params.candidateCheck,candidateResults:results.rows,executedSourceLines:results.executed,returnObservation},output:results.rows.map(row => {
             const outcome = row.original.exit === 0 && row.supplemental ? row.supplemental : row.original
             return "Candidate " + (row.index + 1) + ": original exit " + row.original.exit +
               (row.supplemental ? ", supplemental exit " + row.supplemental.exit : "") +
               (outcome.exit === 0 ? "" : "\n" + candidateDiagnostic(root, outcome)) +
               (outcome.outputPath ? "\nFull output: " + outcome.outputPath : "")
-          }).join("\n")}
+          }).join("\n") + (returnObservation ? "\nPublic assertion " + returnObservation.caller + ":" + returnObservation.line +
+            " replayed on source revision " + returnObservation.sourceHash + " returned at " + plan.file + ":" + returnObservation.returnLine +
+            ".\nFull observation: " + returnObservation.outputPath : "")}
       }
       const development = packageCommand(params.command, initial)
       const module = params.sqliteSchema && sqliteModule(params.command.trim())

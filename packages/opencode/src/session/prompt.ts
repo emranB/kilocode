@@ -3082,7 +3082,7 @@ export const layer = Layer.effect(
                 messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback + validationFeedback +
                   (observedReturn?.tree === checkedTree && observedReturn?.file === rewrite && observedReturn.sha === current.file.sha
                     ? "\nA confined replay of the original failed assertion at " + observedReturn.caller + ":" + observedReturn.assertion +
-                      " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + "." : "")) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
+                      " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + " on source revision " + observedReturn.sha + "." : "")) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
                 scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.repair.lines) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(exactEdit, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -3271,10 +3271,14 @@ export const layer = Layer.effect(
             const traceLines=receipt.state.metadata.executedSourceLines
             if (Array.isArray(traceLines) && traceLines.length && traceLines.length<=256 && traceLines.every(line=>Number.isInteger(line) && line>0 && line<=16384))
               tracedBranches.set(offer.tree+offer.file,new Set(traceLines))
-            const returnSite = receipt.state.metadata.returnSite
+            const observation = receipt.state.metadata.returnObservation
             const caller = offer.proof.returnAssertion
-            if (caller && typeof returnSite === "number" && Number.isInteger(returnSite) && returnSite > 0 && returnSite <= offer.source.split("\n").length)
-              observedReturn = {tree: offer.tree, file: offer.file, sha: offer.sha, caller: caller.file, assertion: caller.line, line: returnSite}
+            if (caller && observation?.caller === caller.file && observation.line === caller.line &&
+                observation.callerHash === immutableInputs?.[caller.file] && observation.originalOutputPath === caller.receipt &&
+                observation.sourceHash === offer.sha && observation.file === path.relative(ctx.directory, offer.file) &&
+                Number.isInteger(observation.returnLine) && observation.returnLine > 0 && observation.returnLine <= offer.source.split("\n").length)
+              observedReturn = {tree: offer.tree, file: offer.file, sha: offer.sha, caller: caller.file,
+                assertion: caller.line, line: observation.returnLine}
             const needsSupplement=!!(offer.proof.sqliteSchema || offer.proof.instrumentation)
             let best=rows.find(row=>row.original.exit===0 && (!needsSupplement || row.supplemental?.exit===0))
             if (!best && offer.proof.failures) best = improvedPublicCandidate(ctx.directory, immutableInputs ?? {}, rows,

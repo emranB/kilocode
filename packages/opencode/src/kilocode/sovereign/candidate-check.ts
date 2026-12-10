@@ -18,6 +18,16 @@ export type CandidateCheckPlan = CandidateCheckScope & {
   sqliteSchema?: SqliteSchemaPlan
   instrumentation?: "undefined-behavior"
 }
+export type PublicReturnObservation = {
+  file: string
+  sourceHash: string
+  caller: string
+  callerHash: string
+  line: number
+  returnLine: number
+  originalOutputPath: string
+  outputPath: string
+}
 export type CandidateCheckOutcome = {
   exit: number | null
   output: string
