@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { checkContract } from "@/kilocode/sovereign/check-contract"
-import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, privateStatement, statementRejection, statementScope } from "@/kilocode/sovereign/private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, newUnresolvedLine, privateStatement, statementRejection, statementScope } from "@/kilocode/sovereign/private-statement"
 import { ownedIntegrationFailure } from "@/kilocode/sovereign/integration-observation"
 
 test("a checked unresolved builtin call binds the enclosing statement, preserves adjacent work, and accepts a model-written replacement", () => {
@@ -302,4 +302,17 @@ test("a literal name observed as a nested element selects only its interpolated 
   expect(privateStatement(source, [file], { ...facts, locator: { ...facts.locator, required: { ...facts.locator.required, name: "A" } } })?.textValue).toBeUndefined()
   expect(privateStatement(source, [file], { ...facts, nameSources: [{ ...facts.nameSources[0], hasAriaLabel: true }] })?.textValue).toBeUndefined()
   expect(privateStatement({ [file]: code.replace("</label>", "</label><label>${entry.other}</label>") }, [file], facts)?.textValue).toBeUndefined()
+})
+
+test("a newly introduced unresolved binding cannot replace an unchanged public failure", () => {
+  const before = { "meter.js": "function update(n) {\n  return n + 1\n}" }
+  const after = { "meter.js": "function update(n) {\n  return missing + n\n}" }
+  const facts = { failure: "expected 4", sites: [{ file: "meter-check.js", line: 8, text: "assert.equal(next, 4)" }] }
+  const issue = { failure: "ReferenceError: missing is not defined", site: { file: "meter.js", line: 2, text: "return missing + n" } }
+  const proposed = { ...facts, runtime: [issue] }
+  expect(newUnresolvedLine(facts, proposed, before, after, ["meter.js"])).toContain("meter.js:2")
+  expect(newUnresolvedLine({ ...facts, runtime: [issue] }, proposed, before, after, ["meter.js"])).toBeUndefined()
+  expect(newUnresolvedLine(facts, proposed, after, after, ["meter.js"])).toBeUndefined()
+  expect(newUnresolvedLine(facts, { ...proposed, failure: "another assertion" }, before, after, ["meter.js"])).toBeUndefined()
+  expect(newUnresolvedLine(facts, proposed, before, after, [])).toBeUndefined()
 })

@@ -84,6 +84,21 @@ function observedHtmlText(target: PrivateStatement, source: string, facts: Facts
     start, end, revision: receiverRevision(source) }
 }
 
+export function newUnresolvedLine(previous: Facts, proposed: Facts, before: Files, after: Files, writable: readonly string[]) {
+  if (previous.failure !== proposed.failure || !previous.sites.some(left => !writable.includes(left.file) &&
+      proposed.sites.some(right => left.file === right.file && left.line === right.line && left.text === right.text))) return
+  for (const issue of proposed.runtime ?? []) {
+    if (!/^ReferenceError: [\w$]+ is not defined$/.test(issue.failure) ||
+      previous.runtime?.some(known => known.failure === issue.failure && known.site.file === issue.site.file)) continue
+    const { file, line, text } = issue.site
+    if (!writable.includes(file) || !text || typeof before[file] !== "string" || typeof after[file] !== "string") continue
+    const earlier = before[file]!.split(/\r?\n/).map(s => s.trim())
+    const current = after[file]!.split(/\r?\n/)[line - 1]?.trim()
+    if (current !== text || earlier.includes(text)) continue
+    return "the changed source introduced " + issue.failure + " at " + file + ":" + line + " while the same public assertion still fails"
+  }
+}
+
 export function lostObservedRole(previous: Facts, next: Facts) {
   const before = previous.locator
   const after = next.locator

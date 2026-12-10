@@ -10,7 +10,7 @@ import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput } from "./immutable-inputs"
 import { browserParserFailure } from "./check-contract"
-import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, privateStatement, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, newUnresolvedLine, privateStatement, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
@@ -924,6 +924,9 @@ export function confinedWorkers(
                     const regression =
                       latestCheck &&
                       (lostCheckProgress(latestCheck, proposedCheck, commands, branch.files) ||
+                        (latestCheck.contract && proposedCheck.contract &&
+                          !advancedCheck(latestCheck, proposedCheck, commands, branch.files) &&
+                          newUnresolvedLine(latestCheck.contract, proposedCheck.contract, files, updated, branch.files)) ||
                         (reappeared &&
                           "a previously cleared application error was observed again: " + reappeared.failure) ||
                         (statement?.textValue && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
