@@ -270,10 +270,23 @@ export async function run(
     result.output +=
       "\nThis change regressed a previously checked source file. The earlier exact source is available for a separately approved restoration: " +
       saved.restoreChecked.filePath
-  // Hash the observed output before host receipt paths are appended or the prompt excerpt is clipped.
-  const observation = (request.op === "verify" || request.op === "bash") && createHash("sha256").update(JSON.stringify([
-    request, Object.entries(publicInputs ?? {}).sort(), exit, timeoutMs, byteLength, text, diagnostic, replayText, saved?.restoreChecked?.filePath,
-  ])).digest("hex")
+  let observation: string | undefined
+  if (request.op === "verify" || request.op === "bash") {
+    // The diagnosis follows the complete receipt bytes, independent of its path and display limits.
+    const outputHash = createHash("sha256").update(buffer.subarray(0, bytesRead))
+    let offset = bytesRead
+    while (offset < byteLength) {
+      signal.throwIfAborted()
+      const chunk = await handle.read(buffer, 0, Math.min(buffer.length, byteLength - offset), offset)
+      if (!chunk.bytesRead) throw new Error("Incomplete command output")
+      outputHash.update(buffer.subarray(0, chunk.bytesRead))
+      offset += chunk.bytesRead
+    }
+    observation = createHash("sha256").update(JSON.stringify([
+      request, Object.entries(publicInputs ?? {}).sort(), exit, timeoutMs, byteLength, outputHash.digest("hex"),
+      diagnostic, replayText, saved?.restoreChecked?.filePath,
+    ])).digest("hex")
+  }
   const unitLocations = timeoutMs === undefined && exit && publicInputs && unitModule && request.op === "bash"
     ? await checkedUnitLocations(await realpath("/proc/self/fd/" + stage.handle.fd), dir.target, request.command, result.output, publicInputs) : undefined
   signal.throwIfAborted()

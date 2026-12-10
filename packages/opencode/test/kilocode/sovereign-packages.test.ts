@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { mkdir, open, readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { run as sandbox, type Profile } from "@kilocode/sandbox"
+import * as workspace from "@kilocode/sandbox"
 import { authorizeRegistry, initializerRetry, packageCommand, packageOutput, validatePackageOutput } from "@/kilocode/sovereign/packages"
 import { BackgroundProcess } from "@/kilocode/background-process"
 import { MessageID, SessionID } from "@/session/schema"
@@ -318,6 +320,55 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
     })
   },
 )
+
+test.skipIf(process.platform !== "linux")("public check observations distinguish equal-length failures beyond the preview", async () => {
+  await using project = await packageOutput()
+  const command = "node check.cjs"
+  const prefix = ".".repeat(128 * 1024) + "\n"
+  const sources = {
+    "sovereign.verify.json": JSON.stringify({ success: { test: command } }),
+    "check.cjs": [
+      'const fs = require("node:fs")',
+      'const reading = fs.readFileSync(__dirname + "/reading.txt", "utf8")',
+      'process.stdout.write(".".repeat(128 * 1024) + "\\nUnexpected " + reading + "\\n")',
+      'process.exitCode = 1',
+    ].join("\n"),
+  }
+  for (const [name, content] of Object.entries(sources)) await writeFile(path.join(project.root, name), content)
+  const immutableInputs = Object.fromEntries(Object.entries(sources).map(([name, content]) =>
+    [name, createHash("sha256").update(content).digest("hex")]))
+  // Without a verifier service, launch only this test's pinned driver on the production projection.
+  using transport = process.env.SOVEREIGN_WORKSPACE_SOCKET ? undefined :
+    spyOn(workspace, "workspaceCommand").mockImplementation(request => {
+      expect(request).toEqual({ op: "verify", args: ["check.cjs"], projectedCwd: project.root })
+      return { executable: process.execPath, args: ["/proc/self/fd/3/check.cjs"] }
+    })
+  await provideTestInstance({ directory: project.root, fn: async () => {
+    const ctx: Tool.Context = {
+      agent: "code", sessionID: SessionID.descending(), messageID: MessageID.ascending(), messages: [],
+      abort: new AbortController().signal, metadata: () => Effect.void,
+      filesystem: { root: project.root, read: () => true, choose: () => Effect.succeed("") },
+      extra: { immutableInputs },
+      ask: request => { expect(request.patterns).toEqual([command]); return Effect.void },
+    }
+    const check = async (reading: string) => {
+      await writeFile(path.join(project.root, "reading.txt"), reading)
+      const { metadata, output } = await Effect.runPromise(bash(project.root, { command }, ctx))
+      const receipt = prefix + "Unexpected " + reading + "\n"
+      expect(metadata).toMatchObject({ exit: 1, truncated: true, byteLength: Buffer.byteLength(receipt) })
+      expect(await readFile(metadata.outputPath, "utf8")).toBe(receipt)
+      expect(output).not.toContain("Unexpected " + reading)
+      expect(metadata.publicObservation).toEqual(expect.any(String))
+      return metadata
+    }
+    const first = await check("east")
+    const changed = await check("west")
+    expect(changed.publicObservation).not.toBe(first.publicObservation)
+    const repeated = await check("west")
+    expect(repeated.outputPath).not.toBe(changed.outputPath)
+    expect(repeated.publicObservation).toBe(changed.publicObservation)
+  } })
+})
 
 test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)("an approved check deadline retains output while a caller abort cancels", async () => {
   await using project = await packageOutput()
