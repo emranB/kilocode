@@ -3,7 +3,7 @@ import { chmod, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/p
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { directory, openReadable, protectedName, relative } from "./filesystem"
-import { advancedPublicUnit, publicCheckText, publicRegression, publicUnitEvidence, publicUnitFailures, publicUnitLocations, type PublicUnitLocations } from "./edit-build"
+import { advancedPublicUnit, changedPublicStatements, publicCheckText, publicRegression, publicUnitEvidence, publicUnitFailures, publicUnitLocations, type PublicUnitLocations } from "./edit-build"
 import type { SqliteSchemaPlan } from "./sqlite-contract"
 import { workerFile } from "./worker-scope"
 
@@ -164,11 +164,45 @@ export function improvedPublicCandidate(root: string, immutable: Record<string, 
   return best
 }
 
-export type CheckedComparison = { tree: string; file: string; sha: string; evidence: string }
+type Checkpoint = {tree: string; file: string; sha: string}
+export type CheckedComparison = Checkpoint & {evidence: string}
+export type CheckedTrace = Checkpoint & {receipt: string; lines: Set<number>}
+
+export function candidateChange(root: string, offer: Checkpoint & {source: string; contents: readonly string[]},
+  row: CandidateCheckResult, receipt: string) {
+  const failed = row.original.exit === 0 && row.supplemental ? row.supplemental : row.original
+  return {candidate: row.index + 1, file: path.relative(root, offer.file), sourceHash: offer.sha, snapshot: offer.tree,
+    receipt, change: changedPublicStatements(offer.source, offer.contents[row.index]), exit: failed.exit,
+    diagnostic: candidateDiagnostic(root, failed), fullOutput: failed.outputPath}
+}
+
+function matches(checkpoint: Checkpoint, tree: string | undefined, file: string, sha: string) {
+  return !!tree && checkpoint.tree === tree && checkpoint.file === file && checkpoint.sha === sha
+}
 
 export function comparisonFeedback(last: CheckedComparison | undefined, tree: string | undefined, file: string, sha: string) {
-  if (!last || !tree || last.tree !== tree || last.file !== file || last.sha !== sha) return ""
+  if (!last || !matches(last, tree, file, sha)) return ""
   return "\nPrevious alternatives checked on this exact source. Each change and result came from the same disposable copy.\n" + last.evidence
+}
+
+export type EditValidation = Checkpoint & {reasons: string[]}
+
+export function validationFeedback(last: EditValidation | undefined, tree: string | undefined, file: string, sha: string) {
+  if (!last || !matches(last, tree, file, sha)) return ""
+  return "\nValidation of the previous exact edits against this original file " + sha +
+    ". Every before string must match the same original source. Each alternative is atomic.\n" + last.reasons.join("\n")
+}
+
+export function checkedProposalMessage(root: string, input: string | Record<string, unknown>, feedback: string,
+  evidence: {tree?: string; file: string; sha: string; comparison?: CheckedComparison; trace?: CheckedTrace; exits?: ReadonlySet<number>}) {
+  const {tree, file, sha, comparison, trace, exits} = evidence
+  const execution = trace && exits && matches(trace, tree, file, sha) ? {
+    executedConditionalExits: [...exits].filter(line => trace.lines.has(line)),
+    executionSource: {file: path.relative(root, file), sourceHash: sha, snapshot: tree, receipt: trace.receipt},
+  } : undefined
+  const proposal = typeof input === "string" ? input : JSON.stringify({...input, ...execution})
+  const content = publicCheckText(root, proposal + feedback + comparisonFeedback(comparison, tree, file, sha))
+  return {role: "user" as const, content: content + "\nReturn only the requested JSON object. The host will request approval before applying the proposal."}
 }
 
 export function candidateDiagnostic(root: string, outcome: CandidateCheckOutcome) {

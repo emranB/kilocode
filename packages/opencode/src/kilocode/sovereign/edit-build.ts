@@ -204,7 +204,7 @@ export function checkedProposalSchema(patch: boolean, anchors?: string[]): JSONS
   const text = { type: "string" as const }
   return patch ? {
     type: "object", properties: { edits: { type: "array", minItems: 1, maxItems: 4, items: {
-      type: "object", properties: { before: anchors?.length ? {type:"string",enum:anchors} : text, after: text }, required: ["before", "after"], additionalProperties: false,
+      type: "object", properties: { before: { ...text, minLength: 1, ...(anchors?.length && { enum: anchors }) }, after: text }, required: ["before", "after"], additionalProperties: false,
     } } }, required: ["edits"], additionalProperties: false,
   } : {
     type: "object", properties: { sourceCode: { type: "string", minLength: 1,
@@ -852,10 +852,24 @@ export function checkedSourceWindow(lines: string[], focus?: number | ReadonlySe
 export function changedPublicStatements(current: string, alternative: string) {
   const old = current.split(/\r?\n/)
   const next = alternative.split(/\r?\n/)
+  // The split after a final newline does not supply a source line to anchor an insertion.
+  if (old.at(-1) === "") old.pop()
+  if (next.at(-1) === "") next.pop()
   let start = 0, a = old.length, b = next.length
   while (start < a && start < b && old[start] === next[start]) start++
   while (a > start && b > start && old[a-1] === next[b-1]) { a--; b-- }
-  if (a === start && b === start) return
+  if (a === start && b === start && current.endsWith("\n") === alternative.endsWith("\n")) return
+  if (a === start) {
+    let left = start - 1, right = start
+    while (left > 0 && !old[left].trim()) left--
+    while (right + 1 < old.length && !old[right].trim()) right++
+    const context = [left, right].filter(i => i >= 0 && i < old.length)
+      .map(i => ({ line: i + 1, source: old[i].slice(0, 400) }))
+    if (b === start) return alternative.endsWith("\n")
+      ? { kind: "insertion", line: start, context, inserted: "\n" }
+      : { kind: "deletion", line: start, context, removed: "\n" }
+    return { kind: "insertion", line: start + 1, context, inserted: next.slice(start, b).join("\n").slice(0, 1200) }
+  }
   return {line:start+1,current:old.slice(start,a).join("\n").slice(0,1200),alternative:next.slice(start,b).join("\n").slice(0,1200)}
 }
 
