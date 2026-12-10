@@ -13,7 +13,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
-import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, lostPublicAssertions, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, unchangedRegionsAdvice, checkedRegionsSchema, checkedRuntimeLine, draftRepairScope, publicCheckRecovery, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, lostPublicAssertions, publicAssertionProgress, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, unchangedRegionsAdvice, checkedRegionsSchema, checkedRuntimeLine, draftRepairScope, publicCheckRecovery, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore, revertedGuidance, revertedPatches } from "@/kilocode/sovereign/checked-source" // kilocode_change
@@ -3731,7 +3731,6 @@ export const layer = Layer.effect(
                           }
                           const lostSupplement = prior?.supplemental && supplemental && publicRegression(supplemental,prior.supplemental)
                           const lostSteps = lostPublicAssertions(prior?.locations, locations)
-                          const gainedSteps = lostPublicAssertions(locations, prior?.locations)
                           const lostAssertion = advancedPublicUnit(locations,prior?.locations)
                           const cComparisons: CComparisonTrace | undefined = testPart.state.metadata.cComparisons
                           const lostComparison = regressedComparison(prior?.cComparisons, cComparisons)
@@ -3743,6 +3742,7 @@ export const layer = Layer.effect(
                               failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
                               "The previous implementation reached a public runtime assertion. This change failed to compile.")
                             rejectedSources.restored(checkedSourceKey(prior.tree, file, prior.sha), prior.source, candidate.content, regression, checkDiagnostic) // kilocode_change
+                            const gainedSteps = lostPublicAssertions(locations, prior.locations)
                             if (gainedSteps.length) {
                               const scope = draftScope(file, prior.sha, prior.tree)
                               drafts.remember(scope, testPart.callID, "Completed " + gainedSteps.join(", ") + ". " + regression + "\n" + checkDiagnostic.slice(-500),
@@ -3751,10 +3751,8 @@ export const layer = Layer.effect(
                             checkedWrite = { id: ulid(), input: { filePath: file, content: prior.source, expectedSourceHash: candidate.file.sha } }
                             actionRetry = "Restore the checked source before applying another repair. " + regression
                           } else if (!lost && (baselinePassed || phase === "runtime" || failedCases)) {
-                            if (gainedSteps.length) {
-                              checkDiagnostic += "\nAdditional public assertions completed at " + gainedSteps.join(", ") +
-                                ". The registered command still failed later. Preserve the completed assertions during repair."
-                            }
+                            const progress = publicAssertionProgress(prior?.locations, locations)
+                            if (progress) checkDiagnostic += "\n" + progress
                             bestPublic.set(file,{cases:failedCases,locations,cComparisons,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,sha:candidate.file.sha,tree:after})
                           }
                         } else bestPublic.delete(file)

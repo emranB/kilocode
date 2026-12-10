@@ -788,16 +788,32 @@ export function conditionalPythonExits(source:string, diagnosis:readonly number[
 
 // Match completed assertions to the stop itself or to assertions the same
 // pinned caller could no longer reach. A changed traceback alone is ambiguous.
-export function lostPublicAssertions(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
-  if (!previous || !current) return []
-  return Object.entries(current).flatMap(([name, now]) => {
-    const from = previous[name]
+function interruptedPublicAssertions(completed?: PublicUnitLocations, interrupted?: PublicUnitLocations) {
+  if (!completed || !interrupted) return []
+  return Object.entries(interrupted).flatMap(([name, now]) => {
+    const from = completed[name]
     if (!from?.progress || !now.progress || from.file !== now.file ||
         from.progress.command !== now.progress.command || from.progress.callerHash !== now.progress.callerHash) return []
     const stoppedBefore = now.progress.stoppedBefore ?? []
     return from.progress.completed.filter(line => line === now.line || stoppedBefore.includes(line))
-      .map(line => now.file + ":" + line)
+      .map(line => ({ location: now.file + ":" + line, failed: line === now.line && now.kind === "FAIL" }))
   })
+}
+
+export function lostPublicAssertions(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
+  return interruptedPublicAssertions(previous, current).map(step => step.location)
+}
+
+export function publicAssertionProgress(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
+  const steps = interruptedPublicAssertions(current, previous)
+  if (!steps.length) return
+  const failed = steps.filter(step => step.failed).map(step => step.location)
+  const additional = steps.filter(step => !step.failed).map(step => step.location)
+  return [
+    failed.length && "On this checked source the previously failing public " +
+      (failed.length === 1 ? "assertion" : "assertions") + " completed at " + failed.join(", "),
+    additional.length && "Additional public assertions completed at " + additional.join(", "),
+  ].filter(Boolean).join(". ") + ". The registered command still failed later. Preserve the completed assertions during repair."
 }
 
 export function advancedPublicUnit(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
