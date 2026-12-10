@@ -1664,13 +1664,11 @@ export function confinedWorkers(
       for (const saved of drafts) {
         const name = saved.branch
         const check = saved.latestCheck.command
-        // Count passing subtests even when their labels depend on candidate data.
+        // Any registered check can emit TAP. Count passes even when labels depend on candidate data.
+        const passed = new Set(testNames(saved.latestCheck.diagnostic, true))
+        for (let count = 1; count <= passed.size; count++)
+          marks.add(JSON.stringify([name, check, "passing subtests", count]))
         // Runtime clearances are comparable at the same fixed public check site.
-        if (check.startsWith("node --test ")) {
-          const passed = new Set(testNames(saved.latestCheck.diagnostic, true))
-          for (let count = 1; count <= passed.size; count++)
-            marks.add(JSON.stringify([name, check, "passing subtests", count]))
-        }
         for (const observation of saved.observations ?? []) {
           if (observation.remainingRuntime === undefined) continue
           for (const site of observation.sites ?? [])

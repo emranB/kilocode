@@ -34,7 +34,6 @@ const plugin =
   process.env.SOVEREIGN_PARALLEL_MODULE ??
   fileURLToPath(new URL("../../../../../plugins/parallel.mjs", import.meta.url))
 const checkedFile = "level.mjs"
-const checkFile = "level-check.mjs"
 const source = (level: number) => "export const level = " + level + "\n"
 const publicCheck = [
   'import { test } from "node:test"',
@@ -47,10 +46,6 @@ const publicCheck = [
   "  assert.equal(level >= 3, true)",
   "})",
 ].join("\n")
-const revision = (level: number) =>
-  createHash("sha256")
-    .update(JSON.stringify({ [checkedFile]: source(level), [checkFile]: publicCheck }))
-    .digest("hex")
 
 const restoreCases = [
   "checked restore", "unchecked return", "external intermediate", "external replacement",
@@ -76,6 +71,7 @@ test
     "repeated rejected edit",
     "equivalent edit outcomes",
     "varying runtime messages",
+    "passing subtests from a direct Node script",
     "last scheduled rejection",
     "promoted continuation",
     "different draft author",
@@ -90,13 +86,29 @@ test
     "provider denial",
   ])("resumed scoped repair with %s", async (scenario) => {
   await using project = await packageOutput()
+  const directScript = scenario === "passing subtests from a direct Node script"
+  const checkFile = directScript ? "checks.cjs" : "level-check.mjs"
+  const levelCommand = directScript ? ["node", checkFile] : ["node", "--test", checkFile]
+  const checkSource = directScript ? [
+    'import("./level.mjs").then(({ level }) => {',
+    '  console.log("TAP version 13\\n1..3")',
+    '  for (const [i, label] of ["available", "intermediate", "complete"].entries()) {',
+    '    console.log((level >= i ? "ok " : "not ok ") + (i + 1) + " - " + label)',
+    '    if (level < i) process.exitCode = 1',
+    '  }',
+    '})',
+  ].join("\n") : publicCheck
+  const revision = (level: number) =>
+    createHash("sha256")
+      .update(JSON.stringify({ [checkedFile]: source(level), [checkFile]: checkSource }))
+      .digest("hex")
   const plan: WorkerPlan = {
     branches: [
       { name: "level", request: "Implement level", files: [checkedFile], context: [checkFile] },
       { name: "ready", request: "Implement ready", files: ["ready.mjs"], context: ["ready-check.mjs"] },
     ],
-    plans: { level: ["node", "--test", checkFile], ready: ["node", "ready-check.mjs"] },
-    checks: { gate: ["node", "--test", checkFile], behavior: ["node", "ready-check.mjs"] },
+    plans: { level: levelCommand, ready: ["node", "ready-check.mjs"] },
+    checks: { gate: levelCommand, behavior: ["node", "ready-check.mjs"] },
   }
   const restore = restoreCases.includes(scenario)
   const privateRepair = restore || ["parent draft selection", "more public assertions", "later workspace edit"].includes(scenario)
@@ -105,7 +117,7 @@ test
   for (const [name, text] of Object.entries({
     "sovereign.verify.json": JSON.stringify({parallel: plan}),
     [checkedFile]: starter,
-    [checkFile]: publicCheck,
+    [checkFile]: checkSource,
     "ready.mjs": "export const ready = false",
     "instructions.txt": "Implement the declared scopes.",
     "ready-check.mjs": "import { ready } from './ready.mjs'; if (!ready) throw Error('unready')",
@@ -125,8 +137,8 @@ test
     const args =
       command === "--test " + checkFile
         ? ["--test-reporter=tap", checkFile]
-        : command === "ready-check.mjs"
-          ? ["ready-check.mjs"]
+        : command === "ready-check.mjs" || (directScript && command === checkFile)
+          ? [command]
           : undefined
     if (!args) throw Error("unexpected check")
     const artifact = await createOutput(session)
@@ -228,6 +240,7 @@ test
           if (kind === "independent") next = -2
           else if (resumed && scenario !== "last scheduled rejection") next = captures.length === 1 ? 1 : 0
           if (!resumed && scenario === "repeated rejected edit" && payload.model === "large") next = 1
+          if (directScript) next = resumed ? 1 : 0
           if (["promoted continuation", "different draft author", "equal promoted progress"].includes(scenario)) {
             if (promoted) next = scenario === "equal promoted progress" ? 2 : 0
             else next = (payload.model === "large") === (scenario !== "different draft author") ? 2 : -1
@@ -356,13 +369,28 @@ test
           return
         }
         const last = await Effect.runPromise(resume())
-        expect(last.metadata.parallel.resumable).toBe(false)
         expect(captures.every((r) => r.file === checkedFile)).toBe(true)
         const events = (await readFile(last.metadata.parallel.receipt, "utf8"))
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line))
         expect(events.some((row) => row.phase === "reused" && row.branch === "ready")).toBe(true)
+        if (directScript) {
+          expect(last.metadata.parallel.checkpoint).toBe(first.metadata.parallel.checkpoint)
+          expect(last.metadata.parallel.status).toBe("branch-failed")
+          expect(last.metadata.parallel.resumable).toBe(true)
+          const progress = events.find(row => row.phase === "continuation-evidence")
+          expect(progress.newlyPassed.map((mark: string) => JSON.parse(mark))).toEqual([
+            ["level", "node checks.cjs", "passing subtests", 2],
+          ])
+          const stalled = await Effect.runPromise(resume())
+          expect(stalled.metadata.parallel.receipt).not.toBe(last.metadata.parallel.receipt)
+          expect(stalled.metadata.parallel.checkpoint).toBe(last.metadata.parallel.checkpoint)
+          expect(stalled.metadata.parallel.resumable).toBe(false)
+          expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
+          return
+        }
+        expect(last.metadata.parallel.resumable).toBe(false)
         if (selectParent) {
           const command = plan.plans.level.join(" ")
           const part = {type: "tool" as const, sessionID, messageID: ctx.messageID}
