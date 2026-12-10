@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import type { MessageV2 } from "../../src/session/message-v2"
 import { checkedEditRevision, observedPage, projectEditReplays, rejectedEditRevision, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
 import { sourceDigest } from "../../src/kilocode/sovereign/source-edit"
@@ -92,14 +93,18 @@ test("refreshes a stale source page without replaying its accepted edit or sendi
   } }
   const error = (f: () => unknown) => { try { f() } catch (e) { return String((e as Error).message) } return "" }
   const stale = error(() => checkedEditRevision(undefined, Buffer.from("new file"), hash))
-  const rejected = { id: "rejected", type: "tool", tool: "edit", state: { status: "error", input, error: stale } } as MessageV2.ToolPart
+  const rejected: MessageV2.ToolPart = {
+    id: PartID.make("prt_rejected"), sessionID: SessionID.make("ses_test"), messageID: MessageID.make("msg_test"),
+    type: "tool", tool: "edit", callID: "edit-rejected",
+    state: {status: "error", input, error: stale, time: {start: 0, end: 1}},
+  }
   const history = messages(user, turn(read, accepted, rejected))
   const repair = rejectedEditRevision(history, root, rejected)
   expect(String(repair?.accepted)).toBe("accepted")
   expect(repair?.read?.filePath).toBe(target)
   expect(repair?.read?.limit).toBeLessThanOrEqual(48)
   expect(rejectedEditRevision(messages(user, turn(rejected)), root, rejected)).toBeUndefined()
-  const projected = projectEditReplays(history, new Map([["rejected", "accepted"]]))
+  const projected = projectEditReplays(history, new Map([[rejected.id, "accepted"]]))
   expect(JSON.stringify(projected).split(replacement)).toHaveLength(2)
   expect(JSON.stringify(history).split(replacement)).toHaveLength(3)
 
