@@ -321,6 +321,24 @@ test("public fault locations and diagnosed source regions stay bound to the edit
   expect(checkedRegionContent(source,input([{startLine:1,endLine:2,sourceCode:"x"},{startLine:2,endLine:3,sourceCode:"y"}]))).toBeUndefined()
 })
 
+test("overlap feedback names both inclusive ranges and leaves adjacent edits available", () => {
+  const original = "oak\r\nash\r\nelm\r\nyew\r\n"
+  const region = (startLine: number, endLine: number, sourceCode: string) => ({ startLine, endLine, sourceCode })
+  const reasons: string[] = []
+  const check = (...regions: ReturnType<typeof region>[]) =>
+    checkedRegionContent(original, JSON.stringify({ regions }), "trees.txt", reason => reasons.push(reason))
+  const lower = region(1, 2, "birch")
+  const higher = region(2, 3, "pine")
+  for (const pair of [[lower, higher], [higher, lower]]) {
+    expect(check(...pair)).toBeUndefined()
+    expect(reasons.pop()).toMatch(/1-2 and 2-3 overlap.*disjoint ranges/)
+  }
+  expect(check(region(1, 1, "oak"), region(3, 3, "elm"))).toBeUndefined()
+  expect(reasons.pop()).toMatch(/source unchanged/)
+  expect(check(region(1, 2, "birch\nmaple\nwillow"), region(3, 4, "pine"))).toBe("birch\r\nmaple\r\nwillow\r\npine\r\n")
+  expect(reasons).toEqual([])
+})
+
 test("SQLite requirement assertions require actual pinned public evidence and only bound data identifiers", () => {
   const docs = {"guide.md":"At version 2 the items table enforces a nonnegative amount. The token is unique."}
   const helper = (table:string,column:string,kind:string,quote:string) => ({table,column,kind,quote})

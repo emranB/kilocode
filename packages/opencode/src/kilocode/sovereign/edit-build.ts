@@ -453,12 +453,19 @@ export function checkedRegionContent(source: string, response: string, file?: st
   if (!Array.isArray(value?.regions) || !value.regions.length || value.regions.length > 4) return
   const lines = source.split("\n")
   const crlf = source.includes("\r\n") && !/(?<!\r)\n/.test(source)
-  let upper = lines.length + 1
-  for (const region of value.regions.slice().sort((a: any,b: any) => (b?.startLine ?? 0) - (a?.startLine ?? 0))) {
+  const regions = value.regions.slice().sort((a: any, b: any) => (b?.startLine ?? 0) - (a?.startLine ?? 0))
+  // All coordinates refer to the original source, before any replacement can add or remove lines.
+  for (const [i, region] of regions.entries()) {
     if (!region || !Number.isInteger(region.startLine) || !Number.isInteger(region.endLine) || region.startLine < 1 ||
-        region.endLine >= upper || region.endLine < region.startLine || region.endLine-region.startLine > 48 ||
+        region.endLine > lines.length || region.endLine < region.startLine || region.endLine-region.startLine > 48 ||
         typeof region.sourceCode !== "string" || region.sourceCode.length > 32000) return
-    upper = region.startLine
+    const following = regions[i - 1]
+    if (following && region.endLine >= following.startLine) {
+      rejected?.(`Line ranges ${region.startLine}-${region.endLine} and ${following.startLine}-${following.endLine} overlap. Combine them into one replacement or use disjoint ranges from the original source.`)
+      return
+    }
+  }
+  for (const region of regions) {
     const replacement = region.sourceCode.replace(/\r?\n$/, "")
     const body: string[] = replacement ? replacement.split(/\r?\n/) : []
     const original = lines.slice(region.startLine-1,region.endLine)
@@ -493,7 +500,11 @@ export function checkedRegionContent(source: string, response: string, file?: st
     lines.splice(region.startLine-1,region.endLine-region.startLine+1,...inserted)
   }
   const next = lines.join("\n")
-  if (next !== source && next.trim() && next.length <= 256000) return next
+  if (next === source) {
+    rejected?.("The proposed regions leave the source unchanged. Select the original lines that need to change and supply different replacement text.")
+    return
+  }
+  if (next.trim() && next.length <= 256000) return next
 }
 
 // A complete unittest result names each failed subcase. An incomplete or

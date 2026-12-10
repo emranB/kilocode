@@ -3137,7 +3137,7 @@ export const layer = Layer.effect(
               } else if (checkedTree && (!draft || previousSyntaxError)) {
                 const response = visibleText(parts).slice(0,1200)
                 rejectedSources.set(checkedTree + rewrite, (previousSyntaxError ? "The native parser already rejected exactly this source on the current file. Write a different proposal. " + previousSyntaxError + " " : previousFailure ? "The proposed source already failed this public workflow. Its actual check result was: " + previousFailure + ". Choose a different repair. " :
-                  "The last response produced no applicable source change. An unchanged replacement cannot fix the public failure. ") +
+                  "The last response produced no applicable source change. ") +
                   "Choose a distinct applicable change to the current source. Previous response: " + response)
               }
               const route = yield* parentRepairRoute(lastUser.model)
