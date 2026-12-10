@@ -365,7 +365,7 @@ async function checkCandidate(
     diagnostic: exceptions.length ? "Observed application write errors: " + JSON.stringify(exceptions).slice(0, 1100) +
       "\n" + result.output.slice(0, 1200) : result.output.slice(0, 2400),
     applicationExceptions: exceptions,
-    contract: result.contract,
+    contract: result.contract && exceptions.length ? { ...result.contract, writeErrors: exceptions } : result.contract,
   }
 }
 

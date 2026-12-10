@@ -1,6 +1,5 @@
 import { constants } from "node:os"
 import { parse, type AnyNode } from "acorn"
-import { createHash } from "node:crypto"
 
 type FileError = { label: string; code: string; operation: string; occurrences: number }
 export function applicationWriteExceptions(
@@ -24,7 +23,8 @@ export function applicationWriteExceptions(
     else if (errors.size < 8) errors.set(key, { label, code, operation, occurrences: 1 })
   }
   if (!errors.size) return []
-  const matches: { issue: FileError; file: string; line: number; text: string }[] = []
+  type ProtectedBlock = { from: number; to: number; statements: { from: number; to: number; firstLine: string }[] }
+  const matches: { issue: FileError; file: string; line: number; text: string; protectedBlock?: ProtectedBlock }[] = []
   for (const file of writable) {
     const source = files[file]
     if (
@@ -40,7 +40,17 @@ export function applicationWriteExceptions(
       continue
     }
     const lines = source.split(/\r?\n/)
-    function visit(node: AnyNode, caught?: string) {
+    function visit(node: AnyNode, caught?: string, block?: ProtectedBlock) {
+      if (node.type === "TryStatement" && node.handler && node.block.loc) {
+        visit(node.block, caught, block)
+        const statements = node.block.body.slice(0, 12).flatMap(statement => statement.loc ? [{
+          from: statement.loc.start.line, to: statement.loc.end.line,
+          firstLine: lines[statement.loc.start.line - 1].trim().slice(0, 180),
+        }] : [])
+        visit(node.handler, undefined, { from: node.block.loc.start.line, to: node.block.loc.end.line, statements })
+        if (node.finalizer) visit(node.finalizer, caught, block)
+        return
+      }
       if (node.type === "CatchClause") caught = node.param?.type === "Identifier" ? node.param.name : undefined
       else if (
         node.type === "FunctionExpression" ||
@@ -67,6 +77,7 @@ export function applicationWriteExceptions(
           if (issue.label === node.arguments[0].value)
             matches.push({
               issue,
+              protectedBlock: block,
               file,
               line: node.loc.start.line,
               text: lines[node.loc.start.line - 1].trim().slice(0, 260),
@@ -74,14 +85,15 @@ export function applicationWriteExceptions(
       }
       for (const child of Object.values(node).flatMap((v) => (Array.isArray(v) ? v : [v])))
         if (child && typeof child === "object" && "type" in child && typeof child.type === "string")
-          visit(child as AnyNode, caught)
+          visit(child as AnyNode, caught, block)
     }
     visit(program)
   }
   return matches
     .filter((r) => matches.filter((x) => x.issue === r.issue).length === 1)
-    .map(({ issue, ...site }) => ({
+    .map(({ issue, protectedBlock, ...site }) => ({
       site,
+      ...(protectedBlock && { protectedBlock }),
       code: issue.code,
       operation: issue.operation,
       occurrences: issue.occurrences,
