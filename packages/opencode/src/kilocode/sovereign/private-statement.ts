@@ -22,7 +22,42 @@ export type PrivateStatement = Owner & {
   to: number
   previousStatement: string
   importAt: number
+  textValue?: { expected: string; observed: string; child: string; value: string; start: number; end: number; revision: string }
   builtin?: BuiltinReceiver
+}
+
+function observedHtmlText(target: PrivateStatement, source: string, facts: Facts) {
+  const locator = facts.locator
+  if (!locator || !locator.required.exact || locator.reportedWithRole !== 1 || locator.reportedWithExactName !== 0) return
+  const match = /^<([a-z][a-z0-9-]*)>([^<>]+)<\/\1>$/i.exec(locator.required.name)
+  if (!match) return
+  const names = facts.nameSources?.filter(item => item.role === locator.required.role && item.accessibleName === match[2])
+  if (names?.length !== 1 || names[0].hasAriaLabel || names[0].labelledBy.length) return
+  const labels = names[0].labels.filter(label => label.children.length === 1 && label.children[0] === match[1].toLowerCase())
+  if (labels.length !== 1) return
+  let statement: AnyNode
+  try {
+    const program = parse(target.previousStatement, { ecmaVersion: "latest", sourceType: "module" })
+    if (program.body.length !== 1 || program.body[0].type !== "ExpressionStatement") return
+    statement = program.body[0].expression
+  } catch { return }
+  if (statement.type !== "AssignmentExpression" || statement.operator !== "=" || statement.left.type !== "MemberExpression" ||
+    statement.left.computed || statement.left.property.type !== "Identifier" || statement.left.property.name !== "innerHTML" ||
+    statement.right.type !== "TemplateLiteral") return
+  const template = statement.right
+  let prefix = ""
+  const values = template.expressions.flatMap((expression, index) => {
+    prefix += template.quasis[index].value.cooked ?? ""
+    const opening = /<([a-z][a-z0-9-]*)(?:\s+[^<>]*)?>\s*$/i.exec(prefix)
+    const closing = /^\s*<\/([a-z][a-z0-9-]*)>/i.exec(template.quasis[index + 1].value.cooked ?? "")
+    prefix += "value"
+    if (opening?.[1].toLowerCase() !== labels[0].tag || closing?.[1].toLowerCase() !== labels[0].tag) return []
+    return [{ start: target.start + expression.start, end: target.start + expression.end }]
+  })
+  if (values.length !== 1) return
+  const [{ start, end }] = values
+  return { expected: locator.required.name, observed: match[2], child: match[1], value: source.slice(start, end),
+    start, end, revision: receiverRevision(source) }
 }
 
 export function lostObservedRole(previous: Facts, next: Facts) {
@@ -53,10 +88,10 @@ export function canWidenStatement(
 export function statementRejection(
   target: PrivateStatement,
   snapshot: string,
-  proposal: { body: string; imports: string[] } | { action: "bind_existing_builtin" },
+  proposal: { body: string; imports: string[] } | { action: "bind_existing_builtin" } | { expression: string },
   failure: string,
 ): RejectedStatement {
-  const edit = "action" in proposal ? target.builtin! : proposal
+  const edit = "action" in proposal ? target.builtin! : "expression" in proposal ? { body: proposal.expression, imports: [] } : proposal
   return {
     snapshot, file: target.file, start: target.start, end: target.end,
     body: edit.body, imports: edit.imports, failure: failure.slice(0, 1600),
@@ -164,6 +199,7 @@ export function privateStatement(files: Files, writable: readonly string[], fact
   if (!runtime && matches.length !== 1) return
   const selected = matches.sort((a, b) => a.end - a.start - (b.end - b.start))[0]
   if (selected && runtime && command?.startsWith("node --test ")) selected.builtin = builtinReceiver(files[selected.file]!, selected, runtime)
+  if (selected && !runtime) selected.textValue = observedHtmlText(selected, files[selected.file]!, facts)
   return selected
 }
 
@@ -178,6 +214,19 @@ export function applyPrivateStatement(target: PrivateStatement, files: Files, va
     value = { body: choice.body, imports: choice.imports }
   }
   if (!value || typeof value !== "object") throw new Error("Missing private statement proposal.")
+  if ("expression" in value) {
+    const field = target.textValue
+    if (!field || Object.keys(value).length !== 1 || typeof value.expression !== "string" || !value.expression.trim() ||
+      value.expression.length > 128000 || receiverRevision(original) !== field.revision || original.slice(field.start, field.end) !== field.value)
+      throw new Error("The proposed expression does not match the observed private source.")
+    const expression = parse("(" + value.expression + "\n)", { ecmaVersion: "latest", sourceType: "module" })
+    if (expression.body.length !== 1 || expression.body[0].type !== "ExpressionStatement")
+      throw new Error("Supply one complete JavaScript expression.")
+    const content = original.slice(0, field.start) + value.expression + original.slice(field.end)
+    parse(content, { ecmaVersion: "latest", sourceType: "module", allowHashBang: true })
+    if (Buffer.byteLength(content) > 256000) throw new Error("Private expression result exceeds the source size limit.")
+    return [{ path: target.file, content }]
+  }
   if (
     !("body" in value) ||
     typeof value.body !== "string" ||

@@ -72,6 +72,7 @@ type Draft = Receipt & {
   triedStatement?: boolean
   lastStatementScope?: string
   widenedSnapshots?: string[]
+  triedTextValues?: string[]
   acceptance?: Acceptance
   cleared?: string[]
 }
@@ -721,6 +722,7 @@ export function confinedWorkers(
             let triedIndependent = draft?.triedIndependent ?? false
             let triedStatement = draft?.triedStatement ?? false
             let lastStatementScope = draft?.lastStatementScope
+            const triedTextValues = new Set(draft?.triedTextValues ?? [])
             const widenedSnapshots = new Set(draft?.widenedSnapshots ?? [])
             if (draft)
               await event("resumed-draft", {
@@ -764,10 +766,12 @@ export function confinedWorkers(
                   ? privateStatement(retainedFiles, branch.files, latestCheck.contract, latestCheck.command)
                   : undefined
                 const scope = narrow && latestCheck ? statementScope(latestCheck.command, narrow) : undefined
-                const widen = canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(retainedHash))
+                const textKey = narrow?.textValue && hash([retainedHash, selected, narrow.file, narrow.textValue.start])
+                const textOpportunity = !!textKey && !triedTextValues.has(textKey)
+                const widen = !textOpportunity && canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(retainedHash))
                 const independent =
                   !manual && draft &&
-                  !triedIndependent &&
+                  !textOpportunity && !triedIndependent &&
                   !widen &&
                   index === attempts.length - 1 &&
                   latestCheck?.contract &&
@@ -784,7 +788,9 @@ export function confinedWorkers(
                 const recovery = independent ? undefined : retainedRecovery
                 const repair = !!recovery
                 const parserLine = independent ? undefined : target
-                const statement = manual || independent || widen ? undefined : narrow
+                const statement = manual || independent || widen ? undefined :
+                  narrow?.textValue && !textOpportunity ? { ...narrow, textValue: undefined } : narrow
+                if (statement?.textValue && textKey) triedTextValues.add(textKey)
                 if (widen) widenedSnapshots.add(retainedHash)
                 const previousStatement =
                   statement &&
@@ -920,6 +926,8 @@ export function confinedWorkers(
                       (lostCheckProgress(latestCheck, proposedCheck, commands, branch.files) ||
                         (reappeared &&
                           "a previously cleared application error was observed again: " + reappeared.failure) ||
+                        (statement?.textValue && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
+                          ? "the expression change did not advance the failed public check" : undefined) ||
                         (manual && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
                           ? "the parent proposal earned no additional passing checks or observed public progress" : undefined) ||
                         (independent && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
@@ -1136,6 +1144,7 @@ export function confinedWorkers(
                 triedStatement,
                 lastStatementScope,
                 widenedSnapshots: [...widenedSnapshots],
+                triedTextValues: [...triedTextValues],
                 acceptance,
                 cleared: [...cleared],
               }

@@ -265,3 +265,25 @@ test("a builtin action requires the exact failing token in the innermost public 
     expect(!!privateStatement({[file]:source}, [file], facts, command)?.builtin).toBe(offered)
   }
 })
+
+test("a literal name observed as a nested element selects only its interpolated value", () => {
+  const file = "catalog.js"
+  const code = "export function paint(row, entry) {\n  row.innerHTML = `<input><label for=\"entry-${entry.id}\">${entry.caption}</label>`;\n  wire(row);\n}"
+  const source = { [file]: code }
+  const facts = {
+    failure: "locator mismatch", sites: [],
+    locator: { required: {role: "combobox", name: "<i>A&B</i>", exact: true},
+      reportedWithRole: 1, reportedWithExactName: 0, reportedNames: ["A&B"] },
+    nameSources: [{ role: "combobox", accessibleName: "A&B", control: { tag: "input", children: [] },
+      labels: [{ tag: "label", children: ["i"] }], labelledBy: [], hasAriaLabel: false }],
+  }
+  const selected = privateStatement(source, [file], facts)!
+  expect(selected.textValue?.value).toBe("entry.caption")
+  const expression = { expression: "formatLabel(entry.caption)" }
+  expect(applyPrivateStatement(selected, source, expression)[0].content).toBe(code.replace("entry.caption", expression.expression))
+  expect(() => applyPrivateStatement(selected, { [file]: code + "\n" }, expression)).toThrow("observed private source")
+  expect(() => applyPrivateStatement(selected, source, { expression: "let x=3;" })).toThrow()
+  expect(privateStatement(source, [file], { ...facts, locator: { ...facts.locator, required: { ...facts.locator.required, name: "A" } } })?.textValue).toBeUndefined()
+  expect(privateStatement(source, [file], { ...facts, nameSources: [{ ...facts.nameSources[0], hasAriaLabel: true }] })?.textValue).toBeUndefined()
+  expect(privateStatement({ [file]: code.replace("</label>", "</label><label>${entry.other}</label>") }, [file], facts)?.textValue).toBeUndefined()
+})
