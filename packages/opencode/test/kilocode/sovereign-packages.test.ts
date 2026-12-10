@@ -120,12 +120,14 @@ test("a public assertion carries deduplicated logged exceptions from its scoped 
       return sources[name]
     },
   )
-  expect(result?.runtime).toEqual([
+  expect(result?.runtime?.map(({ column, context, ...diagnostic }) => diagnostic)).toEqual([
     {
       failure: "ReferenceError: missing is not defined",
       site: { file: "unit.mjs", line: 1, text: "const stat = missing()" },
     },
   ])
+  expect(result?.runtime?.[0].column).toBe(14)
+  expect(result?.runtime?.[0].context).toBeUndefined()
   expect(opened).not.toContain("../elsewhere/private.mjs")
 })
 
