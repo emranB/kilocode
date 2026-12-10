@@ -1902,7 +1902,8 @@ export const layer = Layer.effect(
         const changed = parts.slice(latestVerification + 1).some((part) =>
           (Sovereign.mutationTools.has(part.tool) ||
             (part.tool === "background_process" && part.state.input.action === "verify_parallel" &&
-              part.state.status === "completed" && part.state.title === "Verified parallel changes applied")) &&
+              part.state.status === "completed" && part.state.metadata?.parallel?.status === "passed" &&
+              part.state.metadata.parallel.publishedFiles?.length > 0)) &&
           part.state.status === "completed" &&
           !unchangedPath(part),
         )

@@ -1565,6 +1565,7 @@ export function confinedWorkers(
           parallel: {
             ...metadata,
             status: "passed",
+            publishedFiles: Object.keys(outputs),
             publishedCheckpoint: published.success.fingerprint,
             applicationExceptions: published.success.observations,
           },
