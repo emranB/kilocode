@@ -699,3 +699,71 @@ test.if(process.platform === "linux")(
     expect(await file.readFile("utf8")).toBe("original")
   },
 )
+
+test.if(process.platform === "linux" && !!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
+  "the first authorized source edit retains calls reached by the same pinned public check",
+  async () => {
+    await using box = await fixture()
+    const target = path.join(box.root, "catalog.mjs")
+    const before = "export function catalog() { return { list: () => [] }; }\n"
+    const after = "export function catalog() { return null; }\n"
+    const caller = "catalog.test.mjs"
+    const check = ["node", "--test", caller]
+    const source = [
+      'import {test} from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import {catalog} from "./catalog.mjs";',
+      'test("reads the catalog", async () => {',
+      "  const data = catalog();",
+      "  const list = await data.list();",
+      '  assert.deepEqual(list, ["sample"]);',
+      "});",
+    ].join("\n")
+    const manifest = JSON.stringify({
+      success: { test: check.join(" ") },
+      parallel: {
+        branches: [
+          { name: "catalog", request: "Update the catalog", files: ["catalog.mjs"], context: [caller] },
+          { name: "view", request: "Update the view", files: ["view.css"], context: ["view.cjs"] },
+        ],
+        plans: { catalog: check, view: ["node", "view.cjs"] },
+        checks: { gate: check, behavior: ["node", "view.cjs"] },
+      },
+    })
+    await Promise.all([
+      writeFile(target, before),
+      writeFile(path.join(box.root, caller), source),
+      writeFile(path.join(box.root, "sovereign.verify.json"), manifest),
+    ])
+    const request = "Update catalog.mjs and run the supplied public check."
+    const session = SessionID.make("session"),
+      message = MessageID.make("msg_catalog")
+    const approvals: string[] = []
+    const options = {
+      extra: {
+        immutableInputs: {
+          [caller]: sourceDigest(Buffer.from(source)),
+          "sovereign.verify.json": sourceDigest(Buffer.from(manifest)),
+        },
+      },
+      messages: [
+        {
+          info: { role: "user", id: message, sessionID: session },
+          parts: [
+            { type: "text", text: request, sessionID: session, messageID: message, id: PartID.make("prt_catalog") },
+          ],
+        },
+      ] as Tool.Context["messages"],
+      ask: (p: Parameters<Tool.Context["ask"]>[0]) =>
+        Effect.sync(() => {
+          approvals.push(p.permission)
+        }),
+    }
+    await rejects(
+      invoke(box.root, "Edit file catalog.mjs", target, options, "edit", { oldString: before, newString: after }),
+      /previously completed call at catalog\.test\.mjs:6/,
+    )
+    expect(approvals).toEqual(["edit", "bash"])
+    expect(await readFile(target, "utf8")).toBe(before)
+  },
+)

@@ -21,6 +21,7 @@ import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
 import { checkPythonRepair } from "./python-edit"
 import { checkSyntax } from "./source-syntax"
+import { compareFirstEdit } from "./scoped-edit-check"
 import { editSchema, editSelectorError } from "./edit-contract"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
@@ -272,8 +273,12 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
             "No change. This file already contains the requested content. Use the latest check to choose a different correction.",
         }
       }
+      const publicComparison = !restored && binding.exists
+        ? yield* compareFirstEdit(ctx, root, path.relative(root, binding.target).split(path.sep).join("/"), bytes, encoded)
+        : undefined
+      ctx.abort.throwIfAborted()
       yield* Effect.promise(() => binding.commit(encoded))
-      return { title: name, metadata, output: `Saved ${binding.target}` }
+      return { title: name, metadata: { ...metadata, ...(publicComparison && { publicComparison }) }, output: `Saved ${binding.target}` }
     }),
   )
 }

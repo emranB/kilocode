@@ -195,6 +195,7 @@ export async function evaluateCandidateCheck(
   stageFD: number,
   run: CandidateCheckRun,
   signal: AbortSignal,
+  checkBase?: () => Promise<boolean>,
 ): Promise<CandidateCheckResult[]> {
   validate(plan)
   signal.throwIfAborted()
@@ -221,6 +222,11 @@ export async function evaluateCandidateCheck(
       return verifyFile(stage, plan.file, hash, signal)
     }
     const source = await checkpoint(plan.baseHash)
+    if (checkBase) {
+      const compare = await checkBase()
+      await checkpoint(plan.baseHash)
+      if (!compare) return []
+    }
     await using parent = await directory(stage, path.dirname(plan.file))
     const leaf = path.join("/proc/self/fd/" + parent.handle.fd, path.basename(plan.file))
     const backup = await mkdtemp(path.join(scratch, "sovereign-candidates-"))
