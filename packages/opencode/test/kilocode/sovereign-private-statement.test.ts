@@ -316,3 +316,20 @@ test("a newly introduced unresolved binding cannot replace an unchanged public f
   expect(newUnresolvedLine(facts, { ...proposed, failure: "another assertion" }, before, after, ["meter.js"])).toBeUndefined()
   expect(newUnresolvedLine(facts, proposed, before, after, [])).toBeUndefined()
 })
+
+test("a copied call loses its parameter binding only at the exact checked token", () => {
+  const file = "paint.mjs"
+  const source = "colors.forEach(shade => {\n  shade();\n});"
+  const before = { [file]: source }
+  const after = { [file]: source + "\nshade();" }
+  const facts = { failure: "missing color", sites: [{ file: "proof.mjs", line: 3, text: "assert.ok(color)" }] }
+  const issue = { failure: "ReferenceError: shade is not defined", site: { file, line: 4, text: "shade();" }, column: 1 }
+  const checked = { ...facts, runtime: [issue] }
+  expect(newUnresolvedLine(facts, checked, before, after, [file])).toContain("paint.mjs:4")
+  for (const column of [undefined, 2]) {
+    expect(newUnresolvedLine(facts, { ...facts, runtime: [{ ...issue, column }] }, before, after, [file])).toBeUndefined()
+  }
+  expect(newUnresolvedLine(facts, checked, { [file]: "shade();" }, after, [file])).toBeUndefined()
+  expect(newUnresolvedLine(facts, checked, { [file]: source + "\nshade();" }, after, [file])).toBeUndefined()
+  expect(newUnresolvedLine(facts, checked, before, { [file]: "\n" + source.replace("  shade();", "\nshade();") }, [file])).toBeUndefined()
+})

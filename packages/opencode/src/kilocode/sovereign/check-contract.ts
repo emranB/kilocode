@@ -265,7 +265,7 @@ type RuntimeScope = { start: number; end: number; async: boolean; header: string
 function unresolvedName(failure: string) {
   return /(?:\bReferenceError:\s*|^error:\s*['"])([A-Za-z_$][\w$]*) is not defined\b/.exec(failure)?.[1]
 }
-function parameterLine(node: Pattern | null, name: string): number | undefined {
+export function parameterLine(node: Pattern | null, name: string): number | undefined {
   if (!node) return
   switch (node.type) {
     case "Identifier":
@@ -357,7 +357,7 @@ async function loggedRuntimeErrors(command: string, output: string, root: string
     if (seen.has(key)) continue
     seen.add(key)
     // A receiver edit needs the faulting token, not an outer caller on the same line.
-    const first = fault.detail.startsWith("ReferenceError: require is not defined") && checkFault(command, trace.slice(0, 2).join("\n"), root)
+    const first = unresolvedName(fault.detail) && checkFault(command, trace.slice(0, 2).join("\n"), root)
     const column = first && first.file === fault.file && first.line === fault.line
       ? Number(trace[1]?.match(/:(\d+)\)?\s*$/)?.[1])
       : undefined

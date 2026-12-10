@@ -1,6 +1,6 @@
 import { parse, type AnyNode } from "acorn"
 import { builtinReceiver, receiverRevision, type BuiltinReceiver } from "./builtin-receiver"
-import type { checkContract } from "./check-contract"
+import { parameterLine, type checkContract } from "./check-contract"
 
 type Facts = NonNullable<Awaited<ReturnType<typeof checkContract>>>
 type Files = Record<string, string | null>
@@ -84,17 +84,48 @@ function observedHtmlText(target: PrivateStatement, source: string, facts: Facts
     start, end, revision: receiverRevision(source) }
 }
 
+// A logged error can point to a copied call whose text also exists inside a callback.
+function parameterBoundCall(source: string, name: string, line: number, column: number) {
+  let bound: boolean | undefined
+  function visit(node: AnyNode, inScope: boolean) {
+    if (!node.loc || line < node.loc.start.line || line > node.loc.end.line) return
+    if (node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === name &&
+        node.callee.loc?.start.line === line && node.callee.loc.start.column + 1 === column) bound = inScope
+    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
+      visit(node.body, inScope || node.params.some(param => parameterLine(param, name) !== undefined))
+      return
+    }
+    for (const child of children(node)) visit(child, inScope)
+  }
+  try {
+    visit(parse(source, { ecmaVersion: "latest", sourceType: "module", locations: true }), false)
+  } catch { return }
+  return bound
+}
+
 export function newUnresolvedLine(previous: Facts, proposed: Facts, before: Files, after: Files, writable: readonly string[]) {
   if (previous.failure !== proposed.failure || !previous.sites.some(left => !writable.includes(left.file) &&
       proposed.sites.some(right => left.file === right.file && left.line === right.line && left.text === right.text))) return
   for (const issue of proposed.runtime ?? []) {
-    if (!/^ReferenceError: [\w$]+ is not defined$/.test(issue.failure) ||
+    const name = /^ReferenceError: ([\w$]+) is not defined$/.exec(issue.failure)?.[1]
+    if (!name ||
       previous.runtime?.some(known => known.failure === issue.failure && known.site.file === issue.site.file)) continue
     const { file, line, text } = issue.site
     if (!writable.includes(file) || !text || typeof before[file] !== "string" || typeof after[file] !== "string") continue
-    const earlier = before[file]!.split(/\r?\n/).map(s => s.trim())
-    const current = after[file]!.split(/\r?\n/)[line - 1]?.trim()
-    if (current !== text || earlier.includes(text)) continue
+    const original = before[file]!
+    const updated = after[file]!
+    const current = updated.split(/\r?\n/)[line - 1]
+    if (current?.trim() !== text) continue
+    const earlier = original.split(/\r?\n/)
+    const matches = earlier.flatMap((row, index) => row.trim() === text ? [index] : [])
+    if (matches.length) {
+      if (matches.length !== 1 || !issue.column || !/\.[cm]?js$/.test(file)) continue
+      const prior = matches[0]
+      const indent = (row: string) => row.length - row.trimStart().length
+      const priorColumn = issue.column - indent(current) + indent(earlier[prior])
+      if (parameterBoundCall(original, name, prior + 1, priorColumn) !== true ||
+          parameterBoundCall(updated, name, line, issue.column) !== false) continue
+    }
     return "the changed source introduced " + issue.failure + " at " + file + ":" + line + " while the same public assertion still fails"
   }
 }
