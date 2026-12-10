@@ -243,6 +243,42 @@ test.if(process.platform === "linux")("a bulk alias rename cannot introduce a du
   expect(await readFile(target, "utf8")).toBe(source)
 })
 
+test.if(process.platform === "linux")("a whole-file edit keeps a binding imported by an immutable consumer", async () => {
+  await using box = await fixture()
+  const file = "prism.mjs", caller = "spectrum.mjs"
+  const source = "// Public entry point\nexport function refract(light) { return light }\n"
+  const consumer = 'import {\n  refract as bend\n} from "./prism.mjs"\nif (bend(3) !== 3) throw Error("spectrum")\n'
+  const target = path.join(box.root, file)
+  await writeFile(target, source)
+  await writeFile(path.join(box.root, caller), consumer)
+  const identity = await stat(target, { bigint: true })
+  const approvals: string[] = []
+  const options = {
+    extra: { immutableInputs: { [caller]: sourceDigest(Buffer.from(consumer)) } },
+    ask: (req: Parameters<Tool.Context["ask"]>[0]) => Effect.sync(() => { approvals.push(req.permission) }),
+  }
+  const edit = (newString: string) =>
+    invoke(box.root, "Edit file prism.mjs", target, options, "edit", { oldString: source, newString })
+  const fragment = "const refract = light => light + 1\n"
+  // Confirm the loader regression on a separate copy of the neutral fixture.
+  await writeFile(path.join(box.outside, file), fragment)
+  await writeFile(path.join(box.outside, caller), consumer)
+  expect(Bun.spawnSync(["node", "--check", file], { cwd: box.outside }).exitCode).toBe(0)
+  const load = Bun.spawnSync(["node", caller], { cwd: box.outside })
+  expect(load.exitCode).toBe(1)
+  expect(load.stderr.toString()).toMatch(/does not provide an export named 'refract'/)
+  const missing = /spectrum\.mjs:2.*"refract".*prism\.mjs:2/
+  await rejects(edit(fragment), missing)
+  await rejects(invoke(box.root, "Write file prism.mjs", target, options, "write", { content: fragment }), missing)
+  expect(await readFile(target, "utf8")).toBe(source)
+  expect((await stat(target, { bigint: true })).ctimeNs).toBe(identity.ctimeNs)
+  expect(approvals).toEqual([])
+  const alias = 'const transmit = value => value\nexport { transmit as refract }\n'
+  await edit(alias)
+  expect(await readFile(target, "utf8")).toBe(alias)
+  expect(approvals).toEqual(["edit"])
+})
+
 test("duplicate bindings follow the JavaScript scope rules", () => {
   const before = "var amount = 1"
   expect(() => checkSyntax("meter.cjs", before, before + "; var amount")).not.toThrow()

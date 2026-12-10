@@ -21,6 +21,7 @@ import { checkedEditRevision, observedPage, replaceObservedLines } from "./obser
 import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
 import { checkPythonRepair } from "./python-edit"
+import { missingPublicImport } from "./public-import"
 import { checkSyntax } from "./source-syntax"
 import { compareFirstEdit } from "./scoped-edit-check"
 import { editSchema, editSelectorError } from "./edit-contract"
@@ -234,6 +235,12 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
       if (!restored && binding.exists && inputs?.["sovereign.verify.json"])
         yield* Effect.promise(() => checkPythonRepair(binding.target, before, after, ctx.messages))
       if (!restored) checkSyntax(binding.target, before, after)
+      if (!restored && binding.exists && inputs && worktree === root &&
+          (encoding === Encoding.DEFAULT || encoding === Encoding.UTF8_BOM)) {
+        const read = ctx.filesystem.read
+        const loss = yield* Effect.promise(() => missingPublicImport(root, binding.target, before, after, inputs, read))
+        if (loss) throw new Error(loss)
+      }
       const diff = trimDiff(createTwoFilesPatch(binding.target, binding.target, before, after))
       const filediff = buildFileDiff(binding.target, before, after)
       const metadata = {
