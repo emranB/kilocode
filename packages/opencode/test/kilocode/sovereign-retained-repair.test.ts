@@ -18,7 +18,9 @@ import { mutation } from "@/kilocode/sovereign/authorization"
 import { directory } from "@/kilocode/sovereign/filesystem"
 import { sourceCheckpoint } from "@/kilocode/sovereign/checked-source"
 import { confinedWorkers, preferredDraftRead } from "@/kilocode/sovereign/confined-workers"
+import { createOutput } from "@/kilocode/sovereign/output"
 import { packageOutput } from "@/kilocode/sovereign/packages"
+import { checkOutputSeal, sealCheckOutput } from "@/kilocode/sovereign/worker-check-evidence"
 import * as checkpoints from "@/kilocode/sovereign/worker-checkpoint"
 import * as processRunner from "@/kilocode/sovereign/process"
 import { ollamaChat } from "@/kilocode/provider/ollama-chat"
@@ -62,6 +64,7 @@ test
   .skipIf(process.platform !== "linux" || !existsSync(plugin))
   .each([
     "distinct rejected edits",
+    "repeated rejected edit",
     "equivalent edit outcomes",
     "varying runtime messages",
     "last scheduled rejection",
@@ -106,9 +109,7 @@ test
     await writeFile(path.join(project.root, name), text)
 
   // Run only the two test-authored scripts against the controller's disposable candidate.
-  await using logs = await packageOutput()
-  let checksRun = 0
-  using verifier = spyOn(processRunner, "run").mockImplementation(async (dir, request, signal) => {
+  using verifier = spyOn(processRunner, "run").mockImplementation(async (dir, request, signal, session, _allowed, _limit, _grant, observe) => {
     if (request.op !== "verify") throw Error("unexpected verification")
     const command = request.args.join(" ")
     const args =
@@ -118,8 +119,9 @@ test
           ? ["ready-check.mjs"]
           : undefined
     if (!args) throw Error("unexpected check")
-    const outputPath = path.join(logs.root, String(++checksRun))
-    await using log = await open(outputPath, "wx")
+    const artifact = await createOutput(session)
+    const outputPath = artifact.file
+    await using log = artifact.handle
     const child = Bun.spawn(["node", ...args], { cwd: dir.target, signal, stdout: log.fd, stderr: log.fd })
     const result = { exit: await child.exited, output: await readFile(outputPath, "utf8") }
     signal.throwIfAborted()
@@ -130,7 +132,8 @@ test
       ...result,
       contract,
       outputPath,
-      byteLength: result.output.length,
+      byteLength: Buffer.byteLength(result.output),
+      ...(observe && { [checkOutputSeal]: await sealCheckOutput(log, await log.stat({ bigint: true }), signal) }),
       truncated: false,
       returnedLines: result.output.split("\n").length,
     }
@@ -192,7 +195,7 @@ test
             expected: "all stages",
             observed: "partial completion",
             cause: "level is too low",
-            changes: [{ path: checkedFile, line: 1, change: "adjust level" }],
+            changes: scenario === "repeated rejected edit" ? [] : [{ path: checkedFile, line: 1, change: "adjust level" }],
           }
         else {
           const [file] = req.allowedPaths
@@ -207,6 +210,7 @@ test
           let next = 2
           if (kind === "independent") next = -2
           else if (resumed && scenario !== "last scheduled rejection") next = captures.length === 1 ? 1 : 0
+          if (!resumed && scenario === "repeated rejected edit" && payload.model === "large") next = 1
           if (["promoted continuation", "different draft author", "equal promoted progress"].includes(scenario)) {
             if (promoted) next = scenario === "equal promoted progress" ? 2 : 0
             else next = (payload.model === "large") === (scenario !== "different draft author") ? 2 : -1
@@ -505,7 +509,31 @@ test
                 (row) => row.baseCandidate === base && row.candidate === revision(level) && row.regression,
               ),
           )
-        if (scenario === "varying runtime messages") {
+        if (scenario === "repeated rejected edit") {
+          const initial = (await readFile(first.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+          const checked = initial.find(row => row.phase === "branch-check" && row.candidate === revision(2))
+          const rejected = initial.find(row => row.phase === "retained-progress" && row.rejected === revision(1))
+          expect(checked?.receipt).toEqual(expect.any(String))
+          expect(rejected?.retained).toBe(checked.candidate)
+          expect(rejected.receipt).toEqual(expect.any(String))
+          expect(rejected.receipt).not.toBe(checked.receipt)
+          const failed = events.find(row => row.phase === "attempt-failed" && row.branch === "level" && row.attempt === 1)
+          expect(failed?.diagnostic).toContain("already lost checked progress")
+          expect(failed).toMatchObject({
+            checkpoint: rejected.checkpoint, candidate: rejected.rejected, receipt: rejected.receipt,
+          })
+          expect(events.some(row => row.phase === "branch-check" && row.candidate === rejected.rejected)).toBe(false)
+          const next = events.find(row =>
+            row.phase === "provider-request" && row.branch === "level" && row.attempt === 2 && row.purpose === "proposal")
+          const packet = JSON.parse(await readFile(next.requestPath, "utf8"))
+          const request = JSON.parse(packet.messages[1].content)
+          expect(request).toMatchObject({
+            currentCandidate: checked.candidate, currentCheckReceipt: checked.receipt,
+            previousAttempt: { candidate: rejected.rejected, receipt: rejected.receipt, feedback: failed.diagnostic },
+          })
+          expect(request.currentCheckFailure).toContain("not ok 2 - stages")
+          expect(request.previousFailure).toBe(request.currentCheckFailure)
+        } else if (scenario === "varying runtime messages") {
           expect(captures.length).toBeLessThan(16)
           expect(captures.filter(r => r.kind === "proposal").length).toBeGreaterThan(1)
         } else if (scenario === "equal starter progress") {

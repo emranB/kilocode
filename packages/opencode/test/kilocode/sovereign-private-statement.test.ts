@@ -34,7 +34,7 @@ test("a checked unresolved builtin call binds the enclosing statement, preserves
   expect(checkedRegression("regressed", [{ candidate: "regressed", failure: "transport closed" }])).toBeUndefined()
   const repeated = checkedRegression("regressed", [previous])!
   const delivered = { body: "    await release(file)", imports: ["import {release} from './peer.mjs'"] }
-  const rejection = statementRejection(target, "retained", delivered, repeated)
+  const rejection = statementRejection(target, "retained", delivered, repeated.reason)
   expect(rejection).toMatchObject({ snapshot: "retained", file, start: target.start, end: target.end, ...delivered })
   expect(rejection.failure).toContain("repeated a previously checked regression")
   expect(rejection.failure).toContain("duplicate binding")

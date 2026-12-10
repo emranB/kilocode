@@ -175,10 +175,13 @@ export function statementRejection(
 
 export function checkedRegression(
   candidate: string,
-  observations: readonly { candidate: string; regression?: string; failure: string }[],
+  observations: readonly { candidate: string; regression?: string; failure: string; receipt?: string }[],
 ) {
   const previous = observations.findLast(row => row.candidate === candidate && row.regression)
-  if (previous) return "This proposal repeated a previously checked regression. " + previous.regression + "\n" + previous.failure
+  if (previous) return {
+    receipt: previous.receipt,
+    reason: "This proposal repeated a previously checked regression. " + previous.regression + "\n" + previous.failure,
+  }
 }
 
 const functionType = (node: AnyNode) =>

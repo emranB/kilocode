@@ -1317,21 +1317,23 @@ export function confinedWorkers(
                 }
                 const updated = { ...original, ...proposedEdits }
                 const proposedHash = hash(updated)
-                if (
-                  independent &&
-                  (proposedHash === latestCheck?.snapshot ||
-                    observations.some((item) => item.candidate === proposedHash))
-                )
-                  throw new Error("The independent proposal repeated an already checked implementation.")
+                attemptCandidate = proposedHash
                 const previousRegression = checkedRegression(proposedHash, observations)
+                const independentCheck = independent
+                  ? (proposedHash === latestCheck?.snapshot ? latestCheck : observations.findLast(item => item.candidate === proposedHash))
+                  : undefined
+                const duplicate = independentCheck ?? previousRegression
+                if (duplicate)
+                  attemptReceipt = checkReceipts.find(row => row.receipt === duplicate.receipt && row.candidate === proposedHash)?.receipt
+                if (independentCheck)
+                  throw new Error("The independent proposal repeated an already checked implementation.")
                 if (previousRegression) {
                   // A resumed statement request reads its saved rejection from the retained draft.
-                  if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, previousRegression)
+                  if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, previousRegression.reason)
                   throw new Error(
                     "That proposal already lost checked progress at this checkpoint. Edit the retained candidate differently.",
                   )
                 }
-                attemptCandidate = proposedHash
                 const firstCheck = checkReceipts.length
                 for (const command of commands) {
                   const check = await checkCandidate(
