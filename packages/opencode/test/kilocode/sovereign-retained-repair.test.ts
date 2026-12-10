@@ -47,6 +47,7 @@ test
   .each([
     "distinct rejected edits",
     "equivalent edit outcomes",
+    "varying runtime messages",
     "last scheduled rejection",
     "equal starter progress",
     "Stop",
@@ -158,6 +159,11 @@ test
           // A fresh spelling at the same anchor still gets verified. It produces the same public loss.
           if (resumed && scenario === "equivalent edit outcomes" && kind === "proposal")
             content = source(1).trimEnd() + " // variant " + captures.length + "\n"
+          if (resumed && scenario === "varying runtime messages" && kind === "proposal") {
+            // Each proposal reaches the same failed check with a different diagnostic.
+            // Repeat the last value so even a regressed controller releases the test.
+            content = "export const level = {valueOf() { throw Error('variant " + Math.min(captures.length, 16) + "') }}"
+          }
           reply = {
             files: [
               req.editableSources
@@ -260,7 +266,10 @@ test
                 (row) => row.baseCandidate === base && row.candidate === revision(level) && row.regression,
               ),
           )
-        if (scenario === "equal starter progress") {
+        if (scenario === "varying runtime messages") {
+          expect(captures.length).toBeLessThan(16)
+          expect(captures.filter(r => r.kind === "proposal").length).toBeGreaterThan(1)
+        } else if (scenario === "equal starter progress") {
           expect(captures.map((r) => r.kind)).toEqual(["proposal", "independent"])
         } else if (scenario === "equivalent edit outcomes") {
           expect(captures.map((r) => r.kind)).toEqual(["proposal", "proposal", "independent", "proposal"])

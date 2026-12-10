@@ -755,6 +755,11 @@ export function confinedWorkers(
             const acceptance = { ...draft?.acceptance }
             const shownRejections = new Set(prior?.checkpoint === checkpoint ? draft?.shownRejections : [])
             const attemptedRepairs = new Set<string>()
+            // Only progress present when this dispatch began can fund extra attempts.
+            // A sequence of fresh model-authored exceptions must still terminate.
+            const priorProgress = draft?.latestCheck.contract?.progress
+            let evidenceRepairsLeft = draft ? commands.length + new Set(testNames(draft.latestCheck.diagnostic, true)).size +
+              (priorProgress && !branch.files.includes(priorProgress.file) ? priorProgress.steps.length : 0) : 0
             const starterHash = hash(original)
             // An absent result is unchecked. A null result means the starter passed every branch check.
             let starterCheck: FailedCheck | null | undefined
@@ -780,7 +785,7 @@ export function confinedWorkers(
               const scheduled = index < attempts.length
               const selected = attempts[index] ?? finalModel
               const lastResumedTier = resume && !privateDraft && policy.retry && selected === route.at(-1)
-              const pending = lastResumedTier && latestCheck && latestCheck.snapshot !== starterHash
+              const pending = lastResumedTier && evidenceRepairsLeft > 0 && latestCheck && latestCheck.snapshot !== starterHash
                 ? rejectionFacts(latestCheck.snapshot).filter(fact => !shownRejections.has(fact) && !attemptedRepairs.has(fact))
                 : []
               if (!scheduled && !pending.length) break
@@ -807,6 +812,7 @@ export function confinedWorkers(
               if (!scheduled && !repairRejection) break
               // Failed construction and empty replies use up this opportunity too.
               if (repairRejection) {
+                evidenceRepairsLeft--
                 for (const fact of pending) attemptedRepairs.add(fact)
               }
               const think = workerThink(extra, selected, policy.think)
