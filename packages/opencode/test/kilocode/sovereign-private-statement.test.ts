@@ -333,3 +333,115 @@ test("a copied call loses its parameter binding only at the exact checked token"
   expect(newUnresolvedLine(facts, checked, { [file]: source + "\nshade();" }, after, [file])).toBeUndefined()
   expect(newUnresolvedLine(facts, checked, before, { [file]: "\n" + source.replace("  shade();", "\nshade();") }, [file])).toBeUndefined()
 })
+
+test("a public repair carries the actual direct calls to a selected local binding on this source revision", async () => {
+  const file = "palette.mjs"
+  const source = [
+    "export function initialize(display) {",
+    "  const notify = async () => display()",
+    "  async function paint() { await notify() }",
+    "  async function tint() { await notify() }",
+    "  return { paint, tint }",
+    "}",
+  ].join("\n")
+  const files = { [file]: source, "public.mjs": "assert.deepEqual(await updated(), 'purple')" }
+  const contract = {
+    failure: "Expected values to be strictly deep-equal",
+    sites: [{ file: "public.mjs", line: 1, text: files["public.mjs"] }],
+  }
+  const { localCallReferences } = await import("@/kilocode/sovereign/local-call-references")
+  const expected = [
+    {
+      path: file,
+      name: "notify",
+      declarationLine: 2,
+      callCount: 2,
+      calls: [
+        { line: 3, column: 34, directlyAwaited: true },
+        { line: 4, column: 33, directlyAwaited: true },
+      ],
+    },
+  ]
+  const selected = [{ path: file, line: 3 }]
+  expect(localCallReferences(files, [file], selected)).toEqual(expected)
+  expect(localCallReferences(files, ["public.mjs"], selected)).toEqual([])
+  const ambiguousCases: [string, number][] = [
+    [source + "\nfunction shadow(notify) { notify() }", 3],
+    [source.replace("  return", "  const backup = notify\n  return"), 3],
+    [source + "\nfunction outside() { notify() }", 3],
+    [source.replace("  return", "  const ping = () => null\n  ping(); notify()\n  return"), 6],
+  ]
+  for (const [changed, line] of ambiguousCases)
+    expect(localCallReferences({ [file]: changed }, [file], [{ path: file, line }])).toEqual([])
+  const returned = source.replace("await notify()", "return notify()")
+  expect(
+    localCallReferences({ [file]: returned }, [file], selected)[0].calls.map((call) => call.directlyAwaited),
+  ).toEqual([false, true])
+  const repeated = source.replace("  return", "  notify()\n".repeat(12) + "  return")
+  const many = localCallReferences({ [file]: repeated }, [file], [{ path: file, line: 16 }])[0]
+  expect(many.callCount).toBe(14)
+  expect(many.calls).toHaveLength(8)
+  expect(many.calls.at(-1)?.line).toBe(16)
+  const calls: { diagnosis?: { cause: string }; staticLocalCalls?: unknown }[] = []
+  const api = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const body = await req.json()
+      const input = JSON.parse(body.messages[1].content)
+      calls.push(input)
+      const reply = body.format.properties.cause
+        ? {
+            expected: "purple",
+            observed: "grey",
+            cause: "notify is never called by paint",
+            changes: [{ path: file, line: 3, change: "Call notify when painting" }],
+          }
+        : {
+            files: [
+              {
+                path: file,
+                regions: [
+                  { startLine: 3, lineCount: 1, replacementText: "  async function paint() { await notify() }" },
+                ],
+              },
+            ],
+          }
+      return new Response(
+        JSON.stringify({ message: { content: JSON.stringify(reply) }, done: true, done_reason: "stop" }) + "\n",
+      )
+    },
+  })
+  try {
+    const engine = await import(new URL("../../../../../plugins/parallel.mjs", import.meta.url).href)
+    const options = {
+      url: api.url.href,
+      model: "neutral",
+      think: false,
+      contextWindow: 32768,
+      task: { request: "Repair the checked color update.", files: [file] },
+      files,
+      diagnostic: "public check failed",
+      diagnoses: {},
+      recovery: {
+        currentCandidate: "checked-palette",
+        latestCheck: { snapshot: "checked-palette", command: "node public.mjs", contract },
+        previousChecks: [],
+        focusPublicCheck: true,
+      },
+      checkedLocalCalls: (rows: { path: string; line: number }[]) => localCallReferences(files, [file], rows),
+    }
+    await engine.ollamaProposal(options)
+    expect(calls).toHaveLength(2)
+    expect(calls[1].diagnosis?.cause).toBe("notify is never called by paint")
+    expect(calls[1].staticLocalCalls).toEqual(expected)
+    await engine.ollamaProposal({
+      ...options, recovery: { ...options.recovery, currentCandidate: "different-revision" },
+      checkedLocalCalls: () => { throw new Error("stale diagnosis reached reference lookup") },
+    })
+    expect(calls).toHaveLength(3)
+    expect(calls[2].staticLocalCalls).toBeUndefined()
+  } finally {
+    api.stop(true)
+  }
+})

@@ -14,6 +14,7 @@ import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObserv
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
+import { localCallReferences } from "./local-call-references"
 import { applicationWriteExceptions, type WriteObservation } from "./application-observations"
 import type { Tool } from "@/tool/tool"
 import { directory, type Authority } from "./filesystem"
@@ -922,6 +923,7 @@ export function confinedWorkers(
                   recovery,
                   initialEdits: true,
                   diagnoses,
+                  checkedLocalCalls: (sites: { path: string; line: number }[]) => localCallReferences(files, branch.files, sites),
                   acceptance,
                   independent,
                   statement,
