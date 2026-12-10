@@ -466,6 +466,7 @@ def resolve_packages():
                 sys.argv[2],
                 "--ignore-scripts",
                 "--no-audit",
+                "--no-update-notifier",
                 "--no-fund",
                 "--registry",
                 "http://127.0.0.1:%d/" % relay.server_address[1],
