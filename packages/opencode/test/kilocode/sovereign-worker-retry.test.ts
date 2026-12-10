@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { provideTestInstance } from "../fixture/fixture"
-import { MessageID, SessionID } from "@/session/schema"
+import { MessageID, PartID, SessionID } from "@/session/schema"
 import { packageOutput } from "@/kilocode/sovereign/packages"
 import { confinedWorkers, type WorkerPublication } from "@/kilocode/sovereign/confined-workers"
 import type { Tool } from "@/tool/tool"
@@ -500,6 +500,35 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
           const noAsk = { ...active, ask: () => Effect.die("Unexpected permission for duplicate batch") }
           const duplicate = await Effect.runPromise(confinedWorkers(noAsk, plan))
           expect(duplicate.metadata.parallel.receipt).toBe(drafts.metadata.parallel.receipt)
+          expect(duplicate.output).toContain(drafts.output)
+          const now = Date.now()
+          const requestUser = active.messages[0].info
+          if (requestUser.role !== "user") throw new Error("Expected a user turn")
+          const messageID = MessageID.ascending()
+          const completion = {
+            id: PartID.ascending(), sessionID: ctx.sessionID, messageID, type: "tool" as const,
+            tool: "background_process", callID: "original-worker-check",
+            state: { status: "completed" as const, title: drafts.title, input: { action: "verify_parallel" },
+              output: drafts.output, metadata: drafts.metadata, time: { start: now, end: now } },
+          }
+          const assistant = {
+            role: "assistant" as const, parentID: requestUser.id, id: messageID, sessionID: ctx.sessionID,
+            mode: "code", agent: "code", modelID: requestUser.model.modelID, providerID: requestUser.model.providerID,
+            path: { cwd: project.root, root: project.root }, cost: 0, time: { created: now },
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }
+          const withReport = { ...noAsk, messages: [...active.messages, { info: assistant, parts: [completion] }] }
+          const referenced = await Effect.runPromise(confinedWorkers(withReport, plan))
+          expect(referenced.output).toContain(completion.callID)
+          expect(referenced.output).toContain(drafts.metadata.parallel.receipt)
+          expect(referenced.output).toContain("branch-failed")
+          expect(referenced.output).not.toContain(drafts.output)
+          completion.state.output = drafts.output.slice(0, 96)
+          expect((await Effect.runPromise(confinedWorkers(withReport, plan))).output).toContain(drafts.output)
+          completion.state.output = drafts.output
+          Object.assign(completion.state.time, { compacted: now })
+          expect((await Effect.runPromise(confinedWorkers(withReport, plan))).output).toContain(drafts.output)
+
           expect(requests.length).toBe(requestCount)
           const exhausted = await Effect.runPromise(confinedWorkers(active, plan, undefined, true))
           expect(exhausted.metadata.parallel.resumable).toBe(false)

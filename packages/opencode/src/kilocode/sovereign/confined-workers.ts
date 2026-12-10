@@ -625,10 +625,29 @@ export function confinedWorkers(
         priorFailure.checkpoint === checkpoint &&
         (!resume || !priorFailure.resumable)
       ) {
-        yield* Effect.promise(() => event("unchanged-batch", { checkpoint, priorReceipt: priorFailure.receipt }))
+        // Reference a report only while its complete body is in this turn's history.
+        // Compacted, interrupted or shortened results still need the saved body.
+        let reportCall: string | undefined
+        for (const message of ctx.messages) {
+          if (message.info.role !== "assistant" || message.info.parentID !== turn || message.info.error) continue
+          const report = message.parts.find(part =>
+            part.type === "tool" && part.tool === "background_process" && part.state.status === "completed" &&
+            !part.state.time.compacted && part.state.output === priorFailure.output)
+          if (report?.type === "tool") {
+            reportCall = report.callID
+            break
+          }
+        }
+        yield* Effect.promise(() => event("unchanged-batch", { checkpoint, priorReceipt: priorFailure.receipt, reportCall }))
         return {
           title: "Previous worker result at the current checkpoint",
-          output: "Saved worker report for the unchanged checkpoint. No new checks ran.\n" + priorFailure.output,
+          output: reportCall
+            ? [
+                `Unchanged checkpoint ${checkpoint}: ${priorFailure.status}. No new checks ran.`,
+                `The complete result is in background_process call ${reportCall}. Evidence: ${priorFailure.receipt}`,
+                priorFailure.resumable ? "The saved batch can resume with resumeParallel=true." : "The saved batch cannot resume.",
+              ].join("\n")
+            : "Saved worker report for the unchanged checkpoint. No new checks ran.\n" + priorFailure.output,
           metadata: {
             parallel: {
               status: priorFailure.status,
