@@ -577,7 +577,17 @@ export function confinedWorkers(
             })
             .sort((a, b) => b.time - a.time)[0]
         : undefined
-      const continuationState = local?.checkpoint === checkpoint ? local : handoff ?? local
+      // A parent edit invalidates the batch. Bring forward only previously passing
+      // branches from this turn and policy. Each branch must still match its input
+      // identities and pass its checks again before the combined changes can publish.
+      const eligibleParents = policy.retry ? policy.allowed.slice(0, policy.allowed.indexOf(policy.parent) + 1) : [policy.parent]
+      const priorTier = resume && !privateDraft && turn && !handoff && local?.checkpoint !== checkpoint
+        ? eligibleParents.map(id => retained.get(hash([accessKey, id])))
+            .filter((saved): saved is NonNullable<typeof saved> => !!saved && saved.failure?.turn === turn && saved.checkpoint !== checkpoint)
+            .sort((a, b) => b.time - a.time)[0]
+        : undefined
+      const recheckOnly = priorTier && { time: priorTier.time, receipts: priorTier.receipts }
+      const continuationState: typeof recorded = local?.checkpoint === checkpoint ? local : handoff ?? recheckOnly
       const branch = privateDraft && branches.find(row => row.branch.name === privateDraft.branch)?.branch
       const prior = privateDraft && turn
         ? [...retained.values()].filter(saved => saved.accessKey === accessKey && saved.checkpoint === checkpoint &&
@@ -732,7 +742,7 @@ export function confinedWorkers(
             const source = hash(Object.keys(original).map((name) => [name, inputs[name].file, inputs[name].parent]))
             const permitted = policy.retry ? policy.allowed.slice(policy.allowed.indexOf(model)) : [model]
             const owner = prior ?? handoff
-            const fromOtherTier = !!owner && owner === handoff
+            const fromOtherTier = !!owner && (owner === handoff || owner === recheckOnly)
             const previous = owner?.receipts.find(receipt => receipt.branch === branch.name && receipt.source === source &&
               (!fromOtherTier || permitted.includes(receipt.model)))
             const integrationIssue = owner?.integrationOwners?.[branch.name]
