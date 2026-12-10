@@ -3662,12 +3662,11 @@ export const layer = Layer.effect(
                 actionRetry += " Required checks: " + workerVerdict.commands.join(", ") + "."
                 return "continue" as const
               }
-              const now = Date.now()
-              yield* sessions.updatePart({type:"text", id:PartID.ascending(), sessionID, messageID:msg.id,
-                text:"Further tool attempts made no verified progress across the available model route. The project remains unverified. Required checks: " + workerVerdict.commands.join(", "),
-                time:{start:now,end:now}})
+              terminal = "repeated-failure"
+              reason = "Further tool attempts made no verified progress across the available model route. Outstanding checks: " +
+                workerVerdict.commands.join(", ")
               handle.message.finish = "stop"
-              handle.message.time.completed = now
+              handle.message.time.completed = Date.now()
               yield* sessions.updateMessage(handle.message)
               return "break" as const
             }
