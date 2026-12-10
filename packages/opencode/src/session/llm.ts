@@ -77,7 +77,7 @@ export type StreamInput = {
   recoveryBudgetStage?: number
   preflight?: boolean // kilocode_change - enable proactive threshold compaction for normal session turns
   localQuestion?: { id: string; input: { questions: { header: string; question: string; options: { label: string; description: string }[]; custom: boolean }[] } }
-  localParallel?: { id: string; resume: boolean }
+  localParallel?: { id: string; input: { action: "verify_parallel"; resumeParallel?: boolean; privateDraft?: import("@/kilocode/sovereign/worker-scope").PrivateDraftRequest } } // kilocode_change
   localBuild?: { id: string; input: { command: string; workdir: string; candidateCheck?:string; sqliteSchema?: import("@/kilocode/sovereign/sqlite-contract").SqliteSchemaPlan; instrumentation?: "undefined-behavior" } } // kilocode_change
   localWrite?: { id: string; input: { filePath: string; content: string; expectedSourceHash: string } }
   localRestore?: {id:string; input:{filePath:string;restoreChecked:string}} // kilocode_change
@@ -528,6 +528,8 @@ const live: Layer.Layer<
                   return localToolCall(input.localWrite.id, "write", input.localWrite.input)
                 if (input.localRestore && params.tools?.some(tool => tool.type === "function" && tool.name === "write"))
                   return localToolCall(input.localRestore.id,"write",input.localRestore.input) // kilocode_change
+                if (input.localParallel?.input.privateDraft && params.tools?.some(tool => tool.type === "function" && tool.name === "background_process"))
+                  return localToolCall(input.localParallel.id, "background_process", input.localParallel.input)
                 if (input.localRead && params.tools?.some(tool => tool.type === "function" && tool.name === "read"))
                   return localToolCall(input.localRead.id, "read", input.localRead.input)
                 if (input.localEditRetry && params.tools?.some(tool => tool.type === "function" && tool.name === "edit"))
@@ -539,7 +541,7 @@ const live: Layer.Layer<
                 if (input.localGlob && params.tools?.some(tool => tool.type === "function" && tool.name === "glob"))
                   return localToolCall(input.localGlob.id, "glob", input.localGlob.input)
                 if (input.localParallel && params.tools?.some(tool => tool.type === "function" && tool.name === "background_process"))
-                  return localToolCall(input.localParallel.id, "background_process", { action: "verify_parallel", ...(input.localParallel.resume && {resumeParallel:true}) })
+                  return localToolCall(input.localParallel.id, "background_process", input.localParallel.input)
                 if (input.localStop && params.tools?.some(tool => tool.type === "function" && tool.name === "background_process"))
                   return localToolCall(input.localStop.callID, "background_process", { action: "stop", id: input.localStop.processID })
                 // kilocode_change end

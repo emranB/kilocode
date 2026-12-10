@@ -9,7 +9,7 @@ import { checkFault } from "@/kilocode/sovereign/check-context"
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
-import { readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
+import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
@@ -1666,6 +1666,7 @@ export const layer = Layer.effect(
       let consumedParallelFailure: PartID | undefined
       let parallelPlanConsumed = false
       let dispatchedParallelPlan = false
+      let selectedDraftPage: string | undefined
       const resumedParallelReceipts = new Set<string>() // kilocode_change
       const offeredRestores = new Set<string>() // kilocode_change
       const offeredEditRetries = new Set<string>() // kilocode_change
@@ -2846,8 +2847,9 @@ export const layer = Layer.effect(
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
           const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localComparison = privateCheck && allowedTest && {id:ulid(),input:{command:allowedTest,workdir:".",candidateCheck:privateCheck.token}}
-          const parentChecks = testAllowed && sovereign && !session.parentID && projectChecks &&
+          const parentChecksAllowed = testAllowed && sovereign && !session.parentID && projectChecks &&
             !pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.blocked
+          const parentChecks = parentChecksAllowed
             ? [parentBaseline(turnTools, ctx.directory, availablePlan, projectChecks),
                 ...pendingParentChecks(turnTools, ctx.directory, availablePlan, projectChecks)] : []
           const reviewCommand = testAllowed && (editReview?.commands[0] || parentChecks.find(command =>
@@ -2952,10 +2954,13 @@ export const layer = Layer.effect(
                   Permission.resolve("edit", relative, agent.permission, session.permission ?? []).action !== "deny")
               })).pipe(Effect.provideService(Config.Service, config), Effect.provideService(Database.Service, database),
                 Effect.provideService(InstanceRef, ctx), Effect.catch(() => Effect.succeed(undefined))))
+          const selectedPage = lastTool?.callID === selectedDraftPage && lastTool?.state.status === "completed" &&
+            lastTool.state.metadata.parallel?.status === "draft-page"
           const feedback = [assertion, denialGuidance, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
-            repairState?.needsInspection && repairDirection(repairState.site)].filter(Boolean).join("\n")
+            repairState?.needsInspection && repairDirection(repairState.site),
+            selectedPage && "The checked private revision passed more of the registered public check than the parent. Correct the remaining failure on that revision using the repair arguments and source in the last background_process page."].filter(Boolean).join("\n")
           guidance = undefined
           if (!fieldSearch) actionRetry = undefined
           // kilocode_change end
@@ -2972,8 +2977,20 @@ export const layer = Layer.effect(
             !resumedParallelReceipts.has(resumableReceipt) && resumedParallelReceipts.size < 3 && tools.background_process &&
             !KiloSessionPromptQueue.hasFollowup(sessionID) && availablePlan && requestedParallelPlan(taskText, availablePlan) &&
             !!resumableReceipt
-          const localParallel = resumePlan ? {id:ulid(), resume:true} :
-            offerParallelPlan && !dispatchedParallelPlan && requestedParallelPlan(taskText, availablePlan) ? {id:ulid(), resume:false} : undefined
+          const draftRead = parentChecksAllowed && directFailure && declaration && immutableInputs && !ownedStop && !request && !localBuild &&
+            tools.background_process && declaration.sha === immutableInputs["sovereign.verify.json"] &&
+            preferredDraftRead(turnTools, lastUser.id, ctx.directory, declaration.plan, immutableInputs, directFailure, (tool, name) => {
+              const file = path.join(ctx.directory, name)
+              if (tool === "read") return canReadDeclaration(file)
+              const pattern = tool === "edit" ? path.relative(ctx.worktree === "/" ? ctx.directory : ctx.worktree, file) : name
+              return Permission.resolve(tool, pattern, agent.permission).action !== "deny" &&
+                Permission.resolve(tool, pattern, [...agent.permission, ...(session.permission ?? [])]).action !== "deny"
+            })
+          const localParallel: StreamInput["localParallel"] = draftRead ? {id: ulid(), input: draftRead} :
+            resumePlan ? {id: ulid(), input: {action: "verify_parallel", resumeParallel: true}} :
+            offerParallelPlan && !dispatchedParallelPlan && requestedParallelPlan(taskText, availablePlan)
+              ? {id: ulid(), input: {action: "verify_parallel"}} : undefined
+          if (draftRead) selectedDraftPage = localParallel?.id
           if (localParallel) dispatchedParallelPlan = true
           if (resumePlan) resumedParallelReceipts.add(resumableReceipt) // kilocode_change
           const lookup = debugLookup && { id: ulid(), input: { path: ctx.directory, pattern: debugLookup } }

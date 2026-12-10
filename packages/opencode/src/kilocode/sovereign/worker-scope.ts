@@ -129,6 +129,7 @@ export const PrivateDraftRequest = Schema.Struct({
   branch: Schema.String,
   file: Schema.String,
   candidate: Schema.optional(Schema.String),
+  checkpoint: Schema.optional(Schema.String),
   offset: Schema.optional(Schema.Int),
   edits: Schema.optional(Schema.Array(Schema.Struct({ oldString: Schema.String, newString: Schema.String }))),
 })

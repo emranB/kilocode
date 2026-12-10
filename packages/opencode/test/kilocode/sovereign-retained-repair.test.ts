@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { existsSync } from "node:fs"
@@ -7,16 +8,20 @@ import * as http from "node:http"
 import path from "node:path"
 import { Readable } from "node:stream"
 import { fileURLToPath } from "node:url"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
-import { MessageID, SessionID } from "@/session/schema"
+import { MessageID, PartID, SessionID } from "@/session/schema"
 import { checkContract, projectedSource } from "@/kilocode/sovereign/check-contract"
-import { confinedWorkers } from "@/kilocode/sovereign/confined-workers"
+import { type MessageV2 } from "@/session/message-v2"
+import { directory } from "@/kilocode/sovereign/filesystem"
+import { sourceCheckpoint } from "@/kilocode/sovereign/checked-source"
+import { confinedWorkers, preferredDraftRead } from "@/kilocode/sovereign/confined-workers"
 import { packageOutput } from "@/kilocode/sovereign/packages"
 import * as checkpoints from "@/kilocode/sovereign/worker-checkpoint"
 import * as processRunner from "@/kilocode/sovereign/process"
-import type { WorkerPlan } from "@/kilocode/sovereign/worker-scope"
+import { ollamaChat } from "@/kilocode/provider/ollama-chat"
+import { PrivateDraftRequest, type WorkerPlan } from "@/kilocode/sovereign/worker-scope"
 import type { Tool } from "@/tool/tool"
 import { provideTestInstance } from "../fixture/fixture"
 
@@ -53,6 +58,9 @@ test
     "different draft author",
     "equal promoted progress",
     "equal starter progress",
+    "parent draft selection",
+    "more public assertions",
+    "later workspace edit",
     "Stop",
     "provider denial",
   ])("resumed scoped repair with %s", async (scenario) => {
@@ -65,8 +73,11 @@ test
     plans: { level: ["node", "--test", checkFile], ready: ["node", "ready-check.mjs"] },
     checks: { gate: ["node", "--test", checkFile], behavior: ["node", "ready-check.mjs"] },
   }
-  const starter = scenario === "equal starter progress" ? source(2) + "// original" : source(-1)
+  const privateRepair = ["parent draft selection", "more public assertions", "later workspace edit"].includes(scenario)
+  const starter = scenario === "equal starter progress" ? source(2) + "// original" :
+    scenario === "more public assertions" ? source(0) : source(-1)
   for (const [name, text] of Object.entries({
+    "sovereign.verify.json": JSON.stringify({parallel: plan}),
     [checkedFile]: starter,
     [checkFile]: publicCheck,
     "ready.mjs": "export const ready = false",
@@ -110,9 +121,30 @@ test
   })
 
   using checkpoint = spyOn(checkpoints, "applyCheckpoint").mockImplementation(
-    async (_root, _fd, _entries, outputs, check) => {
-      expect(check).toBe(true)
-      expect(Object.keys(outputs)).toEqual([])
+    async (root, fd, entries, outputs, check, signal) => {
+      if (!privateRepair) {
+        expect(check).toBe(true)
+        expect(Object.keys(outputs)).toEqual([])
+        return
+      }
+      // Exercise the shipped checkpoint helper on the test directory. Use file
+      // descriptors so this test also runs on builders that prohibit socketpairs.
+      signal.throwIfAborted()
+      await using io = await packageOutput()
+      const input = path.join(io.root, "input")
+      const base = Object.fromEntries(Object.entries(entries).map(([name, {parent, file}]) => [name, {parent, file}]))
+      await writeFile(input, JSON.stringify({base, outputs}))
+      await using body = await open(input, "r")
+      const script = fileURLToPath(new URL("worker_merge.py", import.meta.resolve("@kilocode/sandbox")))
+      const log = path.join(io.root, "errors")
+      await using errors = await open(log, "wx")
+      const child = spawn("/usr/bin/python3", ["-I", script, root, ...(check ? ["--check"] : [])],
+        {stdio: [body.fd, "ignore", errors.fd, fd], signal})
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.once("error", reject)
+        child.once("close", resolve)
+      })
+      if (code !== 0) throw Error(await readFile(log, "utf8"))
     },
   )
 
@@ -242,7 +274,9 @@ test
             },
           },
         }
-        const first = await Effect.runPromise(confinedWorkers(ctx, plan))
+        const selectParent = privateRepair || scenario === "equal starter progress"
+        const proposal = selectParent ? undefined : plan
+        const first = await Effect.runPromise(confinedWorkers(ctx, proposal))
         expect(first.metadata.parallel.workers.map((w) => w.branch)).toEqual(["ready"])
         expect(first.metadata.parallel.resumable).toBe(true)
         if (["promoted continuation", "different draft author", "equal promoted progress"].includes(scenario)) {
@@ -262,7 +296,7 @@ test
           return
         }
         resumed = true
-        const resume = () => confinedWorkers(ctx, plan, undefined, true)
+        const resume = () => confinedWorkers(ctx, proposal, undefined, true)
         if (scenario === "Stop" || scenario === "provider denial") {
           expect((await Effect.runPromiseExit(resume()))._tag).toBe("Failure")
           expect(revoked).toBe(true)
@@ -278,6 +312,89 @@ test
           .split("\n")
           .map((line) => JSON.parse(line))
         expect(events.some((row) => row.phase === "reused" && row.branch === "ready")).toBe(true)
+        if (selectParent) {
+          const command = plan.plans.level.join(" ")
+          const part = {type: "tool" as const, sessionID, messageID: ctx.messageID}
+          const time = {start: Date.now(), end: Date.now()}
+          const worker: MessageV2.ToolPart = {...part, id: PartID.ascending(), callID: "workers", tool: "background_process",
+            state: { ...last, time, status: "completed", input: {action: "verify_parallel", resumeParallel: true} }}
+          const user = ctx.messages[0].info.id
+          const history = [...ctx.messages, { info: {role: "assistant", parentID: user}, parts: [worker] } as MessageV2.WithParts]
+          const parent = {...ctx, messages: history}
+          await using dir = await directory(project.root)
+          const baseline = await processRunner.run(dir, {op: "verify", args: plan.plans.level.slice(1)}, ctx.abort, sessionID)
+          const receipt = await sourceCheckpoint(parent, project.root, command)!(dir.handle.fd, baseline)
+          const failure = {command, callID: "baseline", snapshot: "parent"}
+          const check: MessageV2.ToolPart = {...part, id: PartID.ascending(), tool: "bash", callID: failure.callID,
+            state: { status: "completed", title: command, time, input: {command}, output: baseline.output, metadata: {...baseline, ...receipt} }}
+          const pins = Object.fromEntries(await Promise.all(["sovereign.verify.json", checkFile].map(async name =>
+            [name, (await checkpoints.captureFile(project.root, name, false)).file!.sha])))
+          const select = (allowed: (tool: string, name: string) => boolean) =>
+            preferredDraftRead([worker, check], user, project.root, plan, pins, failure, allowed)
+          expect(select((tool, name) => tool !== "edit" || name !== checkedFile)).toBeUndefined()
+          const read = select(() => true)
+          if (scenario === "equal starter progress") {
+            expect(read).toBeUndefined()
+          } else {
+            expect(read?.privateDraft.candidate).toBe(revision(2))
+            const readPage = (actor: Tool.Context) => confinedWorkers(actor, undefined, undefined, false, read!.privateDraft)
+            const denied = {...parent, filesystem: {...parent.filesystem!, packageWrite: () => false}}
+            expect((await Effect.runPromiseExit(readPage(denied)))._tag).toBe("Failure")
+            const result = await Effect.runPromise(readPage(parent))
+            const reply = await ollamaChat(async (_url, init) => {
+              const wire = JSON.parse(String(init.body)).messages
+              expect(wire.at(-1).tool_name).toBe("background_process")
+              const page = JSON.parse(wire.at(-1).content)
+              expect(page.text).toBe(source(2))
+              expect(page.passedSubtests).toContain("available")
+              expect(page.repair.privateDraft.candidate).toBe(revision(2))
+              const args = {...page.repair, privateDraft: {...page.repair.privateDraft,
+                edits: [{oldString: page.text, newString: source(3)}]}}
+              return Response.json({done: true, message: {tool_calls: [{function: {name: "background_process", arguments: args}}]}})
+            }, new URL("http://worker.invalid/v1/chat/completions"), { body: JSON.stringify({model: "small", messages: [
+              {role: "assistant", tool_calls: [{id: "draft", function: {name: "background_process", arguments: JSON.stringify(read)}}]},
+              {role: "tool", tool_call_id: "draft", content: result.output},
+            ]}) }, 8192, 256)
+            const call = (await reply.json()).choices[0].message.tool_calls[0].function
+            expect(call.name).toBe("background_process")
+            const correction = Schema.decodeUnknownSync(PrivateDraftRequest)(JSON.parse(call.arguments).privateDraft)
+            const repair = (actor: Tool.Context, checkpoint = correction.checkpoint) =>
+              confinedWorkers(actor, undefined, undefined, false, {...correction, checkpoint})
+            expect((await Effect.runPromiseExit(repair(parent, "old checkpoint")))._tag).toBe("Failure")
+            expect((await Effect.runPromiseExit(repair({...parent, ask: () => Effect.die("declined")})))._tag).toBe("Failure")
+            expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
+            if (scenario === "later workspace edit") {
+              // Simulate another writer while the ordinary approval is pending.
+              const changed = {...parent, ask: (request: Parameters<Tool.Context["ask"]>[0]) => request.permission === "background_process"
+                ? Effect.promise(() => writeFile(path.join(project.root, checkedFile), source(1))) : Effect.void}
+              await expect(Effect.runPromise(repair(changed))).rejects.toThrow("Parent checkpoint changed")
+              expect((await Effect.runPromiseExit(readPage(parent)))._tag).toBe("Failure")
+              expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(source(1))
+              expect(await readFile(path.join(project.root, "ready.mjs"), "utf8")).toBe("export const ready = false")
+              return
+            }
+            if (scenario === "parent draft selection") {
+              const unchanged = {...correction, edits: [{oldString: source(2), newString: source(2)}]}
+              const retry = () => Effect.runPromise(confinedWorkers(parent, undefined, undefined, false, unchanged))
+              expect((await retry()).metadata.parallel.status).toBe("branch-failed")
+              await expect(retry()).rejects.toThrow("repeated or exhausted")
+              expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
+            }
+            const published = await Effect.runPromise(repair(parent))
+            expect(published.metadata.parallel.status).toBe("passed")
+            const events = (await readFile(published.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+            const checks = events.slice(0, events.findIndex(e => e.phase === "merged"))
+            expect(checks.some(e => e.phase === "branch-check" && e.branch === "level" && e.passed)).toBe(true)
+            expect(checks.some(e => e.phase === "retained-check" && e.branch === "ready" && e.passed)).toBe(true)
+            expect(checks.filter(e => e.phase === "integration-check" && e.passed).map(e => e.command)).toEqual(
+              Object.values(plan.checks).map(args => args.join(" ")))
+
+            expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(source(3))
+            expect(await readFile(path.join(project.root, "ready.mjs"), "utf8")).toBe("export const ready = true")
+            expect((await Effect.runPromiseExit(repair(parent)))._tag).toBe("Failure")
+            return
+          }
+        }
         const fresh = captures.findIndex((r) => r.kind === "independent")
         const paired = (level: number, base = revision(2)) =>
           captures.findIndex(

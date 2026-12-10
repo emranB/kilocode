@@ -17,13 +17,14 @@ import { equivalentOperationGroup, onlyJavaScriptIndentation } from "./operation
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
 import { localCallReferences } from "./local-call-references"
 import { applicationWriteExceptions, type WriteObservation } from "./application-observations"
+import type { MessageV2 } from "@/session/message-v2"
 import type { Tool } from "@/tool/tool"
 import { directory, type Authority } from "./filesystem"
 import { createOutput, outputPath } from "./output"
 import { run, type CheckObserver } from "./process"
 import { applyCheckpoint, candidate, captureFile, type Checkpoint } from "./worker-checkpoint"
 import { readModelRouting, thinkModeEnabled } from "./routing"
-import { type Worker, WorkerPlan, validateWorkerPlan, workerModel } from "./worker-scope"
+import { type Worker, WorkerPlan, validateWorkerPlan, workerCheck, workerModel } from "./worker-scope"
 
 type Extra = {
   parentSessionID?: string
@@ -160,6 +161,16 @@ function testNames(diagnostic: string, passing: boolean) {
     .filter((name): name is string => name !== undefined && !/\s#\s*(?:skip|todo)\b/i.test(name))
 }
 
+// A duplicated name, a skip, or a name observed with both outcomes cannot
+// establish that the same public subtest changed result between revisions.
+function lostSubtest(previous: string, next: string) {
+  const passed = testNames(previous, true)
+  const failed = testNames(next, false)
+  const ambiguous = new Set([...testNames(previous, false), ...testNames(next, true)])
+  return failed.find(name => !ambiguous.has(name) && passed.includes(name) &&
+    passed.indexOf(name) === passed.lastIndexOf(name) && failed.indexOf(name) === failed.lastIndexOf(name))
+}
+
 function publicAdvance(previous: FailedCheck, next: FailedCheck, writable: readonly string[]) {
   const old = previous.contract?.progress,
     now = next.contract?.progress
@@ -201,16 +212,7 @@ function lostCheckProgress(
   if (publicAdvance(previous, next, writable) < 0)
     return "the same public check failed before a previously completed awaited operation or assertion"
   if (commands[after].includes("--test")) {
-    const passed = testNames(previous.diagnostic, true)
-    const failed = testNames(next.diagnostic, false)
-    const ambiguous = new Set([...testNames(previous.diagnostic, false), ...testNames(next.diagnostic, true)])
-    const lost = failed.find(
-      (name) =>
-        !ambiguous.has(name) &&
-        passed.indexOf(name) >= 0 &&
-        passed.indexOf(name) === passed.lastIndexOf(name) &&
-        failed.indexOf(name) === failed.lastIndexOf(name),
-    )
+    const lost = lostSubtest(previous.diagnostic, next.diagnostic)
     if (lost) return "a previously passing public subtest now fails: " + lost
   }
   if (!previous.contract || !next.contract) return
@@ -437,6 +439,73 @@ async function checkCandidate(
   }
 }
 
+// Only select a read. The ordinary privateDraft transaction recaptures every
+// input and rechecks the live authority before releasing source or publishing.
+export function preferredDraftRead(
+  parts: MessageV2.ToolPart[], turn: string, root: string, plan: WorkerPlan, pins: Record<string, string>,
+  failure: { command: string; snapshot: string; callID: string },
+  permitted: (tool: "background_process" | "bash" | "read" | "edit", pattern: string) => boolean,
+) {
+  const baseline = parts.at(-1)
+  if (baseline?.tool !== "bash" || baseline.callID !== failure.callID || baseline.state.status !== "completed") return
+  const { input, metadata, output } = baseline.state
+  const checked = metadata.checkedSource
+  if (!checked || checked.root !== root || checked.command !== failure.command || input.command !== checked.command ||
+      input.instrumentation || input.candidateCheck || input.sqliteSchema || input.checkOnly || Array.isArray(metadata.checks) ||
+      !Number.isSafeInteger(checked.exit) || checked.exit === 0 || checked.exit !== metadata.exit) return
+
+  const batch = parts.findLast(p => p.tool === "background_process" && p.state.input.action === "verify_parallel")
+  if (batch?.state.status !== "completed") return
+  const report = batch.state.metadata.parallel
+  if (report?.directory !== root || report.status !== "branch-failed") return
+  const saved = [...retained.values()].find(s => s.failure?.turn === turn && s.failure.receipt === report.receipt &&
+    s.checkpoint === report.checkpoint && Date.now() - s.time <= 1800000)
+  const inputs = saved?.inputs
+  if (!inputs || !pins["sovereign.verify.json"] || inputs["sovereign.verify.json"]?.file?.sha !== pins["sovereign.verify.json"] ||
+      !plan.branches.every(b => b.files.every(name => checked.files?.[name] && checked.files[name] === inputs[name]?.file?.sha))) return
+
+  if (!permitted("background_process", "verify_parallel") ||
+      !plan.branches.every(b => b.files.every(name => permitted("edit", name)) &&
+        [...b.context, ...b.files].every(name => permitted("read", name))) ||
+      ![...Object.values(plan.plans), ...Object.values(plan.contracts ?? {}), ...Object.values(plan.checks)]
+        .every(args => permitted("bash", args.join(" ")))) return
+
+  const parent = { snapshot: failure.snapshot, command: failure.command, diagnostic: output, contract: metadata.contract }
+  for (const draft of saved.drafts ?? []) {
+    const branch = plan.branches.find(b => b.name === draft.branch)
+    if (!branch) continue
+    const commands = [plan.contracts?.[branch.name], plan.plans[branch.name]].filter(args => args !== undefined)
+    const args = commands.find(args => args.join(" ") === parent.command)
+    if (!args) continue
+    const script = workerCheck(args)
+    if (!pins[script] || inputs[script]?.file?.sha !== pins[script]) continue
+    const next = draft.latestCheck
+    if (next.command === parent.command) {
+      if (lostCheckProgress(parent, next, commands, branch.files)) continue
+      const passes = testNames(next.diagnostic, true)
+      if (!testNames(output, true).every(name => passes.includes(name))) continue
+      const progress = next.contract?.progress
+      const advanced = progress && pins[progress.file] && inputs[progress.file]?.file?.sha === pins[progress.file] &&
+        publicAdvance(parent, next, branch.files) > 0
+      if (!advanced && !(args.includes("--test") && lostSubtest(next.diagnostic, output))) continue
+    } else if (!advancedCheck(parent, next, commands, branch.files)) {
+      // The verifier stops at the first failed command on each exact candidate.
+      continue
+    }
+    const changed = branch.files.filter(name => Object.hasOwn(draft.files, name) &&
+      createHash("sha256").update(draft.files[name]).digest("hex") !== checked.files[name])
+    const file = next.contract?.sites.find(site => changed.includes(site.file))?.file ?? changed[0]
+    if (!file) continue
+    const offered = parts.some(p => p.tool === "background_process" && p.state.input.privateDraft?.candidate === next.snapshot &&
+      p.state.input.privateDraft?.file === file && p.state.input.privateDraft?.checkpoint === saved.checkpoint)
+    if (!offered) return {
+      action: "verify_parallel" as const,
+      privateDraft: { branch: branch.name, file, candidate: next.snapshot, checkpoint: saved.checkpoint, offset: 0 },
+      ...(batch.state.input.workers && { workers: batch.state.input.workers }),
+    }
+  }
+}
+
 async function authorizeReads(
   root: string,
   worktree: string,
@@ -639,7 +708,8 @@ export function confinedWorkers(
       const editsRequested = privateDraft?.edits !== undefined
       const parentEdits = [...(prior?.parentEdits ?? [])]
       if (privateDraft) {
-        if (!branch || !checked || !branch.files.includes(privateDraft.file) || !Object.hasOwn(checked.files, privateDraft.file))
+        if ((privateDraft.checkpoint !== undefined && privateDraft.checkpoint !== checkpoint) ||
+            !branch || !checked || !branch.files.includes(privateDraft.file) || !Object.hasOwn(checked.files, privateDraft.file))
           throw new Error("No checked private draft for this file at the current project checkpoint.")
         const candidate = checked.latestCheck.snapshot
         const original = Object.fromEntries([...branch.files, ...branch.context].map(name => [name, inputs[name].content]))
@@ -656,7 +726,11 @@ export function confinedWorkers(
           readDraftFiles.set(checked, seen)
           yield* Effect.promise(() => event("parent-draft-read", { file: privateDraft.file, candidate, checkpoint, offset: page.offset }))
           return { title: "Checked private draft", output: JSON.stringify({ branch: branch.name, file: privateDraft.file, candidate, checkpoint,
-            check: checked.latestCheck.command, failure: checked.latestCheck.contract?.failure ?? checked.diagnostic, ...page }),
+            check: checked.latestCheck.command, failure: checked.latestCheck.contract?.failure ?? checked.diagnostic,
+            passedSubtests: testNames(checked.latestCheck.diagnostic, true), ...page,
+            repair: { action: "verify_parallel", privateDraft: { branch: branch.name, file: privateDraft.file, candidate, checkpoint },
+              ...(preferences && { workers: preferences }), ...(proposal && { plan: proposal }) },
+            instruction: "To correct this checked source, call background_process with repair and add privateDraft.edits containing exact oldString/newString pairs from this revision. For another page, add privateDraft.offset. The controller rechecks the branches and the combined changes before publishing." }),
             metadata: { parallel: { status: "draft-page" as const, receipt: file.file, directory: root, checkpoint, editableFiles: [...writes],
               commands: Object.values(plan.checks).map(args => args.join(" ")), workers: [], resumable: false } } }
         }
@@ -697,7 +771,8 @@ export function confinedWorkers(
             ? [
                 `Unchanged checkpoint ${checkpoint}: ${priorFailure.status}. No new checks ran.`,
                 `The complete result is in background_process call ${reportCall}. Evidence: ${priorFailure.receipt}`,
-                priorFailure.resumable ? "The saved batch can resume with resumeParallel=true." : "The saved batch cannot resume.",
+                priorFailure.resumable ? "The saved batch can resume with resumeParallel=true." :
+                  "Automatic worker retries ended for this batch. See the original result for any checked private file actions.",
               ].join("\n")
             : "Saved worker report for the unchanged checkpoint. No new checks ran.\n" + priorFailure.output,
           metadata: {
@@ -1362,7 +1437,7 @@ export function confinedWorkers(
                 ...(rejected && rejected.snapshot !== latestCheck.snapshot
                   ? [describePrivateCheck("rejected", rejected, canRead)]
                   : []),
-                "Neither candidate was published. Read the current project file before editing it.",
+                "The checked source is private. Its revision and page action appear above.",
               ].join("\n")
             }
             failures.push({ branch: branch.name, model: finalModel, diagnostic, draftPath })
@@ -1426,7 +1501,7 @@ export function confinedWorkers(
           "Declared editable project files: " + [...writes].join(", ") + ". The unverified worker changes are private.",
           ...drafts.flatMap(draft => Object.keys(draft.files).map(name => {
             const read = { action: "verify_parallel", privateDraft: {
-              branch: draft.branch, file: name, candidate: draft.latestCheck.snapshot, offset: 0 } }
+              branch: draft.branch, file: name, checkpoint, candidate: draft.latestCheck.snapshot, offset: 0 } }
             const page = draftPage(draft.files[name], 0, previewUnits)
             return "Checked private file: " + JSON.stringify({ read, ...page, command: draft.latestCheck.command,
               passedSubtests: testNames(draft.latestCheck.diagnostic, true),
@@ -1440,7 +1515,8 @@ export function confinedWorkers(
           ),
           resumable
             ? "Use verify_parallel with resumeParallel=true to revalidate passing branches and continue private failed candidates at this checkpoint."
-            : "Inspect the declared project files with a paged read and use a permitted scoped edit where needed. Then run the project checks.",
+            : drafts.length ? "Automatic worker retries ended. Compare the parent public baseline with the checked private source to choose the repair target."
+              : "Inspect the declared project files with a paged read and use a permitted scoped edit where needed. Then run the project checks.",
           `Full worker evidence: ${file.file}`,
         ].join("\n")
         const status = "branch-failed" as const
