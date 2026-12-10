@@ -681,7 +681,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
                 phase,
                 model: "native-large",
                 think: false,
-                seed: "export const value = 3;",
+                seed,
                 evidenceKeys: ["checkedCandidate", "contradiction", "observedChecks", "passedRequirements"],
               },
             ])
