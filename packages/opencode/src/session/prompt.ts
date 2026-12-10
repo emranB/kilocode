@@ -2849,7 +2849,7 @@ export const layer = Layer.effect(
           const localComparison = privateCheck && allowedTest && {id:ulid(),input:{command:allowedTest,workdir:".",candidateCheck:privateCheck.token}}
           const parentChecksAllowed = testAllowed && sovereign && !session.parentID && projectChecks &&
             !pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.blocked
-          const parentChecks = parentChecksAllowed
+          const parentChecks = parentChecksAllowed && projectChecks
             ? [parentBaseline(turnTools, ctx.directory, availablePlan, projectChecks),
                 ...pendingParentChecks(turnTools, ctx.directory, availablePlan, projectChecks)] : []
           const reviewCommand = testAllowed && (editReview?.commands[0] || parentChecks.find(command =>
