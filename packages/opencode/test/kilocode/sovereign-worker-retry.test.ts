@@ -39,7 +39,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
     const independentRequests: {
       phase: number
       model: string
-      input: string
+      seed: string
       evidenceKeys: string[]
       think: boolean
     }[] = []
@@ -135,7 +135,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
             phase,
             model: body.model,
             think: body.think,
-            input: request.files.find((entry: { path: string }) => entry.path === file)?.text,
+            seed: request.files.find((entry: { path: string }) => entry.path === file)?.text,
             evidenceKeys: Object.keys(request.priorAttempt).sort(),
           })
         const content =
@@ -681,7 +681,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
                 phase,
                 model: "native-large",
                 think: false,
-                input: "export const value = 3;",
+                seed,
                 evidenceKeys: ["checkedCandidate", "contradiction", "observedChecks", "passedRequirements"],
               },
             ])

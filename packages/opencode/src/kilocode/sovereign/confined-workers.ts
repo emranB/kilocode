@@ -78,6 +78,7 @@ type CheckObservation = {
   historicalCheck?: FailedCheck
   baseCandidate?: string
   retainedCandidate?: string
+  rejectedExpression?: { file: string; body: string }
   rejectionFact?: string
   clearedRuntime?: string[]
   remainingRuntime?: number
@@ -93,7 +94,7 @@ type Draft = Receipt & {
   observations?: CheckObservation[]
   diagnoses?: Record<string, unknown>
   shownRejections?: string[]
-  triedIndependent?: boolean
+  triedWholeFile?: boolean
   triedStatement?: boolean
   lastStatementScope?: string
   widenedSnapshots?: string[]
@@ -219,6 +220,11 @@ function testNames(diagnostic: string, passing: boolean) {
     .filter((name): name is string => name !== undefined && !/\s#\s*(?:skip|todo)\b/i.test(name))
 }
 
+// TAP labels may repeat or include candidate data. Only result records count toward continuation.
+function passingSubtests(diagnostic: string) {
+  return diagnostic.split(/\r?\n/).filter(line => /^ok \d+(?:\s|$)/.test(line) && !/\s#\s*(?:skip|todo)\b/i.test(line)).length
+}
+
 // A duplicated name, a skip, or a name observed with both outcomes cannot
 // establish that the same public subtest changed result between revisions.
 function lostSubtest(previous: string, next: string) {
@@ -332,7 +338,7 @@ function advancedCheck(
   if (clearedRuntime(previous, next, writable).length) return true
   const before = new Set(testNames(previous.diagnostic, true))
   const after = new Set(testNames(next.diagnostic, true))
-  return after.size > before.size && [...before].every((name) => after.has(name))
+  return passingSubtests(next.diagnostic) > passingSubtests(previous.diagnostic) && [...before].every(name => after.has(name))
 }
 
 function strongerCheck(before: FailedCheck, after: FailedCheck, commands: readonly (readonly string[])[], writable: readonly string[]) {
@@ -362,10 +368,10 @@ function rejectedChanges(files: Record<string, string | null>, proposal: { path:
   }).slice(0, 3)
 }
 
-function independentEvidence(check: FailedCheck, editable: readonly string[], observations: CheckObservation[]) {
+function wholeFileProposal(check: FailedCheck, editable: readonly string[], observations: CheckObservation[], edits: Output) {
   if (!check.contract) return
   const publicSite = (site: { file: string }) => !editable.includes(site.file)
-  return {
+  const priorAttempt = {
     checkedCandidate: check.snapshot,
     contradiction: {
       ...check.contract,
@@ -382,6 +388,15 @@ function independentEvidence(check: FailedCheck, editable: readonly string[], ob
       passedRequirements,
     })),
   }
+  // A checked expression loss can widen to a whole-file repair on the same source.
+  // The independent route uses the workspace files and carries that draft as history.
+  const loss = observations.findLast(row => row.baseCandidate === check.snapshot && row.rejectedExpression)
+  if (loss?.rejectedExpression) return {
+    purpose: "retained-file-repair" as const,
+    priorAttempt,
+    rejectedProposal: { ...loss.rejectedExpression, failure: loss.failure, candidate: loss.candidate, receipt: loss.receipt },
+  }
+  return { purpose: "independent-proposal" as const, priorAttempt, priorDraft: { candidate: check.snapshot, files: edits } }
 }
 
 function describePrivateCheck(state: "retained" | "rejected", check: FailedCheck, canRead: (file: string) => boolean) {
@@ -1070,12 +1085,12 @@ export function confinedWorkers(
             // Only progress present when this dispatch began can fund extra attempts.
             // A sequence of fresh model-authored exceptions must still terminate.
             const priorProgress = draft?.latestCheck.contract?.progress
-            let evidenceRepairsLeft = draft ? commands.length + new Set(testNames(draft.latestCheck.diagnostic, true)).size +
+            let evidenceRepairsLeft = draft ? commands.length + passingSubtests(draft.latestCheck.diagnostic) +
               (priorProgress && !branch.files.includes(priorProgress.file) ? priorProgress.steps.length : 0) : 0
             const starterHash = hash(original)
             // An absent result is unchecked. A null result means the starter passed every branch check.
             let starterCheck: FailedCheck | null | undefined
-            let triedIndependent = draft?.triedIndependent ?? false
+            let triedWholeFile = draft?.triedWholeFile ?? false
             let triedStatement = draft?.triedStatement ?? false
             let lastStatementScope = draft?.lastStatementScope
             const triedTextValues = new Set(draft?.triedTextValues ?? [])
@@ -1136,35 +1151,35 @@ export function confinedWorkers(
                 checkpoint,
               })
               let attemptReceipt: string | undefined
-              const files = { ...original, ...edits }
-              const currentCandidate = hash(files)
-              let attemptCandidate = currentCandidate
+              const retainedFiles = { ...original, ...edits }
+              const retainedHash = hash(retainedFiles)
+              let attemptCandidate = retainedHash
               try {
                 await Effect.runPromiseWith(runtime)(network)
-                const retainedRecovery = latestCheck?.snapshot === currentCandidate
+                const retainedRecovery = latestCheck?.snapshot === retainedHash
                   ? {
-                      currentCandidate,
+                      currentCandidate: retainedHash,
                       latestCheck: { snapshot: latestCheck.snapshot, receipt: latestCheck.receipt, command: latestCheck.command, contract: latestCheck.contract,
                         diagnostic: latestCheck.diagnostic, excerpt: latestCheck.excerpt, previousApplicationCheck: latestCheck.previousApplicationCheck },
                       rejectedEdit: repairRejection ? undefined : rejectedEdit,
                       focusPublicCheck: true,
                       passedRequirements: testNames(latestCheck.diagnostic, true).slice(0, 6),
                       previousChecks: observations
-                        .filter((item) => item.candidate !== currentCandidate)
-                        .map(({ historicalCheck, rejectionFact, ...observation }) => observation),
+                        .filter((item) => item.candidate !== retainedHash)
+                        .map(({ historicalCheck, rejectionFact, rejectedExpression, ...observation }) => observation),
                     }
                   : undefined
-                const target = engine.checkedRepairTarget(retainedRecovery, files, branch.files)
+                const target = engine.checkedRepairTarget(retainedRecovery, retainedFiles, branch.files)
                 const narrow = retainedRecovery && latestCheck?.contract
-                  ? privateStatement(files, branch.files, latestCheck.contract, latestCheck.command)
+                  ? privateStatement(retainedFiles, branch.files, latestCheck.contract, latestCheck.command)
                   : undefined
                 const scope = narrow && latestCheck ? statementScope(latestCheck.command, narrow) : undefined
-                const textKey = narrow?.textValue && hash([currentCandidate, selected, narrow.file, narrow.textValue.start])
+                const textKey = narrow?.textValue && hash([retainedHash, selected, narrow.file, narrow.textValue.start])
                 const textOpportunity = !!textKey && !triedTextValues.has(textKey)
-                const widen = !textOpportunity && canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(currentCandidate))
-                const independentOption =
+                const widen = !textOpportunity && canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(retainedHash))
+                const fallback =
                   !manual && draft && retainedRecovery &&
-                  !textOpportunity && !triedIndependent &&
+                  !textOpportunity && !triedWholeFile &&
                   !widen &&
                   index === attempts.length - 1 &&
                   latestCheck?.contract &&
@@ -1173,25 +1188,30 @@ export function confinedWorkers(
                   !latestCheck.contract.parser &&
                   !latestCheck.contract.endOfInput &&
                   !browserParserFailure(latestCheck.contract.page)
-                    ? independentEvidence(latestCheck, branch.files, observations)
+                    ? wholeFileProposal(latestCheck, branch.files, observations, edits)
                     : undefined
                 // Keep a different eligible approach available after the scoped response is checked.
                 const localizedTarget = target && target.kind !== "public source selection"
-                if (repairRejection && index === attempts.length - 1 && (independentOption || narrow || localizedTarget))
+                if (repairRejection && index === attempts.length - 1 && (fallback || narrow || localizedTarget))
                   attempts.push(selected)
-                const independent = !repairRejection && independentOption
-                if (independent) triedIndependent = true
+                const wholeFileRetry = repairRejection ? undefined : fallback
+                if (wholeFileRetry) triedWholeFile = true
+                const independent = wholeFileRetry?.purpose === "independent-proposal"
+                const baseEdits = independent ? {} : edits
+                const files = independent ? original : retainedFiles
+                const currentCandidate = independent ? starterHash : retainedHash
+                attemptCandidate = currentCandidate
                 // Line- and tail-only prompts omit part of the checked source. For the evidence
                 // retry, carry their check separately so the provider uses its ordinary edit schema.
                 const fullSource = repairRejection && localizedTarget
-                const recovery = independent ? undefined : fullSource && retainedRecovery ? {
+                const recovery = wholeFileRetry ? undefined : fullSource && retainedRecovery ? {
                   ...retainedRecovery,
                   latestCheck: { ...retainedRecovery.latestCheck, contract: undefined },
                   checkedContract: retainedRecovery.latestCheck.contract,
                 } : retainedRecovery
                 const repair = !!recovery
-                const parserLine = independent || fullSource ? undefined : target
-                const statement = manual || independent || widen || repairRejection ? undefined :
+                const parserLine = wholeFileRetry || fullSource ? undefined : target
+                const statement = manual || wholeFileRetry || widen || repairRejection ? undefined :
                   narrow?.textValue && !textOpportunity ? { ...narrow, textValue: undefined } : narrow
                 if (statement?.textValue && textKey) triedTextValues.add(textKey)
                 if (widen && !repairRejection) widenedSnapshots.add(currentCandidate)
@@ -1212,8 +1232,8 @@ export function confinedWorkers(
                   currentCandidate,
                   previousFailureCandidate: diagnosticCandidate,
                   previousFailureReceipt: diagnosticReceipt,
-                  currentCheckReceipt: retainedRecovery?.latestCheck.receipt,
-                  currentCheckFailure: retainedRecovery?.latestCheck.excerpt,
+                  currentCheckReceipt: independent ? undefined : retainedRecovery?.latestCheck.receipt,
+                  currentCheckFailure: independent ? undefined : retainedRecovery?.latestCheck.excerpt,
                   checkResults: pages.checks,
                   readCheckPage: async (request: unknown) => {
                     try {
@@ -1254,7 +1274,7 @@ export function confinedWorkers(
                   diagnoses,
                   checkedLocalCalls: (sites: { path: string; line: number }[]) => localCallReferences(files, branch.files, sites),
                   acceptance,
-                  independent,
+                  wholeFileRetry,
                   statement,
                   previousStatement,
                   integrationIssue: previous && !draft && !latestCheck ? integrationIssue : undefined,
@@ -1319,21 +1339,21 @@ export function confinedWorkers(
                     throw new Error("The proposal leaves the checked call arguments, conditions and order unchanged.")
                 }
                 const proposedEdits = {
-                  ...edits,
+                  ...baseEdits,
                   ...Object.fromEntries(proposal.map((row) => [row.path, row.content])),
                 }
                 const updated = { ...original, ...proposedEdits }
                 const proposedHash = hash(updated)
                 attemptCandidate = proposedHash
                 const previousRegression = checkedRegression(proposedHash, observations)
-                const independentCheck = independent
+                const checkedProposal = wholeFileRetry
                   ? (proposedHash === latestCheck?.snapshot ? latestCheck : observations.findLast(item => item.candidate === proposedHash))
                   : undefined
-                const duplicate = independentCheck ?? previousRegression
+                const duplicate = checkedProposal ?? previousRegression
                 if (duplicate)
                   attemptReceipt = checkReceipts.find(row => row.receipt === duplicate.receipt && row.candidate === proposedHash)?.receipt
-                if (independentCheck)
-                  throw new Error("The independent proposal repeated an already checked implementation.")
+                if (checkedProposal)
+                  throw new Error("The whole-file proposal repeated an already checked implementation.")
                 if (previousRegression) {
                   // A resumed statement request reads its saved rejection from the retained draft.
                   if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, previousRegression.reason)
@@ -1376,7 +1396,7 @@ export function confinedWorkers(
                       (lostCheckProgress(latestCheck, proposedCheck, commands, branch.files) ||
                         (latestCheck.contract && proposedCheck.contract &&
                           !advancedCheck(latestCheck, proposedCheck, commands, branch.files) &&
-                          newUnresolvedLine(latestCheck.contract, proposedCheck.contract, files, updated, branch.files)) ||
+                          newUnresolvedLine(latestCheck.contract, proposedCheck.contract, retainedFiles, updated, branch.files)) ||
                         (reappeared &&
                           "a previously cleared application error was observed again: " + reappeared.failure) ||
                         (indentationOnly ? "only indentation changed and the same public assertion still fails" : undefined) ||
@@ -1384,8 +1404,8 @@ export function confinedWorkers(
                           ? "the expression change did not advance the failed public check" : undefined) ||
                         (manual && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
                           ? "the parent proposal earned no additional passing checks or observed public progress" : undefined) ||
-                        (independent && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
-                          ? "the independent proposal earned no additional passing checks"
+                        (wholeFileRetry && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
+                          ? (independent ? "the independent proposal" : "the whole-file repair") + " earned no additional passing checks"
                           : undefined))
                     const changes = regression ? rejectedChanges(files, proposal, proposedCheck) : []
                     const progress = check.contract?.progress
@@ -1404,6 +1424,7 @@ export function confinedWorkers(
                       }),
                       ...(regression && latestCheck && {
                         regression,
+                        ...(statement?.textValue && typeof value.replacement === "string" && { rejectedExpression: { file: statement.file, body: value.replacement } }),
                         historicalCheck: proposedCheck,
                         baseCandidate: currentCandidate,
                         retainedCandidate: latestCheck.snapshot,
@@ -1609,7 +1630,7 @@ export function confinedWorkers(
                 observations,
                 diagnoses,
                 shownRejections: [...shownRejections],
-                triedIndependent,
+                triedWholeFile,
                 triedStatement,
                 lastStatementScope,
                 widenedSnapshots: [...widenedSnapshots],
@@ -1664,8 +1685,8 @@ export function confinedWorkers(
         const name = saved.branch
         const check = saved.latestCheck.command
         // Any registered check can emit TAP. Count passes even when labels depend on candidate data.
-        const passed = new Set(testNames(saved.latestCheck.diagnostic, true))
-        for (let count = 1; count <= passed.size; count++)
+        const passed = passingSubtests(saved.latestCheck.diagnostic)
+        for (let count = 1; count <= passed; count++)
           marks.add(JSON.stringify([name, check, "passing subtests", count]))
         // Runtime clearances are comparable at the same fixed public check site.
         for (const observation of saved.observations ?? []) {

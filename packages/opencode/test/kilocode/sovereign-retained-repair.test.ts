@@ -33,7 +33,31 @@ import { provideTestInstance } from "../fixture/fixture"
 const plugin =
   process.env.SOVEREIGN_PARALLEL_MODULE ??
   fileURLToPath(new URL("../../../../../plugins/parallel.mjs", import.meta.url))
-const checkedFile = "level.mjs"
+const captionDraft = [
+  "export function paint(row, caption) {",
+  '  row.innerHTML = `<output>${caption}</output>`;',
+  "}",
+].join("\n")
+const captionFix = captionDraft.replace('row.innerHTML = `<output>${caption}</output>`', 'row.textContent = caption')
+const captionCheck = [
+  'import { paint } from "./caption.mjs"',
+  'import { label } from "./label.mjs"',
+  'import assert from "node:assert/strict"',
+  'assert.equal(label, "draft")',
+  'const expected = "<em>North</em>", row = {}',
+  'paint(row, expected)',
+  'const inner = row.innerHTML?.slice("<output>".length, -"</output>".length) ?? ""',
+  'const children = Array.from(inner.matchAll(/<([a-z]+)>/g), m => m[1])',
+  'const name = row.textContent ?? inner.replace(/<[^>]+>/g, "")',
+  'if (name !== expected) {',
+  '  const control = {role: "status", name}',
+  '  const shape = {control: {tag: "output", children}, labels: [], labelledBy: [], hasAriaLabel: false}',
+  '  console.error("[sovereign browser controls]", JSON.stringify([control]))',
+  '  console.error("[sovereign accessible name sources]", JSON.stringify([{...control, shapes: [shape]}]))',
+  '  console.error("waiting for getByRole(\'status\', { name: \'<em>North</em>\', exact: true })")',
+  '  throw Object.assign(new Error("caption read " + name), {name: "locator.waitFor"})',
+  '}',
+].join("\n")
 const source = (level: number) => "export const level = " + level + "\n"
 const publicCheck = [
   'import { test } from "node:test"',
@@ -69,10 +93,13 @@ test
   .each([
     "distinct rejected edits",
     "independent retry changes one of two files",
+    "whole-file repair after a rejected expression",
     "repeated rejected edit",
     "equivalent edit outcomes",
     "varying runtime messages",
     "passing subtests from a direct Node script",
+    "additional passing subtest with a duplicate label",
+    "renamed duplicate passing subtest",
     "last scheduled rejection",
     "promoted continuation",
     "different draft author",
@@ -87,29 +114,40 @@ test
     "provider denial",
   ])("resumed scoped repair with %s", async (scenario) => {
   await using project = await packageOutput()
-  const directScript = scenario === "passing subtests from a direct Node script"
-  const twoFiles = scenario === "independent retry changes one of two files"
+  const renamed = scenario === "renamed duplicate passing subtest"
+  const duplicate = scenario === "additional passing subtest with a duplicate label"
+  const directScript = duplicate || renamed || scenario === "passing subtests from a direct Node script"
+  const expression = scenario === "whole-file repair after a rejected expression"
+  const twoFiles = expression || scenario === "independent retry changes one of two files"
+  const checkedFile = expression ? "caption.mjs" : "level.mjs"
   const sibling = "label.mjs"
   const originalLabel = 'export const label = "original"\n'
   const draftLabel = 'export const label = "draft"\n'
-  const checkFile = directScript ? "checks.cjs" : "level-check.mjs"
-  const levelCommand = directScript ? ["node", checkFile] : ["node", "--test", checkFile]
-  const checkSource = directScript ? [
+  const checkFile = expression ? "caption-check.mjs" : directScript ? "checks.cjs" : "level-check.mjs"
+  const levelCommand = directScript || expression ? ["node", checkFile] : ["node", "--test", checkFile]
+  const checkSource = expression ? captionCheck : renamed ? [
+    'import("./level.mjs").then(({ level }) => {',
+    '  console.log("TAP version 13\\n1..3\\nok 1 - available")',
+    '  console.log("ok 2 - " + (level === 0 ? "available" : "present"))',
+    '  console.log("not ok 3 - complete")',
+    '  process.exitCode = 1',
+    '})',
+  ].join("\n") : directScript ? [
     'import("./level.mjs").then(({ level }) => {',
     '  console.log("TAP version 13\\n1..3")',
-    '  for (const [i, label] of ["available", "intermediate", "complete"].entries()) {',
+    `  for (const [i, label] of ["available", "${duplicate ? "available" : "intermediate"}", "complete"].entries()) {`,
     '    console.log((level >= i ? "ok " : "not ok ") + (i + 1) + " - " + label)',
     '    if (level < i) process.exitCode = 1',
     '  }',
     '})',
   ].join("\n") : publicCheck
-  const revision = (level: number, label?: string) =>
+  const revision = (level: number | string, label?: string) =>
     createHash("sha256")
-      .update(JSON.stringify({ [checkedFile]: source(level), ...(label && { [sibling]: label }), [checkFile]: checkSource }))
+      .update(JSON.stringify({ [checkedFile]: typeof level === "string" ? level : source(level), ...(label && { [sibling]: label }), [checkFile]: checkSource }))
       .digest("hex")
   const plan: WorkerPlan = {
     branches: [
-      { name: "level", request: "Implement level", files: twoFiles ? [checkedFile, sibling] : [checkedFile], context: [checkFile] },
+      { name: "level", request: expression ? "Display the literal caption with the draft label" : "Implement level", files: twoFiles ? [checkedFile, sibling] : [checkedFile], context: [checkFile] },
       { name: "ready", request: "Implement ready", files: ["ready.mjs"], context: ["ready-check.mjs"] },
     ],
     plans: { level: levelCommand, ready: ["node", "ready-check.mjs"] },
@@ -117,7 +155,7 @@ test
   }
   const restore = restoreCases.includes(scenario)
   const privateRepair = restore || ["parent draft selection", "more public assertions", "later workspace edit"].includes(scenario)
-  const starter = scenario === "equal starter progress" ? source(2) + "// original" :
+  const starter = expression ? "export function paint() {}" : scenario === "equal starter progress" ? source(2) + "// original" :
     scenario === "more public assertions" ? source(0) : source(-1)
   for (const [name, text] of Object.entries({
     "sovereign.verify.json": JSON.stringify({parallel: plan}),
@@ -143,7 +181,7 @@ test
     const args =
       command === "--test " + checkFile
         ? ["--test-reporter=tap", checkFile]
-        : command === "ready-check.mjs" || (directScript && command === checkFile)
+        : command === "ready-check.mjs" || ((directScript || expression) && command === checkFile)
           ? [command]
           : undefined
     if (!args) throw Error("unexpected check")
@@ -232,9 +270,13 @@ test
             cause: "level is too low",
             changes: scenario === "repeated rejected edit" ? [] : [{ path: checkedFile, line: 1, change: "adjust level" }],
           }
-        else {
+        else if (req.selectedExpression) {
+          reply = { replacement: req.rejectedProposal ? req.selectedExpression : "caption.toUpperCase()" }
+        } else if (req.selectedFunction) {
+          reply = { body: req.selectedFunction.previousStatement, imports: [] }
+        } else {
           const [file] = req.allowedPaths
-          const kind = req.priorAttempt ? "independent" : "proposal"
+          const kind = req.operation === "retained-file-repair" ? "retained-file-repair" : req.priorAttempt ? "independent" : "proposal"
           const text =
             req.editableSources?.[0].lines.map((line: [number, string]) => line[1]).join("\n") ??
             req.files?.find((entry: { path: string }) => entry.path === file)?.text
@@ -252,6 +294,7 @@ test
             else next = (payload.model === "large") === (scenario !== "different draft author") ? 2 : -1
           }
           let content = file === checkedFile ? source(next) : "export const ready = true"
+          if (expression && file === checkedFile) content = req.operation === "retained-file-repair" ? captionFix : captionDraft
           // A fresh spelling at the same anchor still gets verified. It produces the same public loss.
           if (resumed && scenario === "equivalent edit outcomes" && kind === "proposal")
             content = source(1).trimEnd() + " // variant " + captures.length + "\n"
@@ -383,29 +426,86 @@ test
           .split("\n")
           .map((line) => JSON.parse(line))
         expect(events.some((row) => row.phase === "reused" && row.branch === "ready")).toBe(true)
-        if (twoFiles) {
+        if (scenario === "independent retry changes one of two files") {
           const dispatch = events.find(row => row.purpose === "independent-proposal")
           const packet = JSON.parse(await readFile(dispatch.requestPath, "utf8"))
           const request = JSON.parse(packet.messages[1].content)
           expect(request.files.map(({ path, text }: { path: string; text: string }) => [path, text])).toEqual([
-            [checkedFile, source(2)], [sibling, draftLabel], [checkFile, checkSource],
+            [checkedFile, starter], [sibling, originalLabel], [checkFile, checkSource],
           ])
-          expect(request.currentCandidate).toBe(revision(2, draftLabel))
+          expect(request.currentCandidate).toBe(revision(starter, originalLabel))
           expect(dispatch.candidate).toBe(request.currentCandidate)
-          expect(request.priorAttempt.checkedCandidate).toBe(request.currentCandidate)
+          expect(request.priorAttempt.checkedCandidate).toBe(revision(2, draftLabel))
           const initial = (await readFile(first.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
-          const checked = initial.findLast(row => row.phase === "branch-check" && row.candidate === request.currentCandidate)
+          const checked = initial.findLast(row => row.phase === "branch-check" && row.candidate === request.priorAttempt.checkedCandidate)
           expect(checked?.receipt).toEqual(expect.any(String))
-          expect(request.currentCheckReceipt).toBe(checked.receipt)
-          expect(request.currentCheckFailure).toContain("not ok 2 - stages")
+          expect(request.operation).toBe("independent-proposal")
+          expect(request.priorDraft).toEqual({
+            candidate: checked.candidate, files: { [checkedFile]: source(2), [sibling]: draftLabel },
+          })
+          expect(request.currentCheckReceipt).toBeUndefined()
+          expect(request.currentCheckFailure).toBeUndefined()
           expect(request.checkResults).toContainEqual(expect.objectContaining({
-            receipt: checked.receipt, candidate: request.currentCandidate, passed: false,
+            receipt: checked.receipt, candidate: request.priorAttempt.checkedCandidate, passed: false,
           }))
           expect(last.metadata.parallel.status, last.output).toBe("passed")
           expect(events.find(row => row.phase === "branch-verified" && row.branch === "level")?.candidate)
-            .toBe(revision(3, draftLabel))
+            .toBe(revision(3, originalLabel))
           expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(source(3))
+          expect(await readFile(path.join(project.root, sibling), "utf8")).toBe(originalLabel)
+          return
+        }
+        if (expression) {
+          const dispatch = events.find(row => row.purpose === "retained-file-repair")
+          expect(dispatch).toBeDefined()
+          const packet = JSON.parse(await readFile(dispatch.requestPath, "utf8"))
+          const request = JSON.parse(packet.messages[1].content)
+          expect(request.operation).toBe("retained-file-repair")
+          expect(request.files.map(({ path, text }: { path: string; text: string }) => [path, text])).toEqual([
+            [checkedFile, captionDraft], [sibling, draftLabel], [checkFile, checkSource],
+          ])
+          expect(request.currentCandidate).toBe(revision(captionDraft, draftLabel))
+          expect(dispatch.candidate).toBe(request.currentCandidate)
+          expect(request.priorAttempt.checkedCandidate).toBe(request.currentCandidate)
+          const initial = (await readFile(first.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+          const checked = initial.find(row => row.phase === "branch-check" && row.candidate === request.currentCandidate)
+          expect(checked?.receipt).toEqual(expect.any(String))
+          expect(request.currentCheckReceipt).toBe(checked.receipt)
+          expect(request.checkResults).toContainEqual(expect.objectContaining({
+            receipt: checked.receipt, candidate: request.currentCandidate, passed: false,
+          }))
+          expect(request.currentCheckFailure).toContain("caption read North")
+          const loss = initial.find(row => row.phase === "retained-progress" && row.retained === checked.candidate)
+          expect(loss.receipt).not.toBe(checked.receipt)
+          const retry = initial.findLast(row => row.purpose === "checked-text-expression")
+          const retryPacket = JSON.parse(await readFile(retry.requestPath, "utf8"))
+          const retryRequest = JSON.parse(retryPacket.messages[1].content)
+          expect(retryRequest).toMatchObject({
+            selectedExpression: "caption", currentCandidate: checked.candidate, currentCheckReceipt: checked.receipt,
+            previousAttempt: { candidate: loss.rejected, receipt: loss.receipt },
+            rejectedProposal: { body: "caption.toUpperCase()", failure: "locator.waitFor: caption read NORTH" },
+          })
+          expect(request.rejectedProposal).toMatchObject({
+            body: "caption.toUpperCase()", candidate: loss.rejected, receipt: loss.receipt, failure: "locator.waitFor: caption read NORTH",
+          })
+          expect(request.checkResults).toContainEqual(expect.objectContaining({ candidate: loss.rejected, receipt: loss.receipt, rejected: true }))
+          expect(last.metadata.parallel.status, last.output).toBe("passed")
+          expect(events.find(row => row.phase === "branch-verified" && row.branch === "level")?.candidate)
+            .toBe(revision(captionFix, draftLabel))
+          expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(captionFix)
           expect(await readFile(path.join(project.root, sibling), "utf8")).toBe(draftLabel)
+          return
+        }
+        if (renamed) {
+          const progress = events.find(row => row.phase === "continuation-evidence")
+          expect(last.metadata.parallel.checkpoint).toBe(first.metadata.parallel.checkpoint)
+          expect(events.some(row => row.phase === "branch-check" && row.candidate === revision(1))).toBe(true)
+          const initial = (await readFile(first.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+          expect(initial.find(row => row.phase === "continuation-evidence").newlyPassed).toContain(
+            JSON.stringify(["level", "node checks.cjs", "passing subtests", 2]))
+          expect(progress.newlyPassed).toEqual([])
+          expect(last.metadata.parallel.resumable).toBe(false)
+          expect((await Effect.runPromise(resume())).metadata.parallel.receipt).toBe(last.metadata.parallel.receipt)
           return
         }
         if (directScript) {
@@ -589,7 +689,7 @@ test
           }
         }
         const fresh = captures.findIndex((r) => r.kind === "independent")
-        const paired = (level: number) =>
+        const paired = (level: number, base = revision(2)) =>
           captures.findIndex(
             (r) =>
               r.kind === "proposal" &&
@@ -597,7 +697,7 @@ test
               r.candidate === revision(2) &&
               r.text === source(2) &&
               r.rejected.some(
-                (row) => row.baseCandidate === revision(2) && row.candidate === revision(level) && row.regression,
+                (row) => row.baseCandidate === base && row.candidate === revision(level) && row.regression,
               ),
           )
         if (scenario === "repeated rejected edit") {
@@ -634,7 +734,7 @@ test
           expect(events.filter((row) => row.phase === "retained-progress")).toHaveLength(4)
         } else if (scenario === "last scheduled rejection") {
           expect(fresh).toBe(1)
-          expect(paired(-2)).toBeGreaterThan(fresh)
+          expect(paired(-2, revision(-1))).toBeGreaterThan(fresh)
           expect(captures).toHaveLength(3)
         } else {
           expect(
@@ -647,8 +747,8 @@ test
           // Same assertion message, different public lines and rejected revisions.
           expect(paired(0)).toBeGreaterThan(paired(1))
           expect(fresh).toBeGreaterThan(paired(0))
-          expect(captures[fresh].text).toBe(source(2))
-          expect(paired(-2)).toBeGreaterThan(fresh)
+          expect(captures[fresh].text).toBe(starter)
+          expect(paired(-2, revision(-1))).toBeGreaterThan(fresh)
           expect(captures).toHaveLength(5)
         }
         const count = captures.length
