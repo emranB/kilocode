@@ -200,6 +200,29 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
   return { observed: true, source, sourceHash, original, documents, callers, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
 }
 
+// A stalled repair may request one complete source. Its native write gets a
+// verification even when earlier edits used the ordinary public-check budget.
+export function publicCheckRecovery() {
+  let state: "available" | "pending" | "used" = "available"
+  let recoveryWrite: string | undefined
+  return {
+    request() {
+      if (state !== "available") return false
+      state = "pending"
+      return true
+    },
+    get pending() { return state === "pending" },
+    finish(write?: string) {
+      if (state !== "pending") return
+      state = "used"
+      recoveryWrite = write
+    },
+    canCheck(attempts: number, write?: string) {
+      return attempts < 16 || (!!write && write === recoveryWrite)
+    },
+  }
+}
+
 export function checkedProposalSchema(patch: boolean, anchors?: string[]): JSONSchema7 {
   const text = { type: "string" as const }
   return patch ? {

@@ -13,7 +13,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
-import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, lostPublicAssertions, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, draftRepairScope, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, lostPublicAssertions, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, draftRepairScope, publicCheckRecovery, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore, revertedGuidance, revertedPatches } from "@/kilocode/sovereign/checked-source" // kilocode_change
@@ -1771,7 +1771,7 @@ export const layer = Layer.effect(
       let finalRestore = false
       let parentOffers: { user: string; checks: Set<string>; lastCheck: string; tree: string; editID?: string } | undefined
       let parentRepair: { user: string; callID: string; tree: string; file: string; sha: string; receipt: string; context: readonly string[]; replacement?: {startLine: number; endLine: number; newString: string} } | undefined
-      let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
+      let checkedWrite: StreamInput["localWrite"]
       const publicReads = new Set<string>()
       const drafts = repairDrafts()
       let rejectedDraft: { id: string; scope: string; text: string; line: number; error: string } | undefined
@@ -1787,13 +1787,7 @@ export const layer = Layer.effect(
       let observeAssertions = publicAssertionHistory()
       let earlierAssertions: ReturnType<typeof observeAssertions>
       const checkedProposals = new Map<string, number>()
-      let completeCandidatePending = false
-      let completeCandidateUsed = false
-      const useCompleteCandidate = () => {
-        if (completeCandidateUsed || testAttempts >= 15) return false
-        completeCandidatePending = completeCandidateUsed = true
-        return true
-      }
+      const completeRecovery = publicCheckRecovery()
       let rewriteFile: string | undefined
       let rewriteTries = 0
       let confinedBuild: ReturnType<typeof registeredBuild> | null
@@ -2287,7 +2281,7 @@ export const layer = Layer.effect(
         // kilocode_change end
 
         if (
-          !strategy && !guidance && !actionRetry && !parentRepair && !checkedWrite && !completeCandidatePending && !privateCheck && // kilocode_change - the verifier can continue a completed turn
+          !strategy && !guidance && !actionRetry && !parentRepair && !checkedWrite && !completeRecovery.pending && !privateCheck && // kilocode_change - the verifier can continue a completed turn
           lastAssistant?.finish &&
           !["tool-calls"].includes(lastAssistant.finish) &&
           lastAssistant.id !== input.resume && // kilocode_change
@@ -2842,7 +2836,8 @@ export const layer = Layer.effect(
               earlierAssertions = undefined
             }
           }
-          const lastEdit = allowedTest && turnTools.findLast(part => mutationFiles([part]).length > 0)?.id
+          const latestMutation = allowedTest ? turnTools.findLast(part => mutationFiles([part]).length > 0) : undefined
+          const lastEdit = latestMutation?.id
           const testKey = lastEdit || "initial"
           const failedAssertion = checkedExit !== undefined && checkedExit !== 0 && checkDiagnostic && rewriteFile?.endsWith(".c") &&
             nativePublicPhase(ctx.directory, rewriteFile, checkDiagnostic, immutableInputs ?? {}) === "runtime" &&
@@ -2853,7 +2848,8 @@ export const layer = Layer.effect(
           const sqlEvidence = allowedTest && lastEdit && checkedExit === 0 && lastCheckEdit === testKey && immutableInputs
             ? sqliteRequirements(ctx.directory, allowedTest, turnTools, immutableInputs) : undefined
           const sqlCheck = sqlEvidence && schemaPlan && lastSchemaEdit !== testKey ? schemaPlan : undefined
-          const shouldTest = allowedTest && (instrument || sqlCheck || (testKey !== lastCheckEdit && (testAttempts < 16 || finalRestore)))
+          const checkBudget = completeRecovery.canCheck(testAttempts, ownedStop ? undefined : latestMutation?.callID)
+          const shouldTest = allowedTest && (instrument || sqlCheck || (testKey !== lastCheckEdit && (checkBudget || finalRestore)))
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
           const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localComparison = privateCheck && allowedTest && {id:ulid(),input:{command:allowedTest,workdir:".",candidateCheck:privateCheck.token}}
@@ -3157,8 +3153,8 @@ export const layer = Layer.effect(
           const draftScope = (file: string, baseHash: string, checkpoint = checkedTree!): DraftScope => ({
             workspace: ctx.directory, user: lastUser.id, command: allowedTest!, checkpoint, file: path.relative(ctx.directory, file), baseHash,
           })
-          const localWrite = rewrite && checkedWrite?.filePath === rewrite ? { id: ulid(), input: checkedWrite } : undefined
-          if (localWrite || (rewrite && checkedWrite?.filePath !== rewrite)) checkedWrite = undefined
+          const localWrite = rewrite && checkedWrite?.input.filePath === rewrite ? checkedWrite : undefined
+          if (rewrite) checkedWrite = undefined
           if (!localComparison && !localWrite && rewrite && focusedInput && repairContext?.source !== undefined && tools.write) {
             const current = yield* Effect.promise(() => captureFile(ctx.directory, path.relative(ctx.directory, rewrite), false).catch(() => undefined))
             if (current?.file && (!repairContext.sourceHash || current.file.sha === repairContext.sourceHash) && current.content?.replaceAll("\r\n", "\n").replace(/\n$/, "") === repairContext.source) {
@@ -3173,7 +3169,7 @@ export const layer = Layer.effect(
               }
               const nativeApi = nativeApis.get(rewrite)
               const freshNative = !attempt && nativeApi?.incomplete && repairContext.original === repairContext.source
-              const completeCandidate = completeCandidatePending || freshNative
+              const completeCandidate = completeRecovery.pending || freshNative
               const scope = draftScope(rewrite, current.file.sha)
               if (initialUnit && initialUnit.tree === checkedTree && !bestPublic.has(rewrite)) {
                 bestPublic.set(rewrite, {cases: Object.keys(initialUnit.locations), locations: initialUnit.locations,
@@ -3316,7 +3312,6 @@ export const layer = Layer.effect(
                 return "break" as const
               }
               if (validationMessage) editValidation = undefined
-              completeCandidatePending = false
               rejectedDraft = undefined
               checkedProposals.set(rewrite, attempt + 1)
               if (comparison && proof && immutableInputs && allowedTest) {
@@ -3368,11 +3363,15 @@ export const layer = Layer.effect(
               const replayedDraft = content && drafts.rejects(scope, content)
               const previousSyntaxError = content && invalidSources.get(rewrite, current.file.sha, content, checkedTree)
               const previousFailure = (replayedDraft && "These bytes belong to a rejected proposal on this checkpoint.") || previousSyntaxError || (content && failedProposals.get(JSON.stringify([checkedTree,rewrite,content])))
-              if (answer !== "compact" && handle.message.finish === "stop" && content && !previousFailure) {
+              if (finished && content && !previousFailure && (!completeRecovery.pending || content !== current.content)) {
                 proposedFrom = checkedTree ? {tree:checkedTree,file:rewrite,source:content} : undefined
-                checkedWrite = { filePath: rewrite, content, expectedSourceHash: current.file.sha }
+                checkedWrite = { id: ulid(), input: { filePath: rewrite, content, expectedSourceHash: current.file.sha } }
+                if (completeRecovery.pending) finalRestore = false
+                completeRecovery.finish(checkedWrite.id)
                 return "continue" as const
               }
+              const exhaustedRecovery = completeRecovery.pending && (testAttempts >= 16 || finalRestore)
+              completeRecovery.finish()
               if (currentKey && rangeIssue) {
                 rejectedSources.set(currentKey, rangeIssue)
               } else if (currentKey && editIssues.length) {
@@ -3384,8 +3383,8 @@ export const layer = Layer.effect(
                   "Choose a distinct applicable change to the current source." + preview)
               }
               const route = yield* parentRepairRoute(lastUser.model)
-              if (route.fail("incomplete checked source proposal at " + checkedTree) === "stalled") {
-                if (useCompleteCandidate()) return "continue" as const
+              if (exhaustedRecovery || route.fail("incomplete checked source proposal at " + checkedTree) === "stalled") {
+                if (completeRecovery.request()) return "continue" as const
                 terminal = "repeated-failure"
                 reason = "The available models did not return a complete source proposal for the failing public check."
                 return "break" as const
@@ -3554,7 +3553,7 @@ export const layer = Layer.effect(
             if (best?.original.exit === 0 && (!needsSupplement || best.supplemental?.exit === 0)) {
               const content=offer.contents[best.index]
               proposedFrom={tree:offer.tree,file:offer.file,source:content}
-              checkedWrite={filePath:offer.file,expectedSourceHash:offer.sha,content}
+              checkedWrite = { id: ulid(), input: { filePath: offer.file, expectedSourceHash: offer.sha, content } }
               actionRetry="Request the normal write approval for a privately checked improvement, then rerun the public checks on the workspace."
               return "continue" as const
             }
@@ -3672,7 +3671,6 @@ export const layer = Layer.effect(
                   "The supplied public check failed. Keep its original tests intact. Use the current implementation and the public task description to repair the cause, then verify again.") +
                   "\nCommand: " + allowedTest + "\n" + checkDiagnostic
                 if (lastEdit && testAttempts >= 2) {
-                  const latestMutation = turnTools.findLast(part => mutationFiles([part]).length > 0)
                   const paths = latestMutation ? mutationFiles([latestMutation]) : []
                   if (paths.length === 1) {
                     const file = path.resolve(ctx.directory, paths[0])
@@ -3745,7 +3743,7 @@ export const layer = Layer.effect(
                               drafts.remember(scope, testPart.callID, "Completed " + gainedSteps.join(", ") + ". " + regression + "\n" + checkDiagnostic.slice(-500),
                                 [{label: "checked implementation", text: candidate.content, postimage: candidate.content}])
                             }
-                            checkedWrite = {filePath:file,content:prior.source,expectedSourceHash:candidate.file.sha}
+                            checkedWrite = { id: ulid(), input: { filePath: file, content: prior.source, expectedSourceHash: candidate.file.sha } }
                             actionRetry = "Restore the checked source before applying another repair. " + regression
                           } else if (!lost && (baselinePassed || phase === "runtime" || failedCases)) {
                             if (gainedSteps.length) {
@@ -3770,7 +3768,7 @@ export const layer = Layer.effect(
                   const route = yield* parentRepairRoute(lastUser.model)
                   const next = route.fail("public test: " + checkDiagnostic)
                   if (next === "stalled" || testAttempts >= 16 || finalRestore) {
-                    if (rewriteFile && useCompleteCandidate()) return "continue" as const
+                    if (rewriteFile && completeRecovery.request()) return "continue" as const
                     terminal = "repeated-failure"
                     reason = "The supplied public check is still failing. " + checkDiagnostic
                     return "break" as const
@@ -3881,14 +3879,14 @@ export const layer = Layer.effect(
                   }
                   const step = route.fail("rejected source edit at " + checkedTree + (syntax ? ": " + rejected.state.error.slice(0, 250) : ""))
                   rewriteTries++
-                  if (step !== "stalled" && rewriteTries <= 8) {
+                  if (step !== "stalled" && rewriteTries <= 8 && testAttempts < 16) {
                     rewriteFile = target
                     unresolvedInvalidTool = undefined
                     actionRetry = "The last source change did not execute. Use the recorded source and the public test failure for a complete correction. " +
                       rejected.state.error.slice(0, 900) + "\n" + checkDiagnostic
                     return "continue" as const
                   }
-                  if (useCompleteCandidate()) {
+                  if (completeRecovery.request()) {
                     rewriteFile = target
                     return "continue" as const
                   }

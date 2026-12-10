@@ -6,7 +6,7 @@ import { createHash } from "node:crypto"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, tracedPublicLines, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, checkedProposalSchema, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, publicUnitLocations, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, advancedPublicUnit, publicRegression, publicUnitFailures, checkedDiagnosis, checkedRegionContent, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, publicCheckRecovery, checkedProposalContent, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, pendingBuild, registeredBuild, registeredPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build"
 import { outcomeFindings, outcomeProbeKey, outcomeReadback, outcomeSearch, requestedOutcomes, tacticForOutcome } from "@/kilocode/session/requested-outcomes"
 
 const cwd = process.cwd()
@@ -157,6 +157,28 @@ test("registered public tests require explicit verification and a single-test de
     {success: {test: []}},
     {success: {build: "node a.cjs"}},
   ]) expect(registeredPublicTest(JSON.stringify(other))).toBeUndefined()
+})
+
+test("one complete source recovery can verify its own write after ordinary checks are exhausted", () => {
+  for (const attempts of [14, 15, 16, 21]) {
+    const recovery = publicCheckRecovery()
+    expect(recovery.canCheck(attempts, "earlier edit")).toBe(attempts < 16)
+    expect(recovery.request()).toBe(true)
+    expect(recovery.pending).toBe(true)
+    expect(recovery.request()).toBe(false)
+    recovery.finish("complete source write")
+    expect(recovery.pending).toBe(false)
+    expect(recovery.canCheck(attempts, "complete source write")).toBe(true)
+    expect(recovery.canCheck(21, "unrelated edit")).toBe(false)
+    expect(recovery.request()).toBe(false)
+    recovery.finish("another write")
+    expect(recovery.canCheck(21, "another write")).toBe(false)
+  }
+  const rejected = publicCheckRecovery()
+  rejected.request()
+  rejected.finish()
+  expect(rejected.request()).toBe(false)
+  expect(rejected.canCheck(16)).toBe(false)
 })
 
 test.skipIf(process.platform !== "linux")("verified Python repairs preserve a parseable source across malformed edit proposals", async () => {
