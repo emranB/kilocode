@@ -2989,7 +2989,7 @@ export const layer = Layer.effect(
           const resumableReceipt = previousBatch?.type === "tool" && previousBatch.state.status === "completed" &&
             previousBatch.state.metadata?.parallel?.resumable === true && !previousBatch.state.metadata.parallel.reused && previousBatch.state.metadata.parallel.receipt // kilocode_change
           const resumePlan = dispatchedParallelPlan && typeof resumableReceipt === "string" &&
-            !resumedParallelReceipts.has(resumableReceipt) && resumedParallelReceipts.size < 3 && tools.background_process &&
+            !ownedStop && !resumedParallelReceipts.has(resumableReceipt) && tools.background_process &&
             !KiloSessionPromptQueue.hasFollowup(sessionID) && availablePlan && requestedParallelPlan(taskText, availablePlan) &&
             !!resumableReceipt
           const draftRead = allowedParentChecks && directFailure && declaration && immutableInputs && !ownedStop && !request && !localBuild &&

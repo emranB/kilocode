@@ -80,6 +80,7 @@ type CheckObservation = {
   retainedCandidate?: string
   rejectionFact?: string
   clearedRuntime?: string[]
+  remainingRuntime?: number
 }
 type Draft = Receipt & {
   checkedBy: string
@@ -1392,6 +1393,7 @@ export function confinedWorkers(
                     const changes = regression ? rejectedChanges(files, proposal, proposedCheck) : []
                     const progress = check.contract?.progress
                     const passed = testNames(check.diagnostic, true)
+                    const removed = !regression && latestCheck && clearedRuntime(latestCheck, proposedCheck, branch.files)
                     const observation = {
                       receipt,
                       candidate: proposedHash,
@@ -1399,8 +1401,10 @@ export function confinedWorkers(
                       failure: check.contract?.failure ?? check.diagnostic.slice(0, 220),
                       sites: check.contract?.sites.slice(0, 3),
                       passedRequirements: passed.slice(0, 6),
-                      ...(!regression &&
-                        latestCheck && { clearedRuntime: clearedRuntime(latestCheck, proposedCheck, branch.files) }),
+                      ...(removed && removed.length > 0 && {
+                        clearedRuntime: removed,
+                        remainingRuntime: new Set(check.contract?.runtime?.filter(r => branch.files.includes(r.site.file)).map(r => r.failure)).size,
+                      }),
                       ...(regression && latestCheck && {
                         regression,
                         historicalCheck: proposedCheck,
@@ -1654,18 +1658,29 @@ export function confinedWorkers(
         { concurrency: 2 },
       )
       const verified = results.filter(r => r !== undefined)
-      const previousMarks = prior?.checkpoint === checkpoint ? (prior.milestones ?? []) : []
+      const history = prior?.checkpoint === checkpoint ? prior : undefined
+      const previousMarks = new Set(history?.milestones)
+      const outcomes = history?.integrationOutcomes ?? []
       const marks = new Set(previousMarks)
       for (const done of verified) marks.add(JSON.stringify([done.branch, "verified"]))
       for (const saved of drafts) {
         const name = saved.branch
         const check = saved.latestCheck.command
-        const passed = testNames(saved.latestCheck.diagnostic, true).slice(0, 6)
-        for (const issue of saved.cleared ?? [])
-          marks.add(JSON.stringify([name, "previous error no longer observed", issue]))
-        for (const requirement of passed) marks.add(JSON.stringify([name, check, requirement]))
+        // Count passing subtests even when their labels depend on candidate data.
+        // Runtime clearances are comparable at the same fixed public check site.
+        if (check.startsWith("node --test ")) {
+          const passed = new Set(testNames(saved.latestCheck.diagnostic, true))
+          for (let count = 1; count <= passed.size; count++)
+            marks.add(JSON.stringify([name, check, "passing subtests", count]))
+        }
+        for (const observation of saved.observations ?? []) {
+          if (observation.remainingRuntime === undefined) continue
+          for (const site of observation.sites ?? [])
+            if (Object.hasOwn(inputs, site.file) && !writes.has(site.file))
+              marks.add(JSON.stringify([name, observation.command, "cleared runtime error", site.file, site.line, observation.remainingRuntime]))
+        }
         const progress = saved.latestCheck.contract?.progress
-        if (progress && !writes.has(progress.file))
+        if (progress && Object.hasOwn(inputs, progress.file) && !writes.has(progress.file))
           for (const step of progress.steps)
             marks.add(JSON.stringify([name, check, progress.file, progress.scope, step.id]))
         const contract = plan.contracts?.[name]?.join(" ")
@@ -1683,10 +1698,10 @@ export function confinedWorkers(
         )
           marks.add(JSON.stringify([name, check, "reached runtime"]))
       }
-      const round = prior?.checkpoint === checkpoint ? (prior.round ?? 0) + 1 : 0
-      const newlyPassed = [...marks].filter((mark) => !previousMarks.includes(mark))
-      const continuation = { checkpoint, inputs: identities, round, milestones: [...marks], accessKey, parentEdits }
-      const mayResume = !resume || (round < 3 && newlyPassed.length > 0)
+      const round = history ? (history.round ?? 0) + 1 : 0
+      const newlyPassed = [...marks].filter((mark) => !previousMarks.has(mark))
+      const continuation = { checkpoint, inputs: identities, round, milestones: [...marks], integrationOutcomes: outcomes, accessKey, parentEdits }
+      const mayResume = (!resume && !privateDraft) || newlyPassed.length > 0
       yield* Effect.promise(() => event("continuation-evidence", { checkpoint, round, newlyPassed, mayResume }))
       const metadata = {
         receipt: file.file,
@@ -1772,12 +1787,11 @@ export function confinedWorkers(
             name,
             Object.entries(owners).map(([branch, facts]) => [
               branch,
-              facts.sites.map((s) => [s.file, s.kind, s.code, s.operation]),
-              facts.responses?.map((r) => r.status),
+              [...new Set(facts.sites.map((s) => JSON.stringify([s.file, s.kind, s.code, s.operation])))].sort(),
+              [...new Set(facts.responses?.map((r) => r.status).filter(status => status >= 100 && status <= 599))].sort(),
             ]),
           ])
-          const outcomes = prior?.integrationOutcomes ?? []
-          const resumable = mayResume || (targeted && round < 5 && !outcomes.includes(signature))
+          const resumable = mayResume || (targeted && !outcomes.includes(signature))
           if (privateDraft) retireOtherDrafts()
           retained.set(key, {
             time: Date.now(),
