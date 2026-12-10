@@ -141,6 +141,7 @@ function completedOperations(file: string, source: string, line: number) {
   }
   if (!block) return
   const hash = (s: string) => createHash("sha256").update(s).digest("hex")
+  const scopeStart = block.start
   const steps = block.before
     .flatMap((statement) => {
       if (!statement.loc) return []
@@ -157,7 +158,7 @@ function completedOperations(file: string, source: string, line: number) {
           statement.declarations.some((d) => d.init?.type === "AwaitExpression"))
       if (!asserted && !awaited) return []
       const text = source.slice(statement.start, statement.end)
-      return [{ id: hash(text), line: statement.loc.start.line, text: text.slice(0, 230) }]
+      return [{ id: hash(JSON.stringify([statement.start - scopeStart, text])), line: statement.loc.start.line, text: text.slice(0, 230) }]
     })
     .slice(0, 32)
   return { file, scope: hash(source.slice(block.start, block.end)), steps }
