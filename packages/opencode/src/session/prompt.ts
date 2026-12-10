@@ -2850,7 +2850,23 @@ export const layer = Layer.effect(
           const outcomeStatus = unresolved.length ? "Requested outcomes at this checkpoint:\n" + outcomeGuidance(findings) +
             "\nUse the source location or locate the responsible artifact, compare the whole requested value, and correct each pending outcome before finishing." : undefined
           let publicRead: { id: string; input: { filePath: string } } | undefined
-          if (allowedTest && checkedTree && checkedExit !== 0 && !lastEdit && !localBuild && tools.read && immutableInputs && !rewriteFile) {
+          // A worker report can describe an unpublished revision of the same path.
+          // Resolve a parent edit against the workspace through the ordinary read tool.
+          const lastTool = turnTools.at(-1)
+          if (sovereign && controlledMode === "code" && tools.read && !localBuild && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+              lastTool?.tool === "edit" && lastTool.state.status === "error" && !lastTool.state.metadata?.permissionDecision &&
+              /^(No changes to apply: oldString and newString are identical|Read the intended lines in one current page|Could not find oldString)/.test(lastTool.state.error) &&
+              typeof lastTool.state.input.filePath === "string") {
+            const file = path.resolve(ctx.directory, lastTool.state.input.filePath)
+            const relative = path.relative(ctx.directory, file)
+            const report = pendingWorkerChecks(msgs, lastUser.id, ctx.directory)
+            if (report && !report.blocked && report.editableFiles.includes(relative) && !publicReads.has(relative) &&
+                canReadDeclaration(file) && !observedPage(msgs, ctx.directory, file)) {
+              publicReads.add(relative)
+              publicRead = { id: ulid(), input: { filePath: file } }
+            }
+          }
+          if (!publicRead && allowedTest && checkedTree && checkedExit !== 0 && !lastEdit && !localBuild && tools.read && immutableInputs && !rewriteFile) {
             const paths = publicSourcePaths(ctx.directory, [taskText, allowedTest, checkDiagnostic].join("\n"), turnTools, immutableInputs)
             const editable: string[] = []
             for (const file of paths) {
