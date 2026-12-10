@@ -42,9 +42,13 @@ export function pendingBuild(build: { command: string; workdir: string }, root: 
 // Only an explicit request to run a project check activates the single-test
 // workflow. Multi-check and parallel declarations have their own controllers.
 export function requestsPublicTest(task: string) {
-  if (/\b(?:after|until|when|unless|once)\s+(?:I|we|you receive|approved|authori[sz]ed|confirmed)\b/i.test(task)) return false
-  return /\b(?:run|execute)\s+(?:the\s+)?(?:(?:registered|supplied|public|project)\s+)+(?:checks?|tests?)\b/i.test(task) &&
-    !/\b(?:do not|don't|don’t|never|skip|avoid)\s+(?:(?:run|execute|running|executing)\s+)?(?:the\s+)?(?:(?:registered|supplied|public|project)\s+)*(?:checks?|tests?)\b/i.test(task)
+  return permitsPublicTest(task) &&
+    /\b(?:run|execute)\s+(?:the\s+)?(?:(?:registered|supplied|public|project)\s+)+(?:checks?|tests?)\b/i.test(task)
+}
+
+export function permitsPublicTest(task: string) {
+  return !/\b(?:after|until|when|unless|once)\s+(?:I|we|you receive|approved|authori[sz]ed|confirmed)\b/i.test(task) &&
+    !/\b(?:do not|don't|don’t|never|skip|avoid|without|no)\s+(?:(?:run|execute|running|executing)\s+)?(?:the\s+)?(?:(?:registered|supplied|public|project|any)\s+)*(?:checks?|tests?|testing|verification|verifying|verify)\b/i.test(task)
 }
 
 // These are the published parent checks. A parallel branch's private plan
@@ -82,31 +86,46 @@ export function parentBaseline(
   }
 }
 
+export function committedParentFile(root: string, part: MessageV2.ToolPart) {
+  const state = part.state
+  if ((part.tool !== "edit" && part.tool !== "write") || state.status !== "completed") return
+  const write = state.metadata?.committedWrite
+  const target = state.metadata?.filepath
+  if (!write || typeof target !== "string" || !path.isAbsolute(target) ||
+      typeof write.after !== "string" || !/^[a-f0-9]{64}$/.test(write.after) || write.before === write.after) return
+  const file = path.relative(root, target)
+  if (file && !path.isAbsolute(file) && file !== ".." && !file.startsWith(".." + path.sep)) return file.split(path.sep).join("/")
+}
+
 // A committed parent write invalidates the owning branch's published check.
 // A later shell attempt consumes the offer even on failure. Only its normal
 // receipt can establish what actually ran and which revision it checked.
 export function pendingParentChecks(
   parts: MessageV2.ToolPart[], root: string, plan: WorkerPlan | undefined, published: ReadonlySet<string>,
 ) {
+  if (!plan) return []
+  return pendingWriteChecks(parts, root, file => {
+    const owner = plan.branches.find(branch => branch.files.includes(file))
+    const command = owner && plan.plans[owner.name]?.join(" ")
+    return command && published.has(command) ? command : undefined
+  })
+}
+
+export function pendingWriteChecks(parts: MessageV2.ToolPart[], root: string, check: (file: string) => string | undefined) {
   const pending = new Map<string, number>()
   const denied = new Set<string>()
-  if (!plan) return []
-  for (const { tool, state } of parts) {
+  for (const part of parts) {
+    const { tool, state } = part
     if (state.status === "pending" || state.status === "running") return []
     if ((tool === "question" && state.status === "completed" && state.metadata?.dismissed) ||
         (state.status === "error" &&
           /user rejected|user dismissed|cancelled|canceled|aborted/i.test(state.error))) return []
     if (tool === "background_process" && state.status === "completed" && state.input.action === "verify_parallel" &&
         state.metadata?.parallel?.directory === root && state.metadata.parallel.publishedFiles?.length) pending.clear()
-    if ((tool === "edit" || tool === "write") && state.status === "completed") {
-      const write = state.metadata?.committedWrite
-      const target = state.metadata?.filepath
-      if (!write || typeof target !== "string" || !path.isAbsolute(target) ||
-          typeof write.after !== "string" || !/^[a-f0-9]{64}$/.test(write.after) || write.before === write.after) continue
-      const relative = path.relative(root, target).split(path.sep).join("/")
-      const owner = plan.branches.find(branch => branch.files.includes(relative))
-      const command = owner && plan.plans[owner.name]?.join(" ")
-      if (command && published.has(command)) pending.set(command, state.time.end)
+    const file = committedParentFile(root, part)
+    if (file && state.status === "completed") {
+      const command = check(file)
+      if (command) pending.set(command, Math.max(pending.get(command) ?? 0, state.time.end))
       continue
     }
     if (tool !== "bash") continue

@@ -23,7 +23,7 @@ import {
   type PackageRequest,
 } from "./packages"
 import { InstanceState } from "@/effect/instance-state"
-import type { ImmutableInputs } from "./immutable-inputs"
+import { changedInput, type ImmutableInputs } from "./immutable-inputs"
 import { captureFile } from "./worker-checkpoint"
 import { workerCheck } from "./worker-scope"
 import { checkContract, projectedSource } from "./check-contract"
@@ -108,6 +108,15 @@ export async function run(
   signal.throwIfAborted()
   await using owned = grant || privateStage ? undefined : await projection(dir, signal, allowed)
   const stage = privateStage ?? grant?.stage ?? owned!
+  if (owned && request.op === "verify" && publicInputs?.["sovereign.verify.json"]) {
+    const driver = request.args[0] === "--check" || request.args[0] === "--test" ? request.args[1] : request.args[0]
+    if (driver && Object.hasOwn(publicInputs, driver)) {
+      // Approval can outlive the files used to select the command. Check the
+      // private projection that the worker will actually receive.
+      const changed = await changedInput("/proc/self/fd/" + stage.handle.fd, publicInputs)
+      if (changed) throw new Error("Public verification input changed or is unavailable: " + changed)
+    }
+  }
   await using outputDir = request.op === "package" ? await packageOutput() : undefined
   if (request.op === "package") {
     if (!grant) throw new Error("No development command authority")

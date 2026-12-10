@@ -12,10 +12,11 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
+import { standaloneCheck } from "@/kilocode/sovereign/standalone-check" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
 import * as Focused from "@/kilocode/sovereign/focused" // kilocode_change
@@ -1737,6 +1738,7 @@ export const layer = Layer.effect(
         JSON.stringify([item.path, item.change.before, item.change.after, item.all])
       let criteria: ReturnType<typeof requestedOutcomes> = []
       let editReview: { edit: string; tree: string; commands: string[]; evidence: string[]; rejections: Set<string> } | undefined
+      let requiredStandalone: { user: string; command: string } | undefined
       let requestedTest = false
       let projectChecks: ReadonlySet<string> | null | undefined
       let publicTest: string | null | undefined
@@ -2852,9 +2854,16 @@ export const layer = Layer.effect(
           const parentChecks = allowedParentChecks
             ? [parentBaseline(turnTools, ctx.directory, availablePlan, allowedParentChecks),
                 ...pendingParentChecks(turnTools, ctx.directory, availablePlan, allowedParentChecks)] : []
+          const standalone = inspectParentChecks && process.platform === "linux" && !availablePlan && !allowedTest && !ownedStop &&
+            !GoalState.active(sessionID) && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
+            permitsPublicTest(taskText) && immutableInputs
+            ? yield* Effect.promise(() => standaloneCheck(ctx.directory, turnTools, immutableInputs, canReadDeclaration)) : undefined
+          if (standalone) requiredStandalone = { user: lastUser.id, command: standalone.command }
           const reviewCommand = testAllowed && (editReview?.commands[0] || parentChecks.find(command =>
             command && Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action !== "deny"))
-          const reviewCheck = reviewCommand ? { id: ulid(), input: { command: reviewCommand, workdir: "." } } : undefined
+          const command = reviewCommand || (standalone?.pending && tools.bash && !isLastStep &&
+            Permission.evaluate("bash", standalone.command, agent.permission, session.permission ?? []).action !== "deny" && standalone.command)
+          const reviewCheck = command ? { id: ulid(), input: { command, workdir: "." } } : undefined
           const localBuild = reviewCheck || localComparison || localTest || (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
             pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined)
           const readback = tools.read && !localBuild && !reread && outcomeReadback(findings, turnTools, ctx.directory, requestedReads, immutableInputs)
@@ -3672,6 +3681,23 @@ export const layer = Layer.effect(
             handle.message.time.completed = now
             yield* sessions.updateMessage(handle.message)
             return "break" as const
+          }
+          // kilocode_change end
+          // kilocode_change start - require a current receipt before accepting a text-only completion
+          if (requiredStandalone?.user === lastUser.id && handle.message.finish === "stop" && result === "continue" &&
+              !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            if (!parts.some(part => part.type === "tool")) {
+              const tree = parts.findLast(part => part.type === "step-finish")?.snapshot
+              const check = requiredStandalone.command
+              const receipt = tree && parentCheckResult([...msgs, { info: handle.message, parts }], lastUser, ctx.directory, check, tree)
+              if (!receipt || receipt.exit !== 0) {
+                terminal = "check-blocked"
+                reason = receipt ? check + " exited " + receipt.exit + " on the current revision." :
+                  "There is no completed public check on the current revision for " + check + "."
+                return "break" as const
+              }
+            }
           }
           // kilocode_change end
           // Debug investigates with the original tool permissions and returns to the user for diagnosis approval.
