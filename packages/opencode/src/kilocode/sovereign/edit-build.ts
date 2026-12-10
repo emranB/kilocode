@@ -487,11 +487,12 @@ export function parserRejections() {
   const failures = new Map<string, {
     file: string
     base: string
+    checkpoint?: string
     rejection: { diagnostic: string; sourceHash: string; line?: number; sourceLine?: string }
   }>()
   const digest = (source: string) => createHash("sha256").update(source).digest("hex")
   return {
-    remember(file: string, base: string, source: string, diagnostic: string) {
+    remember(file: string, base: string, source: string, diagnostic: string, checkpoint?: string) {
       const line = rejectedSyntaxLine(file, diagnostic)
       if (!diagnostic.startsWith("Proposed change introduces a Python syntax error in " + file + ": ") &&
           !line &&
@@ -499,16 +500,16 @@ export function parserRejections() {
           !diagnostic.startsWith("Proposed C source ends before an opened block is closed.") &&
           !diagnostic.startsWith("Proposed write contains only the existing function ")) return
       const sourceHash = digest(source)
-      const id = JSON.stringify([file, base, sourceHash])
+      const id = JSON.stringify([file, base, checkpoint, sourceHash])
       const sourceLine = line ? source.split(/\r?\n/, line)[line - 1]?.slice(0, 320) : undefined
       failures.delete(id)
-      failures.set(id, { file, base, rejection: { diagnostic: diagnostic.slice(0, 1000), sourceHash, line, sourceLine } })
+      failures.set(id, { file, base, checkpoint, rejection: { diagnostic: diagnostic.slice(0, 1000), sourceHash, line, sourceLine } })
       if (failures.size > 48) failures.delete(failures.keys().next().value!)
     },
-    get: (file: string, base: string, source: string) =>
-      failures.get(JSON.stringify([file, base, digest(source)]))?.rejection.diagnostic,
-    latest(file: string, base: string) {
-      return Array.from(failures.values()).findLast(failure => failure.file === file && failure.base === base)?.rejection
+    get: (file: string, base: string, source: string, checkpoint?: string) =>
+      failures.get(JSON.stringify([file, base, checkpoint, digest(source)]))?.rejection.diagnostic,
+    latest(file: string, base: string, checkpoint?: string) {
+      return Array.from(failures.values()).findLast(failure => failure.file === file && failure.base === base && failure.checkpoint === checkpoint)?.rejection
     },
   }
 }
@@ -548,7 +549,10 @@ export function checkedRegionContent(source: string, response: string, file?: st
   for (const [i, region] of regions.entries()) {
     if (!region || !Number.isInteger(region.startLine) || !Number.isInteger(region.endLine) || region.startLine < 1 ||
         region.endLine > lines.length || region.endLine < region.startLine || region.endLine-region.startLine > 48 ||
-        typeof region.sourceCode !== "string" || region.sourceCode.length > 32000) return
+        typeof region.sourceCode !== "string" || region.sourceCode.length > 32000) {
+      rejected?.("A region has an invalid original line range or replacement. The atomic proposal did not run.")
+      return
+    }
     const following = regions[i - 1]
     if (following && region.endLine >= following.startLine) {
       rejected?.(`Line ranges ${region.startLine}-${region.endLine} and ${following.startLine}-${following.endLine} overlap. Combine them into one replacement or use disjoint ranges from the original source.`)
@@ -610,8 +614,13 @@ export function publicUnitFailures(output: string): string[] | undefined {
   return cases.sort()
 }
 
-export type PublicUnitLocations = Record<string, {kind: "ERROR" | "FAIL"; file: string; line: number}>
-export function publicUnitLocations(root: string, output: string, immutable: Record<string,string>): PublicUnitLocations | undefined {
+export type PublicUnitLocations = Record<string, {
+  kind: "ERROR" | "FAIL"
+  file: string
+  line: number
+  progress?: { command: string; callerHash: string; completed: number[] }
+}>
+export function publicUnitLocations(root: string, output: string, immutable: Record<string,string>, caller?: {file: string; lines: string[]}): PublicUnitLocations | undefined {
   const cases = publicUnitFailures(output)
   if (!cases) return
   const locations: PublicUnitLocations = Object.create(null)
@@ -624,7 +633,8 @@ export function publicUnitLocations(root: string, output: string, immutable: Rec
     if (!method) return
     const trace = [...group.matchAll(/^  File "([^"\n]+)", line (\d+), in ([A-Za-z_]\w*)\n([^\n]*)/gm)]
       .find(match => match[3] === method && path.isAbsolute(match[1]) && Object.hasOwn(immutable,path.relative(root,match[1])))
-    if (!trace) return
+    if (!trace || (caller && (path.relative(root, trace[1]) !== caller.file ||
+        caller.lines[Number(trace[2]) - 1]?.trim() !== trace[4].trim()))) return
     if (header[1] === "FAIL" && (!/^\s*(?:self\.assert\w*\(|with self\.assert\w*\(|assert\s)/.test(trace[4]) ||
         !/^AssertionError(?:$|:)/m.test(group))) return
     locations[name] = {kind:header[1] as "FAIL" | "ERROR",file:path.relative(root,trace[1]),line:Number(trace[2])}
@@ -687,13 +697,13 @@ export function publicUnitEvidence(root: string, output: string, immutable: Reco
 export function publicAssertionHistory() {
   type Observation = {name: string; file: string; line: number; diagnostic: string; snapshot: string; receipt: string}
   const observed = new Map<string, Observation>()
-  return (root: string, output: string, immutable: Record<string, string>, snapshot: string, receipt: string) => {
+  return (root: string, output: string, immutable: Record<string, string>, snapshot: string, receipt: string, checked?: PublicUnitLocations) => {
     const report = publicUnitReport(root, output, immutable)
     if (!report) return
     for (const [key, item] of observed) if (!report.locations[item.name]) observed.delete(key)
     const previous = [...observed.values()].reverse().filter(item => {
       const now = report.locations[item.name]
-      return now?.file === item.file && now.line !== item.line
+      return now?.file === item.file && now.line !== item.line && !checked?.[item.name]?.progress?.completed.includes(item.line)
     }).slice(0, 4).map(item => ({
       diagnostic: item.diagnostic, snapshot: item.snapshot, receipt: item.receipt,
       currentFailure: {file: item.file, line: report.locations[item.name].line},
@@ -751,12 +761,33 @@ export function conditionalPythonExits(source:string, diagnosis:readonly number[
   return found.size && found.size<=32 ? found : undefined
 }
 
+// Only the same pinned caller and command can establish that the old
+// failing statement completed in the new run. Line order alone is ambiguous.
+function completedPublicAssertion(from: PublicUnitLocations[string], to?: PublicUnitLocations[string]) {
+  return !!(to && from.file === to.file && from.progress && to.progress &&
+    from.progress.command === to.progress.command && from.progress.callerHash === to.progress.callerHash &&
+    to.progress.completed.includes(from.line))
+}
+
+export function lostPublicAssertions(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
+  if (!previous || !current) return []
+  return Object.entries(current).filter(([name, now]) => previous[name] && completedPublicAssertion(now, previous[name]))
+    .map(([, now]) => now.file + ":" + now.line)
+}
+
 export function advancedPublicUnit(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
   if (!previous || !current || Object.keys(previous).length !== Object.keys(current).length) return false
-  let advance = false
-  for (const [name, from] of Object.entries(previous)) {
+  const cases = Object.entries(previous)
+  if (!cases.every(([name, from]) => {
     const to = current[name]
-    if (!to || to.file !== from.file) return false
+    return to && to.file === from.file && from.progress?.command === to.progress?.command &&
+      from.progress?.callerHash === to.progress?.callerHash
+  })) return false
+  if (lostPublicAssertions(previous, current).length) return false
+  if (lostPublicAssertions(current, previous).length) return true
+  let advance = false
+  for (const [name, from] of cases) {
+    const to = current[name]
     if (from.kind === "ERROR" && to.kind === "FAIL") advance = true
     else if (to.kind !== from.kind || to.line !== from.line) return false
   }
@@ -871,7 +902,8 @@ export function alternativePatchSchema(anchors?: string[]): JSONSchema7 {
 }
 
 export function distinctPatches(response: string, source: string, anchors: string[] | undefined, seen: Set<string>,
-  report?: (reason: string) => void, previouslyRejected?: (content: string) => string | undefined) {
+  report?: (reason: string) => void, previouslyRejected?: (content: string) => string | undefined,
+  invalidAlternative?: (response: string, reason: string, index: number) => void) {
   let value
   try { value = JSON.parse(response) } catch {
     report?.("The alternatives could not be parsed as JSON.")
@@ -884,8 +916,13 @@ export function distinctPatches(response: string, source: string, anchors: strin
   const result = new Set<string>()
   for (const [index, item] of value.alternatives.entries()) {
     const issue = (reason: string) => report?.("Alternative " + (index + 1) + ". " + reason)
-    const content = checkedProposalContent(JSON.stringify(item), source, true, issue)
-    if (!content) continue
+    const reasons: string[] = []
+    const response = JSON.stringify(item)
+    const content = checkedProposalContent(response, source, true, reason => { issue(reason); reasons.push(reason) })
+    if (!content) {
+      invalidAlternative?.(response, "Alternative " + (index + 1) + ". " + reasons.join(" "), index + 1)
+      continue
+    }
     const outside = anchors && item.edits.findIndex((edit: { before: string }) => !anchors.includes(edit.before))
     if (outside !== undefined && outside >= 0) {
       issue("Edit " + (outside + 1) + " uses an anchor outside this request's permitted choices.")

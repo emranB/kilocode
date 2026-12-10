@@ -1,0 +1,46 @@
+import { captureFile } from "./worker-checkpoint"
+import { publicUnitLocations } from "./edit-build"
+import { inspectPython } from "./python-inspect"
+import { sqliteModule } from "./sqlite-contract"
+
+// An uncaught failure in a statement proves that earlier direct assertions in
+// that same statement list completed. Crossing a branch, exception handler,
+// nested function or loop boundary based on line order would not prove that.
+const inspect = `
+import ast, json, sys
+data = json.load(sys.stdin)
+tree = ast.parse(data["source"])
+result = {}
+for name, site in data["locations"].items():
+    method = name.split(" (")[0]
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name != method or not fn.lineno < site["line"] <= fn.end_lineno:
+            continue
+        for node in ast.walk(fn):
+            for _, body in ast.iter_fields(node):
+                if not isinstance(body, list) or not body or not all(isinstance(s, ast.stmt) for s in body):
+                    continue
+                stops = [i for i,s in enumerate(body) if s.lineno == s.end_lineno == site["line"]]
+                if len(stops) != 1:
+                    continue
+                result[name] = [s.lineno for s in body[:stops[0]] if s.end_lineno < site["line"] and (
+                    isinstance(s, ast.Assert) or isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                    and isinstance(s.value.func, ast.Attribute) and s.value.func.attr.startswith("assert")
+                    and isinstance(s.value.func.value, ast.Name) and s.value.func.value.id == "self")][-256:]
+print(json.dumps(result))
+`
+
+export async function checkedUnitLocations(stage: string, root: string, command: string, output: string, pins: Record<string, string>) {
+  const module = sqliteModule(command)
+  const file = module && module.replaceAll(".", "/") + ".py"
+  if (!file || !Object.hasOwn(pins, file)) return
+  const caller = await captureFile(stage, file, false).catch(() => undefined)
+  if (!caller?.content || caller.file?.sha !== pins[file] || caller.content.length > 64000) return
+  const locations = publicUnitLocations(root, output, pins, {file, lines: caller.content.split(/\r?\n/)})
+  if (!locations) return
+  const rows = await inspectPython(inspect, {source: caller.content, locations})
+  for (const [name, location] of Object.entries(locations)) {
+    if (Array.isArray(rows?.[name])) location.progress = { command, callerHash: pins[file], completed: rows[name] }
+  }
+  return locations
+}

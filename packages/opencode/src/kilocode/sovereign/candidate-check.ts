@@ -3,7 +3,8 @@ import { chmod, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/p
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { directory, openReadable, protectedName, relative } from "./filesystem"
-import { advancedPublicUnit, publicCheckText, publicRegression, publicUnitEvidence, publicUnitFailures, publicUnitLocations, type PublicUnitLocations } from "./edit-build"
+import { checkedUnitLocations } from "./unit-progress"
+import { lostPublicAssertions, advancedPublicUnit, publicCheckText, publicRegression, publicUnitEvidence, publicUnitFailures, publicUnitLocations, type PublicUnitLocations } from "./edit-build"
 import type { SqliteSchemaPlan } from "./sqlite-contract"
 import { workerFile } from "./worker-scope"
 
@@ -155,7 +156,7 @@ export function improvedPublicCandidate(root: string, immutable: Record<string, 
   for (const row of rows) {
     const next = row.original.unit?.failures ?? publicUnitFailures(row.original.output)
     const nextLocations = row.original.unit?.locations ?? publicUnitLocations(root, row.original.output, immutable)
-    if (next && (publicRegression(next, failures) || advancedPublicUnit(locations, nextLocations))) {
+    if (next && !lostPublicAssertions(locations, nextLocations).length && (publicRegression(next, failures) || advancedPublicUnit(locations, nextLocations))) {
       best = row
       failures = next
       locations = nextLocations
@@ -260,7 +261,9 @@ export async function evaluateCandidateCheck(
           await rename(next, leaf)
           const hash = sha(content)
           await checkpoint(hash)
-          const original = bounded(await run({ supplemental: false }), plan)
+          const raw = await run({ supplemental: false })
+          const original = bounded(raw, plan)
+          if (original.unit) original.unit.locations = await checkedUnitLocations(stage, root, plan.command, raw.output, plan.immutable) ?? original.unit.locations
           await checkpoint(hash)
           const row: CandidateCheckResult = { index, original }
           results.push(row)
