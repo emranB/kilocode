@@ -56,6 +56,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
       tail?: { startLine: number; endLine: number }
       previous?: { failure: string }[]
       publicInputs?: string[]
+      checkedSourceRevision?: string
     }[] = []
     const api = Bun.serve({
       hostname: "127.0.0.1",
@@ -124,6 +125,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
           tail: request.sourceTail,
           previous: request.previousChecks ?? request.recovery?.previousChecks,
           publicInputs: request.editableSources?.map((s: { path: string }) => s.path),
+          checkedSourceRevision: request.currentCandidate,
         })
         const name = branch === "right" && phase === 0 ? "outside.mjs" : file
         if (request.priorAttempt)
@@ -141,7 +143,12 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
         const attempt = requests.filter((r) => r.phase === phase && r.branch === branch).length
         const quantity = phase === 13 ? 1 : phase === 14 ? 3 : attempt === 1 ? 0 : 5
         const proposal =
-          phase >= 16 && phase <= 19 && branch === "quantity"
+          phase === 23 && branch === "quantity"
+            ? request.editableSources
+              ? { path: file, regions: [{ startLine: 1, lineCount: 1, replacementText:
+                attempt === 2 ? "    export const value = 3;" : "export const value = 5;" }] }
+              : { path: file, content: "export const value = 3;" }
+            : phase >= 16 && phase <= 19 && branch === "quantity"
             ? request.priorAttempt
               ? { path: file, content: "export const value = " + (phase === 19 ? 5 : 4) + ";" }
               : request.editableSources
@@ -544,6 +551,20 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
           expect(lineRepair?.parserLine?.caret).toContain("^")
           expect(lineRepair?.input).toBeUndefined()
           expect(await readFile(source, "utf8")).toBe("export const value = (3 + 2);")
+          phase = 23
+          await writeFile(source, "export const value = 1;")
+          await writeFile(testSource, "import {test} from 'node:test'; import assert from 'node:assert/strict'; " +
+            "import {value} from './quantity.mjs'; test('desired quantity',()=>assert.equal(value,5));")
+          const formatted = await Effect.runPromise(confinedWorkers(active, checked))
+          expect(formatted.metadata.parallel.status, formatted.output).toBe("passed")
+          const formattingLog = (await readFile(formatted.metadata.parallel.receipt, "utf8")).trim().split("\n").map(s => JSON.parse(s))
+          const checkedQuantities = formattingLog.filter(row => row.branch === "quantity" && row.phase === "branch-check")
+          expect(checkedQuantities.map(row => row.exit)).toEqual([1,1,0])
+          const checkedRevisions = requests.filter(row => row.phase === 23 && row.branch === "quantity" && row.checkedSourceRevision)
+          expect(checkedRevisions).toHaveLength(2)
+          expect(checkedRevisions[1].checkedSourceRevision).toBe(checkedRevisions[0].checkedSourceRevision)
+          expect(formattingLog.find(row => row.phase === "retained-progress")?.reason).toContain("only indentation changed")
+          expect(await readFile(source, "utf8")).toBe("export const value = 5;")
           phase = 7
           process.env.SOVEREIGN_FAILED_TEST_IDLE_MS = "250"
           await writeFile(

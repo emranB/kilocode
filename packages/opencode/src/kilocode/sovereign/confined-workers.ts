@@ -10,9 +10,9 @@ import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput } from "./immutable-inputs"
 import { browserParserFailure } from "./check-contract"
-import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, newUnresolvedLine, privateStatement, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, newUnresolvedLine, privateStatement, samePublicFailure, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
-import { equivalentOperationGroup } from "./operation-selection"
+import { equivalentOperationGroup, onlyJavaScriptIndentation } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
 import { localCallReferences } from "./local-call-references"
 import { applicationWriteExceptions, type WriteObservation } from "./application-observations"
@@ -1030,6 +1030,10 @@ export function confinedWorkers(
                     const reappeared = proposedCheck.contract?.runtime?.find((r) =>
                       cleared.has(JSON.stringify([check.command, r.failure])),
                     )
+                    const indentationOnly = parserLine?.kind === "public source selection" &&
+                      latestCheck?.command === proposedCheck.command && latestCheck.contract && proposedCheck.contract &&
+                      samePublicFailure(latestCheck.contract, proposedCheck.contract, branch.files) &&
+                      !advancedCheck(latestCheck, proposedCheck, commands, branch.files) && onlyJavaScriptIndentation(files, proposal)
                     const regression =
                       latestCheck &&
                       (lostCheckProgress(latestCheck, proposedCheck, commands, branch.files) ||
@@ -1038,6 +1042,7 @@ export function confinedWorkers(
                           newUnresolvedLine(latestCheck.contract, proposedCheck.contract, files, updated, branch.files)) ||
                         (reappeared &&
                           "a previously cleared application error was observed again: " + reappeared.failure) ||
+                        (indentationOnly ? "only indentation changed and the same public assertion still fails" : undefined) ||
                         (statement?.textValue && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
                           ? "the expression change did not advance the failed public check" : undefined) ||
                         (manual && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)

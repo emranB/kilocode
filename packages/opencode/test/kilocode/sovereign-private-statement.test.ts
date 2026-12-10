@@ -445,3 +445,19 @@ test("a public repair carries the actual direct calls to a selected local bindin
     api.stop(true)
   }
 })
+
+test("private indentation comparisons preserve changed literals and abstain on unparsed formats", async () => {
+  const { onlyJavaScriptIndentation } = await import("@/kilocode/sovereign/operation-selection")
+  const file = "icons.mjs"
+  const original = "export function choose() {\n  return 'star'\n}"
+  const changed = original.replace("  return", "    return")
+  const compare = (original: string, content: string, path = file) =>
+    onlyJavaScriptIndentation({ [path]: original }, [{ path, content }])
+  expect(compare(original, changed)).toBe(true)
+  expect(compare(original, original)).toBe(false)
+  expect(compare(original, changed.replace("star", "moon"))).toBe(false)
+  expect(compare("const s = `\n one`", "const s = `\n  one`")).toBe(false)
+  expect(compare(" if }", "   if }")).toBe(false)
+  expect(compare(" name: item", "   name: item", "icons.yml")).toBe(false)
+  expect(onlyJavaScriptIndentation({[file]: original, other: "a"}, [{path:file,content:changed},{path:"other",content:"b"}])).toBe(false)
+})

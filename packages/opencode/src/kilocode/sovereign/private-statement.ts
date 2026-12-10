@@ -103,9 +103,14 @@ function parameterBoundCall(source: string, name: string, line: number, column: 
   return bound
 }
 
+export function samePublicFailure(previous: Facts, proposed: Facts, writable: readonly string[]) {
+  return previous.failure === proposed.failure && previous.sites.some(left =>
+    !writable.includes(left.file) && proposed.sites.some(right =>
+      left.file === right.file && left.line === right.line && left.text === right.text))
+}
+
 export function newUnresolvedLine(previous: Facts, proposed: Facts, before: Files, after: Files, writable: readonly string[]) {
-  if (previous.failure !== proposed.failure || !previous.sites.some(left => !writable.includes(left.file) &&
-      proposed.sites.some(right => left.file === right.file && left.line === right.line && left.text === right.text))) return
+  if (!samePublicFailure(previous, proposed, writable)) return
   for (const issue of proposed.runtime ?? []) {
     const name = /^ReferenceError: ([\w$]+) is not defined$/.exec(issue.failure)?.[1]
     if (!name ||

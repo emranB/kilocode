@@ -27,3 +27,17 @@ export function equivalentOperationGroup(before: string, after: string) {
     return false
   }
 }
+
+export function onlyJavaScriptIndentation(
+  before: Record<string, string | null>,
+  proposal: readonly { path: string; content: string }[],
+) {
+  const changed = proposal.filter(row => before[row.path] !== row.content)
+  return changed.length > 0 && changed.every(({ path, content }) => {
+    const original = before[path]
+    if (typeof original !== "string" || !/\.[cm]?js$/.test(path)) return false
+    // An indented template line can be user data. Confirm the parsed program too.
+    return original.replace(/^[\t ]+/gm, "") === content.replace(/^[\t ]+/gm, "") &&
+      equivalentOperationGroup(original, content)
+  })
+}
