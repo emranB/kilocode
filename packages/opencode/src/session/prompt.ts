@@ -96,7 +96,8 @@ import { SessionProcessor } from "./processor"
 import { Tool } from "@/tool/tool"
 import { Permission } from "@/permission"
 import { SessionStatus } from "./status"
-import { LLM } from "./llm"
+import { LLM, type StreamInput } from "./llm"
+import { fitRepairPage } from "@/kilocode/session/ollama-budget"
 import { Shell } from "@opencode-ai/core/shell"
 import { ShellID } from "@/tool/shell/id"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -1757,7 +1758,7 @@ export const layer = Layer.effect(
       let testAttempts = 0
       let finalRestore = false
       let parentRepairUser: string | undefined
-      let parentRepair: { user: string; callID: string; tree: string; file: string; sha: string; context: readonly string[]; content?: string } | undefined
+      let parentRepair: { user: string; callID: string; tree: string; file: string; sha: string; receipt: string; context: readonly string[]; replacement?: {startLine: number; endLine: number; newString: string} } | undefined
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
@@ -2945,7 +2946,7 @@ export const layer = Layer.effect(
             ? {id: ulid(), input: {filePath: repairSite.file, offset: Math.max(1, repairSite.line - 6), limit: 48}} : undefined
           if (repairRead && repairReadKey) readRepairSites.add(repairReadKey)
           const repairSystem = [...checkedEnvironment(env),...system.slice(env.length)]
-          let proposedEdit: typeof localEditRetry
+          let proposedEdit: StreamInput["localEditRetry"]
           if (parentRepair && parentRepair.user !== lastUser.id) parentRepair = undefined
           if (parentRepair) {
             const offer = parentRepair
@@ -2953,42 +2954,67 @@ export const layer = Layer.effect(
             const target = path.resolve(ctx.directory, offer.file)
             const page = observedPage(msgs, ctx.directory, target)
             const tree = yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" })
-            const eligible = directFailure && directFeedback && offer.callID === directFailure.callID &&
-              tree === offer.tree && testAllowed && tools.edit && page?.sourceHash === offer.sha && canReadDeclaration(target) &&
-              Permission.evaluate("edit", offer.file, agent.permission, session.permission ?? []).action !== "deny"
-            const current = eligible ? yield* Effect.promise(() => captureFile(ctx.directory, offer.file, false).catch(() => undefined)) : undefined
-            if (!current?.content || current.file?.sha !== offer.sha || !eligible || !directFailure || !page ||
-                page.start !== 1 || page.text !== current.content.replace(/\r\n/g, "\n").replace(/\n$/, "")) {
+            if (!directFailure || !directFeedback || offer.callID !== directFailure.callID || tree !== offer.tree ||
+                !testAllowed || !tools.edit || !page || page.sourceHash !== offer.sha || page.receipt !== offer.receipt ||
+                !canReadDeclaration(target) || Permission.evaluate("edit", offer.file, agent.permission, session.permission ?? []).action === "deny") {
               terminal = "repeated-failure"
-              reason = "The failed check and complete source read could not be confirmed on the current workspace. Project checks remain outstanding."
+              reason = "The failed check or authorized source page changed. Read the current lines of " + offer.file +
+                " and run the published check again before applying a correction."
               return "break" as const
             }
-            if (offer.content === undefined) {
-              const verified = checkedRepairContext(ctx.directory, target, turnTools, Math.min(20000, model.limit.context), immutableInputs)
-              const requirements = Object.fromEntries(Object.entries(verified.documents ?? {}).filter(([name]) =>
-                offer.context.includes(name) && canReadDeclaration(path.resolve(ctx.directory, name))))
-              const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent, sessionID, model,
-                user: { ...lastUser, model: selection }, permission: KiloSessionPrompt.guardPermissions({ agent, session }),
-                system: [...repairSystem, "Propose a correction to the inspected file. Copy exact before text from the supplied source for each edit. The native editor will request its normal permission. All project checks remain outstanding."],
-                tools: {}, scopedEditSchema: checkedProposalSchema(true),
-                messages: [{ role: "user", content: JSON.stringify({ request: taskText, file: offer.file,
-                  source: current.content, requirements, check: directFailure.command, callID: offer.callID,
-                  snapshot: offer.tree, diagnostic: candidateDiagnostic(ctx.directory, directFailure) }) }],
+            if (!offer.replacement) {
+              const documents = offer.context.flatMap(file => {
+                const name = path.resolve(ctx.directory, file)
+                const read = canReadDeclaration(name) && observedPage(msgs, ctx.directory, name)
+                return read && read.sourceHash === immutableInputs?.[file] ? [{file, read}] : []
+              })
+              const references = documents.map(({file, read}) => ({file, sourceHash: read.sourceHash, receipt: read.receipt,
+                lines: [read.start, read.end]}))
+              const requirements = Object.fromEntries(documents.map(({file, read}) => [file, read.text]))
+              const previous = turnTools.findLast(part => ["edit", "edit_lines"].includes(part.tool) && part.state.status === "error" &&
+                typeof part.state.input.filePath === "string" && path.resolve(ctx.directory, part.state.input.filePath) === target)?.state.input
+              let focus = typeof previous?.startLine === "number" ? previous.startLine : page.start
+              if (typeof previous?.oldString === "string" && previous.oldString) {
+                const offset = page.text.indexOf(previous.oldString)
+                if (offset >= 0 && offset === page.text.lastIndexOf(previous.oldString))
+                  focus = page.start + page.text.slice(0, offset).split("\n").length - 1
+              }
+              const schema = checkedProposalSchema(true)
+              const system = [...repairSystem, "Propose exact edits only within the displayed source lines. The native editor applies its normal approval rules to that range. All project checks remain outstanding."]
+              const evidence = {request: taskText, requestID: lastUser.id, file: offer.file, sourceRevision: page.sourceHash,
+                readReceipt: page.receipt, observedLines: [page.start, page.end], check: directFailure.command, callID: offer.callID,
+                snapshot: offer.tree, diagnostic: candidateDiagnostic(ctx.directory, directFailure), publicDocuments: references}
+              const fit = (includeDocuments: boolean) => fitRepairPage(page, focus, system, schema, model.limit.context, model.limit.output,
+                (source, start, end) => JSON.stringify({...evidence, requirements: includeDocuments ? requirements : undefined,
+                  sourceLines: [start, end], source}))
+              let window = yield* Effect.promise(() => fit(true))
+              if (!window && Object.keys(requirements).length) window = yield* Effect.promise(() => fit(false))
+              if (!window) {
+                terminal = "repeated-failure"
+                reason = "The original request " + lastUser.id + ", failed check " + offer.callID + " and one observed line of " +
+                  offer.file + " do not fit in the selected model's context. Continue from source read " + page.receipt +
+                  " with a shorter task or a larger model context. The workspace remains unverified."
+                return "break" as const
+              }
+              const answer = yield* handle.process({ recoveryThinking, recoveryBudgetStage: 0, checkedSourceResponse: true, agent, sessionID, model,
+                user: {...lastUser, model: selection}, permission: KiloSessionPrompt.guardPermissions({agent, session}),
+                system, tools: {}, scopedEditSchema: schema, messages: [{role: "user", content: window.content}],
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const reply = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
               const issues: string[] = []
               const content = answer !== "compact" && handle.message.finish === "stop" &&
-                checkedProposalContent(visibleText(reply), current.content, true, reason => issues.push(reason))
-              if (!content || content === current.content) {
+                checkedProposalContent(visibleText(reply), window.source, true, reason => issues.push(reason))
+              if (!content || content === window.source) {
                 terminal = "repeated-failure"
-                reason = ["The final source proposal produced no applicable change.", issues[0], "Project checks remain outstanding."].filter(Boolean).join(" ")
+                reason = ["The final source proposal produced no applicable change in " + offer.file + " lines " + window.start + "-" +
+                  window.end + ".", issues[0], "Read a different page if the correction needs other lines. Project checks remain outstanding."].filter(Boolean).join(" ")
                 return "break" as const
               }
-              parentRepair = { ...offer, content }
+              parentRepair = {...offer, replacement: {startLine: window.start, endLine: window.end, newString: content}}
               return "continue" as const
             }
-            proposedEdit = { id: ulid(), input: { filePath: target, oldString: current.content, newString: offer.content, expectedSourceHash: offer.sha } }
+            proposedEdit = {id: ulid(), input: {filePath: target, expectedSourceHash: offer.sha, ...offer.replacement}}
           }
           if (sqlEvidence && schemaPlan === undefined && !localBuild) {
             const references = sqliteEvidence(sqlEvidence.docs)
@@ -3709,17 +3735,17 @@ export const layer = Layer.effect(
                 actionRetry += " Required checks: " + workerVerdict.commands.join(", ") + "."
                 return "continue" as const
               }
-              if (workerVerdict.failedRepair && testAllowed && taskText.length <= 4000 && !session.parentID && parentRepairUser !== lastUser.id &&
+              if (workerVerdict.failedRepair && testAllowed && !session.parentID && parentRepairUser !== lastUser.id &&
                   tools.edit && directFailure && directFeedback && availablePlan && projectChecks && projectChecks.size > 1) {
                 const currentTools = parts.filter((p): p is MessageV2.ToolPart => p.type === "tool")
                 const scope = parentRepairTarget(ctx.directory, directFailure, availablePlan, [...turnTools, ...currentTools])
                 const file = scope?.file
                 const page = file && observedPage(msgs, ctx.directory, path.resolve(ctx.directory, file))
-                if (scope && file && !immutableInputs?.[file] && workerVerdict.editableFiles.includes(file) && page && page.start === 1 &&
-                    page.text.length <= Math.min(10000, model.limit.context / 2) && canReadDeclaration(path.resolve(ctx.directory, file)) &&
+                if (scope && file && !immutableInputs?.[file] && workerVerdict.editableFiles.includes(file) && page &&
+                    canReadDeclaration(path.resolve(ctx.directory, file)) &&
                     Permission.evaluate("edit", file, agent.permission, session.permission ?? []).action !== "deny") {
                   parentRepairUser = lastUser.id
-                  parentRepair = { user: lastUser.id, callID: directFailure.callID, tree: directFailure.snapshot, file, sha: page.sourceHash, context: scope.context }
+                  parentRepair = { user: lastUser.id, callID: directFailure.callID, tree: directFailure.snapshot, file, sha: page.sourceHash, receipt: page.receipt, context: scope.context }
                   return "continue" as const
                 }
               }

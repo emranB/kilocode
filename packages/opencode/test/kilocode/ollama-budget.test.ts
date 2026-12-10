@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { asSchema, jsonSchema, type ModelMessage, type Tool } from "ai"
-import { fitOllamaRequest } from "@/kilocode/session/ollama-budget"
+import { fitOllamaRequest, fitRepairPage } from "@/kilocode/session/ollama-budget"
 
 const tools: Record<string, Tool> = {
   edit: { description: "Edit a file. " + "Detailed examples. ".repeat(300),
@@ -92,4 +92,19 @@ test("the configured output ceiling uses remaining context without reserving a q
   expect(long?.output).toBe(3220)
   const short = await fitOllamaRequest(prompt, tools, 32768, 32768, 0, 9000)
   expect(short?.output).toBe(21720)
+})
+
+test("source-window fitting preserves the original request and the observed target line", async () => {
+  const task = "Keep the existing behavior. ".repeat(200) + "Preserve the last record."
+  const rows = Array.from({length: 1400}, (_, i) => "record " + i + " " + "x".repeat(80))
+  const page = {start: 501, text: rows.join("\n")}
+  const message = (source: string, start: number, end: number) => JSON.stringify({task, source, start, end})
+  const fit = await fitRepairPage(page, 1764, ["Preserve the operator's scope."], {type:"object"}, 4096, 512, message)
+  expect(fit).toBeDefined()
+  expect(JSON.parse(fit!.content).task).toBe(task)
+  expect(fit!.start).toBeLessThanOrEqual(1764)
+  expect(fit!.end).toBeGreaterThanOrEqual(1764)
+  expect(fit!.source).toBe(rows.slice(fit!.start - page.start, fit!.end - page.start + 1).join("\n"))
+  expect(fit!.source.length).toBeLessThan(page.text.length)
+  expect(await fitRepairPage(page, 1764, [], {type:"object"}, 128, 64, message)).toBeUndefined()
 })

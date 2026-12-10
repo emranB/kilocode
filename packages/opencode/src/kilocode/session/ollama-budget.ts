@@ -98,3 +98,38 @@ export async function fitOllamaRequest(messages: ModelMessage[], tools: Record<s
   // before sending it. A few hundred output tokens can truncate the next edit.
   return {messages: projected, tools: compactTools, tokens, output: available < (stage > 1 ? 1 : reserve) ? 0 : Math.min(preferredOutput(tokens), available)}
 }
+
+// Keep the original request and its evidence together. If the full observed
+// page cannot fit, choose the largest line window around the attempted edit.
+export async function fitRepairPage(
+  page: { start: number; text: string }, focus: number, system: string[], schema: JSONSchema7,
+  context: number, output: number,
+  message: (source: string, start: number, end: number) => string,
+) {
+  const rows = page.text.split("\n")
+  const anchor = Math.max(0, Math.min(rows.length - 1, focus - page.start))
+  const fixed: ModelMessage[] = [...system, JSON.stringify(schema)].map(content => ({role: "system", content}))
+  async function window(count: number) {
+    const first = Math.max(0, Math.min(rows.length - count, anchor - Math.floor(count / 2)))
+    const start = page.start + first
+    const end = start + count - 1
+    const source = rows.slice(first, first + count).join("\n")
+    const content = message(source, start, end)
+    const fit = await fitOllamaRequest([...fixed, {role: "user", content}], {}, context, output, 0)
+    if (fit?.output !== 0) return {source, start, end, content}
+  }
+  const full = await window(rows.length)
+  if (full) return full
+  let best
+  let low = 1
+  let high = rows.length - 1
+  while (low <= high) {
+    const count = Math.floor((low + high) / 2)
+    const candidate = await window(count)
+    if (candidate) {
+      best = candidate
+      low = count + 1
+    } else high = count - 1
+  }
+  return best
+}

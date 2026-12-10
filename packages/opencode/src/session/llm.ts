@@ -81,7 +81,7 @@ export type StreamInput = {
   localBuild?: { id: string; input: { command: string; workdir: string; candidateCheck?:string; sqliteSchema?: import("@/kilocode/sovereign/sqlite-contract").SqliteSchemaPlan; instrumentation?: "undefined-behavior" } } // kilocode_change
   localWrite?: { id: string; input: { filePath: string; content: string; expectedSourceHash: string } }
   localRestore?: {id:string; input:{filePath:string;restoreChecked:string}} // kilocode_change
-  localEditRetry?: { id: string; input: { filePath: string; oldString: string; newString: string; expectedSourceHash: string } } // kilocode_change
+  localEditRetry?: { id: string; input: { filePath: string; newString: string; expectedSourceHash: string } & ({ oldString: string } | { startLine: number; endLine: number }) } // kilocode_change
   localGrep?: { id: string; input: { path: string; pattern: string; limit: number } }
   localGlob?: { id: string; input: { path: string; pattern: string } }
   localStop?: { callID: string; processID: string }
