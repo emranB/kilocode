@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url"
 import { Effect, Schema } from "effect"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
+import { PermissionV1 } from "@opencode-ai/core/v1/permission"
+import { OperatorPolicyDenied } from "@/kilocode/permission/operator-policy"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { checkContract, projectedSource } from "@/kilocode/sovereign/check-contract"
 import { type MessageV2 } from "@/session/message-v2"
@@ -55,6 +57,13 @@ const restoreCases = [
   "changed mode", "changed sibling", "rebound symlink", "changed check input", "changed extra pin",
 ]
 
+const pageRefusals = new Map<string, PermissionV1.Error>([
+  ["rejected check page", new PermissionV1.RejectedError()],
+  ["corrected check page", new PermissionV1.CorrectedError({ feedback: "Use the summary from the first check." })],
+  ["rule-denied check page", new PermissionV1.DeniedError({ ruleset: { permission: "read", pattern: "*", action: "deny" } })],
+  ["policy-denied check page", new OperatorPolicyDenied({ ruleset: { permission: "read", patterns: ["output"], action: "deny" } })],
+])
+
 async function replaceWithCopy(target: string) {
   await writeFile(target + ".new", await readFile(target))
   await rename(target + ".new", target)
@@ -76,6 +85,7 @@ test
     "more public assertions",
     "later workspace edit",
     ...restoreCases,
+    ...pageRefusals.keys(),
     "Stop",
     "provider denial",
   ])("resumed scoped repair with %s", async (scenario) => {
@@ -169,6 +179,9 @@ test
 
   let promoted = false
   let resumed = false
+  const refusal = pageRefusals.get(scenario)
+  let refusedReads = 0
+  let requestsAfterRefusal = 0
   const captures: {
     file: string
     kind: string
@@ -186,10 +199,14 @@ test
     if (url.hostname !== "worker.invalid") throw Error("unexpected test endpoint")
     return Object.assign(new EventEmitter(), {
       end(body: string) {
+        if (refusedReads) requestsAfterRefusal++
         const payload = JSON.parse(body)
         const req = JSON.parse(payload.messages[1].content)
         let reply
-        if (payload.format.properties.criteria) reply = { criteria: [] }
+        if (refusal && resumed && req.checkResults?.length && !refusedReads) {
+          const { receipt, nextByteOffset } = req.checkResults[0]
+          reply = { readCheck: { receipt, byteOffset: nextByteOffset } }
+        } else if (payload.format.properties.criteria) reply = { criteria: [] }
         else if (payload.format.properties.cause)
           reply = {
             expected: "all stages",
@@ -266,7 +283,13 @@ test
             },
           ],
           abort: AbortSignal.any([stop.signal, AbortSignal.timeout(10000)]),
-          ask: () => Effect.void,
+          ask: (request) => {
+            if (refusal && request.permission === "read" && request.metadata.operation === "read worker check output") {
+              refusedReads++
+              return Effect.die(refusal)
+            }
+            return Effect.void
+          },
           metadata: () => Effect.void,
           filesystem: {
             root: project.root,
@@ -318,6 +341,13 @@ test
         }
         resumed = true
         const resume = () => confinedWorkers(ctx, proposal, undefined, true)
+        if (refusal) {
+          await expect(Effect.runPromise(resume())).rejects.toBe(refusal)
+          expect(refusedReads).toBe(1)
+          expect(requestsAfterRefusal).toBe(0)
+          expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
+          return
+        }
         if (scenario === "Stop" || scenario === "provider denial") {
           expect((await Effect.runPromiseExit(resume()))._tag).toBe("Failure")
           expect(revoked).toBe(true)

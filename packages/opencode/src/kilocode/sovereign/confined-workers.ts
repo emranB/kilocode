@@ -203,6 +203,12 @@ const activeSessions = new Map<string, PromiseWithResolvers<void>>()
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 class WorkerAuthorityFailure extends Error {}
 
+function isPermissionRefusal(error: unknown) {
+  return error instanceof PermissionV1.RejectedError ||
+    error instanceof PermissionV1.CorrectedError ||
+    error instanceof PermissionV1.DeniedError
+}
+
 function testNames(diagnostic: string, passing: boolean) {
   const prefix = passing ? "ok " : "not ok "
   return diagnostic
@@ -1230,7 +1236,7 @@ export function confinedWorkers(
                       return page
                     } catch (cause) {
                       abort.throwIfAborted()
-                      if (cause instanceof PermissionV1.RejectedError) throw cause
+                      if (isPermissionRefusal(cause)) throw cause
                       throw new WorkerAuthorityFailure(cause instanceof RepeatedCheckPage ? cause.message : "Worker check page unavailable.", { cause })
                     }
                   },
@@ -1567,7 +1573,7 @@ export function confinedWorkers(
                 return { branch: branch.name, model: selected, files: edits, source, checkReceipts }
               } catch (error) {
                 abort.throwIfAborted()
-                if (error instanceof WorkerAuthorityFailure || error instanceof PermissionV1.RejectedError) throw error
+                if (error instanceof WorkerAuthorityFailure || isPermissionRefusal(error)) throw error
                 diagnosticReceipt = attemptReceipt
                 diagnosticCandidate = attemptCandidate
                 diagnostic = String(error).slice(-2400)
