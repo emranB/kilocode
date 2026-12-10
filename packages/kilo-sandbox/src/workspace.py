@@ -446,8 +446,16 @@ class RegistryRelay(socketserver.BaseRequestHandler):
 
 
 def resolve_packages():
+    # Eight workspace workers share sixteen registry service slots.
+    connections = 2
+
     class Server(socketserver.ThreadingTCPServer):
         daemon_threads = True
+        slots = threading.BoundedSemaphore(connections)
+
+        def process_request_thread(self, request, client_address):
+            with self.slots:
+                super().process_request_thread(request, client_address)
 
     with Server(("127.0.0.1", 0), RegistryRelay) as relay:
         threading.Thread(target=relay.serve_forever, daemon=True).start()
@@ -464,6 +472,7 @@ def resolve_packages():
                 "--replace-registry-host=always",
                 "--omit-lockfile-registry-resolved",
                 "--fetch-retries=0",
+                f"--maxsockets={connections}",
             ]
         )
 
