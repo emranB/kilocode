@@ -5,6 +5,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Cause, Effect, Schema } from "effect"
 import { assertNetwork, assertWrite, current } from "@kilocode/sandbox"
+import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { handoffOrder } from "@opencode-ai/core/util/sovereign-routing"
 import { InstanceState } from "@/effect/instance-state"
 import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
@@ -1229,6 +1230,7 @@ export function confinedWorkers(
                       return page
                     } catch (cause) {
                       abort.throwIfAborted()
+                      if (cause instanceof PermissionV1.RejectedError) throw cause
                       throw new WorkerAuthorityFailure(cause instanceof RepeatedCheckPage ? cause.message : "Worker check page unavailable.", { cause })
                     }
                   },
@@ -1565,7 +1567,7 @@ export function confinedWorkers(
                 return { branch: branch.name, model: selected, files: edits, source, checkReceipts }
               } catch (error) {
                 abort.throwIfAborted()
-                if (error instanceof WorkerAuthorityFailure) throw error
+                if (error instanceof WorkerAuthorityFailure || error instanceof PermissionV1.RejectedError) throw error
                 diagnosticReceipt = attemptReceipt
                 diagnosticCandidate = attemptCandidate
                 diagnostic = String(error).slice(-2400)
