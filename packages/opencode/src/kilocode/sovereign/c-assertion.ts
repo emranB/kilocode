@@ -59,7 +59,7 @@ export async function cAssertionTrace(
   original: { exit: number | null; output: string },
   inputs: ImmutableInputs,
   replay: () => Promise<{ exit: number | null; output: string; outputPath?: string }>,
-) {
+): Promise<{ text: string; comparisons: CComparisonTrace | undefined } | undefined> {
   const site = location(original.output, cwd)
   const driver = /^node ((?:[\w.-]+\/)*[\w.-]+\.[cm]?js)$/.exec(command)?.[1]
   if (!original.exit || !site || !driver || driver.split("/").includes("..")) return

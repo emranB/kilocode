@@ -221,7 +221,7 @@ export async function run(
   const saved = timeoutMs !== undefined ? undefined : await checkpoint?.(stage.handle.fd, result).catch(() => undefined)
   if (timeoutMs === undefined && exit && owned && publicInputs && request.op === "verify" && !request.instrumentation && !request.sqliteSchema) {
     const trace = await cAssertionTrace("/proc/self/fd/" + stage.handle.fd, dir.target,
-      ["node", ...request.args].join(" "), result, publicInputs, async () => {
+      ["node", ...request.args].join(" "), result, publicInputs, async (): Promise<{ exit: number | null; output: string; outputPath?: string }> => {
         const timeout = AbortSignal.any([signal, AbortSignal.timeout(5000)])
         return run(dir, request, timeout, session, allowed, limit, undefined, undefined, undefined, stage)
       }).catch(() => undefined)
