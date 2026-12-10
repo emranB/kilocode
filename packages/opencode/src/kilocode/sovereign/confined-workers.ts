@@ -330,6 +330,21 @@ function lostCheckProgress(previous: FailedCheck, next: FailedCheck, commands: r
   return lostSourceProgress(previous, next, commands, writable)
 }
 
+// Compare a fixed roster from the registered read-only file. A missing pass,
+// renamed registration or ambiguous observation cannot earn another attempt.
+function recoveredRunnerTests(previous: FailedCheck, next: FailedCheck) {
+  const before = previous[checkOutputSeal]?.runnerTests
+  const after = next[checkOutputSeal]?.runnerTests
+  if (previous.command !== next.command || !before || !after || before.length !== after.length) return []
+  const recovered = []
+  for (const test of before) {
+    const now = after.find(row => row.line === test.line && row.column === test.column && row.name === test.name)
+    if (!now || (test.passed && !now.passed)) return []
+    if (!test.passed && now.passed) recovered.push(now)
+  }
+  return recovered
+}
+
 function advancedCheck(
   previous: FailedCheck,
   next: FailedCheck,
@@ -340,7 +355,8 @@ function advancedCheck(
   if (previous.command !== next.command) return order.indexOf(next.command) > order.indexOf(previous.command)
   // A failing process controls its TAP output. Only source-bound check evidence
   // or completing a registered command can advance a whole-file proposal.
-  return publicAdvance(previous, next, writable) > 0 || clearedRuntime(previous, next, writable).length > 0
+  return publicAdvance(previous, next, writable) > 0 || clearedRuntime(previous, next, writable).length > 0 ||
+    recoveredRunnerTests(previous, next).length > 0
 }
 
 function strongerCheck(before: FailedCheck, after: FailedCheck, commands: readonly (readonly string[])[], writable: readonly string[]) {
@@ -1736,6 +1752,9 @@ export function confinedWorkers(
         const contract = plan.contracts?.[name]?.join(" ")
         if (contract && check !== contract) marks.add(JSON.stringify([name, "passed command", contract]))
         const last = prior?.drafts?.find((d) => d.branch === name && d.source === saved.source)?.latestCheck
+        if (last && history)
+          for (const test of recoveredRunnerTests(last, saved.latestCheck))
+            marks.add(JSON.stringify([name, check, "public test", test.line, test.column]))
         if (
           last?.command === check &&
           (last.contract?.parser || last.contract?.endOfInput || browserParserFailure(last.contract?.page)) &&

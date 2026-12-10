@@ -10,6 +10,52 @@ export class RepeatedCheckPage extends Error {}
 
 export const checkOutputSeal = Symbol("worker check output seal")
 
+type RunnerTest = { line: number; column: number; name: string; passed: boolean }
+type OutputSeal = Awaited<ReturnType<typeof sealCheckOutput>> & { runnerTests?: RunnerTest[] }
+
+// Execute only in the disposable verifier projection. The coordinator never imports
+// workspace code. Node runs the registered file in a child and delivers console
+// output as stdout/stderr events, separate from registration locations and verdicts.
+export const runnerProbe = `
+const { run } = require("node:test")
+const { resolve } = require("node:path")
+const file = resolve(process.argv[2])
+const tests = []
+let complete = false
+let eligible = true
+const stream = run({ files: [file], isolation: "process" })
+stream.on("data", ({ type, data }) => {
+  if (type === "test:summary" && !data.file)
+    complete = !data.success && data.counts.tests === tests.length && data.counts.failed > 0
+  if (type !== "test:pass" && type !== "test:fail") return
+  if (tests.length >= 128 || data.file !== file || data.nesting !== 0 ||
+      data.details?.type !== "test" || data.skip !== undefined || data.todo !== undefined ||
+      typeof data.name !== "string" || data.name.length > 140) {
+    eligible = false
+    return
+  }
+  tests.push({ line: data.line, column: data.column, name: data.name, passed: type === "test:pass" })
+})
+stream.on("end", () => {
+  if (eligible && complete) process.stdout.write(JSON.stringify(tests))
+})
+`
+
+export function confirmedRunnerTests(output: string, labels: Map<string, boolean | null>): RunnerTest[] | undefined {
+  let rows: unknown
+  try { rows = JSON.parse(output) } catch { return }
+  if (!Array.isArray(rows) || rows.length !== labels.size || rows.length < 2 || rows.length > 128) return
+  const names = new Set<string>()
+  const sites = new Set<string>()
+  for (const row of rows) {
+    if (!row || !Number.isSafeInteger(row.line) || row.line < 1 || !Number.isSafeInteger(row.column) || row.column < 1 ||
+        typeof row.passed !== "boolean" || labels.get(row.name) !== row.passed) return
+    names.add(row.name)
+    sites.add(row.line + ":" + row.column)
+  }
+  if (names.size === rows.length && sites.size === rows.length) return rows
+}
+
 export type WorkerCheckReceipt = {
   receipt: string
   scope: string
@@ -21,7 +67,7 @@ export type WorkerCheckReceipt = {
   rejected?: boolean
   outputPath: string
   outputBytes: number
-  [checkOutputSeal]: Awaited<ReturnType<typeof sealCheckOutput>>
+  [checkOutputSeal]: OutputSeal
 }
 
 export function checkDescription({ receipt, branch, checkpoint, candidate, command, passed, rejected, outputBytes }: WorkerCheckReceipt) {

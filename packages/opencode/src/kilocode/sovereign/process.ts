@@ -5,7 +5,7 @@ import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
 import { createHash } from "node:crypto"
 import { spawn } from "node:child_process"
-import { cp, open } from "node:fs/promises"
+import { cp, open, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Cause, Effect } from "effect"
 import * as Permission from "@/permission"
@@ -26,7 +26,7 @@ import {
 import { InstanceState } from "@/effect/instance-state"
 import { changedInput, type ImmutableInputs } from "./immutable-inputs"
 import { captureFile } from "./worker-checkpoint"
-import { checkOutputSeal, sealCheckOutput } from "./worker-check-evidence"
+import { checkOutputSeal, confirmedRunnerTests, runnerProbe, sealCheckOutput, type WorkerCheckReceipt } from "./worker-check-evidence"
 import { workerCheck } from "./worker-scope"
 import { checkContract, projectedSource } from "./check-contract"
 import { sourceCheckpoint } from "./checked-source"
@@ -218,6 +218,25 @@ export async function run(
     preview +
     diagnostic +
     (truncated || timeoutMs !== undefined ? `\nFull output saved to: ${artifact.file} (read by lines or byteOffset/byteLimit)` : "")
+  const seal: WorkerCheckReceipt[typeof checkOutputSeal] | undefined =
+    observe ? await sealCheckOutput(handle, outputStat, signal) : undefined
+  if (owned && seal && exit === 1 && request.op === "verify" && request.args.length === 2 && request.args[0] === "--test" &&
+      seal.subtests.size >= 2 && seal.subtests.size <= 128 && ![...seal.subtests.values()].includes(null)) {
+    // TAP omits the registration location on passes. Corroborate both sides
+    // on the identical projection. Only the original command decides its exit.
+    const probe = ".sovereign-runner.cjs"
+    try {
+      await writeFile(path.join("/proc/self/fd/" + stage.handle.fd, probe), runnerProbe, {flag: "wx", mode: 0o600})
+      const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(2500)])
+      const observed: { exit: number | null; output: string; truncated: boolean } = await run(dir,
+        { op: "verify", args: [probe, request.args[1]] }, probeSignal, session, allowed, limit,
+        undefined, undefined, undefined, stage)
+      if (observed.exit === 0 && !observed.truncated)
+        seal.runnerTests = confirmedRunnerTests(observed.output, seal.subtests)
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
   const result = {
     exit,
     ...(timeoutMs !== undefined && {timedOut: true, timeoutMs}),
@@ -225,7 +244,7 @@ export async function run(
     truncated,
     outputPath: artifact.file,
     byteLength,
-    ...(observe && { [checkOutputSeal]: await sealCheckOutput(handle, outputStat, signal) }),
+    ...(seal && { [checkOutputSeal]: seal }),
     returnedLines: text ? count : 0,
     contract,
   }
