@@ -68,6 +68,7 @@ test
   .skipIf(process.platform !== "linux" || !existsSync(plugin))
   .each([
     "distinct rejected edits",
+    "independent retry changes one of two files",
     "repeated rejected edit",
     "equivalent edit outcomes",
     "varying runtime messages",
@@ -87,6 +88,10 @@ test
   ])("resumed scoped repair with %s", async (scenario) => {
   await using project = await packageOutput()
   const directScript = scenario === "passing subtests from a direct Node script"
+  const twoFiles = scenario === "independent retry changes one of two files"
+  const sibling = "label.mjs"
+  const originalLabel = 'export const label = "original"\n'
+  const draftLabel = 'export const label = "draft"\n'
   const checkFile = directScript ? "checks.cjs" : "level-check.mjs"
   const levelCommand = directScript ? ["node", checkFile] : ["node", "--test", checkFile]
   const checkSource = directScript ? [
@@ -98,13 +103,13 @@ test
     '  }',
     '})',
   ].join("\n") : publicCheck
-  const revision = (level: number) =>
+  const revision = (level: number, label?: string) =>
     createHash("sha256")
-      .update(JSON.stringify({ [checkedFile]: source(level), [checkFile]: checkSource }))
+      .update(JSON.stringify({ [checkedFile]: source(level), ...(label && { [sibling]: label }), [checkFile]: checkSource }))
       .digest("hex")
   const plan: WorkerPlan = {
     branches: [
-      { name: "level", request: "Implement level", files: [checkedFile], context: [checkFile] },
+      { name: "level", request: "Implement level", files: twoFiles ? [checkedFile, sibling] : [checkedFile], context: [checkFile] },
       { name: "ready", request: "Implement ready", files: ["ready.mjs"], context: ["ready-check.mjs"] },
     ],
     plans: { level: levelCommand, ready: ["node", "ready-check.mjs"] },
@@ -117,6 +122,7 @@ test
   for (const [name, text] of Object.entries({
     "sovereign.verify.json": JSON.stringify({parallel: plan}),
     [checkedFile]: starter,
+    ...(twoFiles && { [sibling]: originalLabel }),
     [checkFile]: checkSource,
     "ready.mjs": "export const ready = false",
     "instructions.txt": "Implement the declared scopes.",
@@ -163,7 +169,7 @@ test
 
   using checkpoint = spyOn(checkpoints, "applyCheckpoint").mockImplementation(
     async (root, fd, entries, outputs, check, signal) => {
-      if (!privateRepair) {
+      if (!privateRepair && !twoFiles) {
         expect(check).toBe(true)
         expect(Object.keys(outputs)).toEqual([])
         return
@@ -237,7 +243,7 @@ test
           const scoped = JSON.stringify(payload.format.properties.files.items).match(/"regions"|"edits"/) !== null
           if (resumed) captures.push({ file, kind, candidate, text, rejected, scoped })
           let next = 2
-          if (kind === "independent") next = -2
+          if (kind === "independent") next = twoFiles ? 3 : -2
           else if (resumed && scenario !== "last scheduled rejection") next = captures.length === 1 ? 1 : 0
           if (!resumed && scenario === "repeated rejected edit" && payload.model === "large") next = 1
           if (directScript) next = resumed ? 1 : 0
@@ -259,6 +265,8 @@ test
               req.editableSources
                 ? { path: file, regions: [{ startLine: 1, lineCount: 1, replacementText: content.trimEnd() }] }
                 : { path: file, content },
+              ...(twoFiles && file === checkedFile && !resumed && !req.editableSources
+                ? [{ path: sibling, content: draftLabel }] : []),
             ],
           }
         }
@@ -375,6 +383,25 @@ test
           .split("\n")
           .map((line) => JSON.parse(line))
         expect(events.some((row) => row.phase === "reused" && row.branch === "ready")).toBe(true)
+        if (twoFiles) {
+          const dispatch = events.find(row => row.purpose === "independent-proposal")
+          const packet = JSON.parse(await readFile(dispatch.requestPath, "utf8"))
+          const request = JSON.parse(packet.messages[1].content)
+          expect(request.files.map(({ path, text }: { path: string; text: string }) => [path, text])).toEqual([
+            [checkedFile, starter], [sibling, originalLabel], [checkFile, checkSource],
+          ])
+          expect(request.currentCandidate).toBe(revision(-1, originalLabel))
+          expect(dispatch.candidate).toBe(request.currentCandidate)
+          expect(request.priorAttempt.checkedCandidate).toBe(revision(2, draftLabel))
+          expect(request.currentCheckReceipt).toBeUndefined()
+          expect(request.currentCheckFailure).toBeUndefined()
+          expect(last.metadata.parallel.status, last.output).toBe("passed")
+          expect(events.find(row => row.phase === "branch-verified" && row.branch === "level")?.candidate)
+            .toBe(revision(3, originalLabel))
+          expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(source(3))
+          expect(await readFile(path.join(project.root, sibling), "utf8")).toBe(originalLabel)
+          return
+        }
         if (directScript) {
           expect(last.metadata.parallel.checkpoint).toBe(first.metadata.parallel.checkpoint)
           expect(last.metadata.parallel.status).toBe("branch-failed")
@@ -556,7 +583,7 @@ test
           }
         }
         const fresh = captures.findIndex((r) => r.kind === "independent")
-        const paired = (level: number) =>
+        const paired = (level: number, base = revision(2)) =>
           captures.findIndex(
             (r) =>
               r.kind === "proposal" &&
@@ -564,7 +591,7 @@ test
               r.candidate === revision(2) &&
               r.text === source(2) &&
               r.rejected.some(
-                (row) => row.baseCandidate === revision(2) && row.candidate === revision(level) && row.regression,
+                (row) => row.baseCandidate === base && row.candidate === revision(level) && row.regression,
               ),
           )
         if (scenario === "repeated rejected edit") {
@@ -601,7 +628,7 @@ test
           expect(events.filter((row) => row.phase === "retained-progress")).toHaveLength(4)
         } else if (scenario === "last scheduled rejection") {
           expect(fresh).toBe(1)
-          expect(paired(-2)).toBeGreaterThan(fresh)
+          expect(paired(-2, revision(-1))).toBeGreaterThan(fresh)
           expect(captures).toHaveLength(3)
         } else {
           expect(
@@ -614,8 +641,8 @@ test
           // Same assertion message, different public lines and rejected revisions.
           expect(paired(0)).toBeGreaterThan(paired(1))
           expect(fresh).toBeGreaterThan(paired(0))
-          expect(captures[fresh].text).toBe(source(2))
-          expect(paired(-2)).toBeGreaterThan(fresh)
+          expect(captures[fresh].text).toBe(starter)
+          expect(paired(-2, revision(-1))).toBeGreaterThan(fresh)
           expect(captures).toHaveLength(5)
         }
         const count = captures.length
