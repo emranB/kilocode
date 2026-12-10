@@ -46,10 +46,18 @@ type Acceptance = {
   criteria?: { source: string; line: number; observable: string; design: string; target: string; evidence: string }[]
 }
 type Receipt = { branch: string; model: string; files: Output; source: string }
+type ApplicationCheck = {
+  candidate: string
+  command: string
+  failure: string
+  runtime: { failure: string; site: WriteObservation["site"] }[]
+  writeErrors: Pick<WriteObservation, "site" | "code" | "operation">[]
+}
 type FailedCheck = {
   snapshot: string
   command: string
   diagnostic: string
+  previousApplicationCheck?: ApplicationCheck
   outputPath?: string
   contract?: Awaited<ReturnType<typeof checkCandidate>>["contract"]
 }
@@ -195,6 +203,31 @@ function clearedRuntime(previous: FailedCheck, next: FailedCheck, writable: read
     return []
   const current = new Set(b.runtime?.map((r) => r.failure) ?? [])
   return a.runtime.filter((r) => writable.includes(r.site.file) && !current.has(r.failure)).map((r) => r.failure)
+}
+
+// An unchanged public assertion can mask a different application failure. Keep
+// the preceding source-bound evidence for the model, outside retry accounting.
+function previousApplicationCheck(
+  previous: FailedCheck | undefined,
+  next: FailedCheck,
+  writable: readonly string[],
+): ApplicationCheck | undefined {
+  const before = previous?.contract
+  const after = next.contract
+  if (!previous || !before || !after || previous.snapshot === next.snapshot || previous.command !== next.command ||
+      !samePublicFailure(before, after, writable)) return
+
+  const runtime = (before.runtime ?? [])
+    .filter(row => writable.includes(row.site.file) &&
+      !after.runtime?.some(now => now.failure === row.failure && now.site.file === row.site.file))
+    .map(({ failure, site }) => ({ failure, site }))
+  const currentWrites = "writeErrors" in after ? after.writeErrors : []
+  const writeErrors = ("writeErrors" in before ? before.writeErrors : [])
+    .filter(row => !currentWrites.some(now =>
+      now.site.file === row.site.file && now.code === row.code && now.operation === row.operation))
+    .map(({ site, code, operation }) => ({ site, code, operation }))
+  if (runtime.length || writeErrors.length)
+    return { candidate: previous.snapshot, command: previous.command, failure: before.failure, runtime, writeErrors }
 }
 
 function lostCheckProgress(
@@ -1257,7 +1290,10 @@ export function confinedWorkers(
                     }
                     edits = proposedEdits
                     checkedBy = selected
-                    latestCheck = proposedCheck
+                    latestCheck = {
+                      ...proposedCheck,
+                      previousApplicationCheck: previousApplicationCheck(latestCheck, proposedCheck, branch.files),
+                    }
                     rejectedEdit = undefined
                     rejectedStatement = undefined
                     const finding = check.contract && JSON.stringify([check.command, check.contract.failure])
