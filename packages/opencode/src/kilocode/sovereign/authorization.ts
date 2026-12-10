@@ -26,7 +26,7 @@ import { compareFirstEdit } from "./scoped-edit-check"
 import { editSchema, editSelectorError } from "./edit-contract"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
-import { restoration } from "./checked-source"
+import { repeatedPatch, restoration, revertedGuidance } from "./checked-source"
 import { DeniedError } from "@/permission"
 import * as Encoding from "@/kilocode/encoding"
 import * as FS from "./filesystem"
@@ -281,16 +281,24 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
             "No change. This file already contains the requested content. Use the latest check to choose a different correction.",
         }
       }
+      const committedWrite = {
+        before: binding.exists ? createHash("sha256").update(bytes).digest("hex") : null,
+        after: createHash("sha256").update(encoded).digest("hex"),
+      }
+      if (!restored && committedWrite.before) {
+        const replay = yield* Effect.promise(() => repeatedPatch(ctx, root, name, committedWrite.before!, committedWrite.after))
+        if (replay) throw new Error("These exact bytes already failed on the same inputs. " + revertedGuidance(replay))
+      }
       const publicComparison = !restored && binding.exists
         ? yield* compareFirstEdit(ctx, root, path.relative(root, binding.target).split(path.sep).join("/"), bytes, encoded)
         : undefined
       ctx.abort.throwIfAborted()
       yield* Effect.promise(() => binding.commit(encoded))
-      const committedWrite = {
-        before: binding.exists ? createHash("sha256").update(bytes).digest("hex") : null,
-        after: createHash("sha256").update(encoded).digest("hex"),
+      return {
+        title: name,
+        metadata: { ...metadata, committedWrite, ...(restored?.reverted && { revertedPatch: restored.reverted }), ...(publicComparison && { publicComparison }) },
+        output: `Saved ${binding.target}`,
       }
-      return { title: name, metadata: { ...metadata, committedWrite, ...(publicComparison && { publicComparison }) }, output: `Saved ${binding.target}` }
     }),
   )
 }

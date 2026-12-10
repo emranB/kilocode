@@ -15,7 +15,7 @@ import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/py
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
-import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
+import { pendingRestore, revertedGuidance, revertedPatches } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { standaloneCheck } from "@/kilocode/sovereign/standalone-check" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -2950,6 +2950,12 @@ export const layer = Layer.effect(
             "Current checkpoint " + editDenials.snapshot + ".",
             "Leave these targets unchanged. Use the task requirements and permitted inspection to locate the responsible implementation. Make a distinct permitted change there, or report the blocker.",
           ].filter(Boolean).join("\n")
+          const reverted = sovereign && controlledMode === "code" && !ownedStop && tools.read && tools.edit
+            ? revertedPatches(msgs, ctx.directory, sessionID).findLast(p => !editDenials?.targets.has(p.file) && canReadDeclaration(path.join(ctx.directory, p.file)) &&
+                Permission.evaluate("edit", path.relative(ctx.worktree === "/" ? ctx.directory : ctx.worktree, path.join(ctx.directory, p.file)),
+                  agent.permission, session.permission ?? []).action !== "deny")
+            : undefined
+          const priorRepair = reverted ? revertedGuidance(reverted) : undefined
           const publicReceipt = directFailure && directFailure.outputPath && turnTools.findLast(part =>
             part.callID === directFailure.callID && part.state.status === "completed" && part.state.metadata.outputPath === directFailure.outputPath)
           const assertion = directFailure && directFeedback && publicReceipt && declaration?.sha &&
@@ -2965,7 +2971,7 @@ export const layer = Layer.effect(
                 Effect.provideService(InstanceRef, ctx), Effect.catch(() => Effect.succeed(undefined))))
           const selectedPage = lastTool?.callID === selectedDraftPage && lastTool?.state.status === "completed" &&
             lastTool.state.metadata.parallel?.status === "draft-page"
-          const feedback = [assertion, denialGuidance, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
+          const feedback = [assertion, denialGuidance, priorRepair, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
             repairState?.needsInspection && repairDirection(repairState.site),
@@ -3068,7 +3074,7 @@ export const layer = Layer.effect(
               const system = [...repairSystem, "Propose exact edits only within the displayed source lines. The native editor applies its normal approval rules to that range. All project checks remain outstanding."]
               const evidence = {request: taskText, requestID: lastUser.id, file: offer.file, sourceRevision: page.sourceHash,
                 readReceipt: page.receipt, observedLines: [page.start, page.end], check: directFailure.command, callID: offer.callID,
-                snapshot: offer.tree, diagnostic: candidateDiagnostic(ctx.directory, directFailure), publicDocuments: references}
+                snapshot: offer.tree, diagnostic: candidateDiagnostic(ctx.directory, directFailure), publicDocuments: references, priorRepair}
               const fit = (includeDocuments: boolean) => fitRepairPage(page, focus, system, schema, model.limit.context, model.limit.output,
                 (source, start, end) => JSON.stringify({...evidence, requirements: includeDocuments ? requirements : undefined,
                   sourceLines: [start, end], source}))
@@ -3178,7 +3184,7 @@ export const layer = Layer.effect(
                   permission: KiloSessionPrompt.guardPermissions({agent,session}),system:[...repairSystem,
                     "Diagnose the reported public check against the source. Identify the specific failing invocation, the intended public behavior, and the source statements that must change. Preserve successful calls. Constrain the diagnosis to available requirements and evidence."],
                   tools:{},messages:[{role:"user",content:JSON.stringify({request:taskText,project:repairContext.context,
-                    sourceFile:path.relative(ctx.directory,rewrite),currentSource:hasCandidate && focus && !repairScope.needsFullSource(rewrite) ? observedSource : numbered,earlierAssertions,requiredFailure:expectedFailure,universalValidation:validation,publicFailure:normalizedCheck,reportedSourceLine:fault,documentedCases:cases})}],
+                    priorRepair,sourceFile:path.relative(ctx.directory,rewrite),currentSource:hasCandidate && focus && !repairScope.needsFullSource(rewrite) ? observedSource : numbered,earlierAssertions,requiredFailure:expectedFailure,universalValidation:validation,publicFailure:normalizedCheck,reportedSourceLine:fault,documentedCases:cases})}],
                   scopedEditSchema:checkedDiagnosisSchema(lines.length),
                 })
                 if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
@@ -3245,7 +3251,7 @@ export const layer = Layer.effect(
               if (validationFeedback) editValidation = undefined
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback + validationFeedback + previousComparison +
+                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + (priorRepair ? "\n" + priorRepair : "") + rangeGuidance + feedback + validationFeedback + previousComparison +
                   (observedReturn?.tree === checkedTree && observedReturn?.file === rewrite && observedReturn.sha === current.file.sha
                     ? "\nA confined replay of the original failed assertion at " + observedReturn.caller + ":" + observedReturn.assertion +
                       " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + " on source revision " + observedReturn.sha + "." : "")) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
@@ -3381,7 +3387,7 @@ export const layer = Layer.effect(
               (inspectNoChange && !declared.size ? { id: ulid(), input: { filePath: path.dirname(noChange.file) } } : undefined)), // kilocode_change
             holdEditReport: !!previousInvalidTool || (!!noChange && !noChange.verified) || !!ownedStop || !!pending || packageFailures.length > 0 || serviceFailures.length > 0 || unresolved.some(row => row.artifact === "webpage"), // kilocode_change
             system,
-            messages: focusedInput ? [{ role: "user", content: [focusedInput, denialGuidance].filter(Boolean).join("\n") }] : [
+            messages: focusedInput ? [{ role: "user", content: [focusedInput, denialGuidance, priorRepair].filter(Boolean).join("\n") }] : [
               ...(offerParallelPlan ? [{ role: "user" as const, content: "Project context from sovereign.verify.json. These branches describe work available for a matching request:\n" + parallelScope(availablePlan) }] : []),
               ...modelMsgs,
               ...KiloSessionContinuation.context(!!input.resume && step === 1), // kilocode_change

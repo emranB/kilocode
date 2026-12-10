@@ -30,6 +30,7 @@ import {
   openReadable,
 } from "@/kilocode/sovereign/filesystem"
 import { mutation } from "@/kilocode/sovereign/authorization"
+import { revertedGuidance, revertedPatches, sourceCheckpoint } from "@/kilocode/sovereign/checked-source"
 import { sourceDigest } from "@/kilocode/sovereign/source-edit"
 import { checkSyntax } from "@/kilocode/sovereign/source-syntax"
 import { run } from "@/kilocode/sovereign/process"
@@ -89,6 +90,129 @@ function invoke(
     ),
   )
 }
+
+test.if(process.platform === "linux")("a checked restore rejects only the same native edit on identical public inputs", async () => {
+  await using box = await fixture()
+  await using dir = await directory(box.root)
+  const file = "counter.mjs"
+  const target = path.join(box.root, file)
+  const driver = "caller.mjs"
+  const command = "node " + driver
+  const original = "export const count = 0"
+  const replacement = "export const other = 2"
+  const caller = [
+    'import { count } from "./counter.mjs"',
+    'import { readFileSync } from "node:fs"',
+    'if (count !== Number(readFileSync("settings.txt", "utf8"))) throw Error("wrong count")',
+    "",
+  ].join("\n")
+  await writeFile(target, original + "\n")
+  await writeFile(path.join(box.root, driver), caller)
+  const helper = path.join(box.root, "settings.txt")
+  await writeFile(helper, "2")
+  const session = SessionID.make("session")
+  const user = MessageID.make("msg_repair")
+  type Message = Tool.Context["messages"][number]
+  const messages: Message[] = [{ info: { role: "user", id: user, sessionID: session } as Message["info"], parts: [] }]
+  function record(tool: string, input: object, metadata: object) {
+    const id = PartID.ascending()
+    messages.push({
+      info: { role: "assistant", parentID: user, sessionID: session } as Message["info"],
+      parts: [{ id, sessionID: session, type: "tool", tool, state: { status: "completed", input, metadata } } as Message["parts"][number]],
+    })
+    return id
+  }
+  const options = { messages, filesystem: { choose: () => Effect.succeed("Authorize this target") } }
+  const ctx = { messages, sessionID: session, abort: AbortSignal.any([]),
+    filesystem: { root: box.root, read: () => true, packageWrite: () => true },
+  } as unknown as Tool.Context
+  const check = async () => {
+    await using stage = await projection(dir, ctx.abort)
+    const cwd = await realpath("/proc/self/fd/" + stage.handle.fd)
+    const result = Bun.spawnSync(["node", driver], { cwd })
+    const failure = result.stderr.toString().split("\n").find(line => /^(SyntaxError|Error):/.test(line)) ?? ""
+    const saved = await sourceCheckpoint(ctx, box.root, command)!(stage.handle.fd, {
+      exit: result.exitCode, outputPath: "public-test-output", contract: { failure },
+    })
+    record("bash", { command }, { ...saved, exit: result.exitCode })
+    return saved!
+  }
+  const page = () => record("read", { filePath: target }, { display: {
+    type: "file", path: target, lineStart: 1, lineEnd: 1, text: original,
+    sourceHash: sourceDigest(Buffer.from(original + "\n")),
+  } })
+  const range = { startLine: 1, endLine: 1, newString: replacement }
+  const exact = { oldString: original, newString: replacement }
+  const edit = (proposal: Omit<Parameters<typeof mutation>[1], "filePath">) =>
+    invoke(box.root, "edit file " + file, target, options, "edit", proposal)
+  const write = (content: string) => invoke(box.root, "write file " + file, target, options, "write", { content })
+
+  record("background_process", { action: "verify_parallel" }, {
+    parallel: { directory: box.root, editableFiles: [file], commands: [command] },
+  })
+  const base = (await check()).checkedSource
+  expect(base.failure).toContain("wrong count")
+  page()
+  const installed = await edit(range)
+  const receipt = record("edit", { filePath: file, ...range }, installed.metadata)
+  const failed = await check()
+  expect(failed.checkedSource.failure).toMatch(/SyntaxError:.*count/)
+  expect(failed.restoreChecked?.replay?.edit).toBe(receipt)
+  expect(revertedPatches(messages, box.root, session)).toEqual([])
+  const restore = { restoreChecked: base.files[file] }
+  await rejects(invoke(box.root, "write file " + file, target, {
+    ...options, ask: () => Effect.die(new Error("restore denied")),
+  }, "write", restore), /restore denied/)
+  expect(await readFile(target, "utf8")).toBe(replacement + "\n")
+  expect(revertedPatches(messages, box.root, session)).toEqual([])
+  const restored = await invoke(box.root, "write file " + file, target, options, "write", restore)
+  record("write", { filePath: file, ...restore }, restored.metadata)
+  const [patch] = revertedPatches(messages, box.root, session)
+  const advice = revertedGuidance(patch)
+  for (const text of [receipt, base.failure, failed.checkedSource.failure, replacement, "different replacement"])
+    expect(advice).toContain(text)
+  expect(revertedPatches(messages, box.outside, session)).toEqual([])
+  expect(revertedPatches(messages, box.root, SessionID.descending())).toEqual([])
+  page()
+  await rejects(edit(range), /exact bytes already failed/)
+  await rejects(edit(exact), /exact bytes already failed/)
+  await rejects(write(replacement + "\n"), /exact bytes already failed/)
+  await rejects(invoke(box.root, "edit file " + file, target, { ...options,
+    ask: () => Effect.die(new Error("permission denied")),
+  }, "edit", exact), /permission denied/)
+  const stop = new AbortController()
+  await rejects(invoke(box.root, "edit file " + file, target, { ...options, abort: stop.signal,
+    ask: () => Effect.sync(() => stop.abort(new Error("stopped during approval"))),
+  }, "edit", exact), /stopped during approval/)
+  expect(await readFile(target, "utf8")).toBe(original + "\n")
+
+  await edit({ ...exact, newString: "export const count = 2" })
+  expect((await check()).checkedSource.exit).toBe(0)
+  await writeFile(target, original + "\n")
+  // External changes need no mutation receipt. Test both a changed dependency and a newly visible one.
+  for (const [dependency, content] of [[helper, "3"], [path.join(box.root, "new.cfg"), "new"], [path.join(box.root, driver), caller + "// revised"]]) {
+    await writeFile(dependency, content)
+    await write(replacement + "\n")
+    expect(await readFile(target, "utf8")).toBe(replacement + "\n")
+    await writeFile(target, original + "\n")
+    if (dependency === helper) await writeFile(helper, "2")
+    else if (dependency === path.join(box.root, driver)) await writeFile(dependency, caller)
+    else await rm(dependency)
+  }
+  await rejects(write(replacement + "\n"), /exact bytes already failed/)
+  // Losing permission to inspect an input leaves no proof of an identical check.
+  await invoke(box.root, "write file " + file, target, { ...options,
+    filesystem: { ...options.filesystem, read: (absolute: string) => absolute !== helper },
+  }, "write", { content: replacement + "\n" })
+  expect(await readFile(target, "utf8")).toBe(replacement + "\n")
+  await writeFile(target, "// external base\n")
+  await write(replacement + "\n")
+  await writeFile(target, original + "\n")
+  messages.push({ info: { role: "user", id: MessageID.make("msg_reapply"), sessionID: session } as Message["info"],
+    parts: [{ type: "text", text: "Reapply the earlier change." } as Message["parts"][number]] })
+  await write(replacement + "\n")
+  expect(await readFile(target, "utf8")).toBe(replacement + "\n")
+})
 
 test("explicit leaf and parent survive parsing independently", () => {
   expect(intent('Please create a new folder called "run one" inside the notes folder.')).toEqual({
