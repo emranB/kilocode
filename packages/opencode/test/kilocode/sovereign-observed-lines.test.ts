@@ -50,6 +50,9 @@ test("a partial read binds an explicit line occurrence and preserves untouched b
     [2.5, 3],
   ])
     expect(() => apply(from, to, "x")).toThrow("current page")
+  expect(() => apply(2, 9, "x")).toThrow("current page covers lines 2-3")
+  expect(() => apply(2, 9, "x", Buffer.concat([bytes, Buffer.from("!")]))).toThrow("file changed")
+  expect(() => replaceObservedLines(undefined, bytes, bytes.toString(), 2, 9, "x")).toThrow("Read the intended lines")
   expect(() => apply(2, 2, "change", Buffer.concat([bytes, Buffer.from(" outside view")]))).toThrow("file changed")
   expect(() =>
     replaceObservedLines({ ...page!, text: "different\nduplicate" }, bytes, bytes.toString(), 2, 2, "x"),
