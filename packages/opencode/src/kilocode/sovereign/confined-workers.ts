@@ -761,7 +761,7 @@ export function confinedWorkers(
                   : undefined
                 const target = engine.checkedRepairTarget(retainedRecovery, retainedFiles, branch.files)
                 const narrow = retainedRecovery && latestCheck?.contract
-                  ? privateStatement(retainedFiles, branch.files, latestCheck.contract)
+                  ? privateStatement(retainedFiles, branch.files, latestCheck.contract, latestCheck.command)
                   : undefined
                 const scope = narrow && latestCheck ? statementScope(latestCheck.command, narrow) : undefined
                 const widen = canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(retainedHash))

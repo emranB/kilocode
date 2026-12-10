@@ -1,4 +1,5 @@
 import { parse, type AnyNode } from "acorn"
+import { builtinReceiver, receiverRevision, type BuiltinReceiver } from "./builtin-receiver"
 import type { checkContract } from "./check-contract"
 
 type Facts = NonNullable<Awaited<ReturnType<typeof checkContract>>>
@@ -21,6 +22,7 @@ export type PrivateStatement = Owner & {
   to: number
   previousStatement: string
   importAt: number
+  builtin?: BuiltinReceiver
 }
 
 export function lostObservedRole(previous: Facts, next: Facts) {
@@ -51,12 +53,13 @@ export function canWidenStatement(
 export function statementRejection(
   target: PrivateStatement,
   snapshot: string,
-  proposal: { body: string; imports: string[] },
+  proposal: { body: string; imports: string[] } | { action: "bind_existing_builtin" },
   failure: string,
 ): RejectedStatement {
+  const edit = "action" in proposal ? target.builtin! : proposal
   return {
     snapshot, file: target.file, start: target.start, end: target.end,
-    body: proposal.body, imports: proposal.imports, failure: failure.slice(0, 1600),
+    body: edit.body, imports: edit.imports, failure: failure.slice(0, 1600),
   }
 }
 
@@ -85,7 +88,7 @@ function literals(node: AnyNode): string[] {
   return children(node).flatMap(literals)
 }
 
-export function privateStatement(files: Files, writable: readonly string[], facts?: Facts) {
+export function privateStatement(files: Files, writable: readonly string[], facts?: Facts, command?: string) {
   if (!facts || facts.parser || facts.endOfInput) return
   const runtime = facts.runtime?.find((r) => writable.includes(r.site.file))
   const tags = [
@@ -159,13 +162,21 @@ export function privateStatement(files: Files, writable: readonly string[], fact
     walk(program)
   }
   if (!runtime && matches.length !== 1) return
-  return matches.sort((a, b) => a.end - a.start - (b.end - b.start))[0]
+  const selected = matches.sort((a, b) => a.end - a.start - (b.end - b.start))[0]
+  if (selected && runtime && command?.startsWith("node --test ")) selected.builtin = builtinReceiver(files[selected.file]!, selected, runtime)
+  return selected
 }
 
 export function applyPrivateStatement(target: PrivateStatement, files: Files, value: unknown) {
   const original = files[target.file]
   if (typeof original !== "string" || original.slice(target.start, target.end) !== target.previousStatement)
     throw new Error("The selected private statement changed before verification.")
+  if (value && typeof value === "object" && "action" in value) {
+    const choice = target.builtin
+    if (value.action !== "bind_existing_builtin" || Object.keys(value).length !== 1 || !choice ||
+        receiverRevision(original) !== choice.revision) throw new Error("The requested builtin repair is unavailable on this revision.")
+    value = { body: choice.body, imports: choice.imports }
+  }
   if (!value || typeof value !== "object") throw new Error("Missing private statement proposal.")
   if (
     !("body" in value) ||

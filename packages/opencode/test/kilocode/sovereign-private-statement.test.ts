@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { checkContract } from "@/kilocode/sovereign/check-contract"
 import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, privateStatement, statementRejection, statementScope } from "@/kilocode/sovereign/private-statement"
 import { ownedIntegrationFailure } from "@/kilocode/sovereign/integration-observation"
 
@@ -143,4 +144,124 @@ test("a public locator retains the observed role when its accessible name still 
   expect(lostObservedRole(before, { ...after, locator: { ...after.locator, required: { ...required, role: "listbox" } } })).toBeUndefined()
   expect(lostObservedRole(before, { ...after, progress: { ...after.progress, scope: "another call" } })).toBeUndefined()
   expect(lostObservedRole(after, before)).toBeUndefined()
+})
+
+function receiverTest(
+  source: string,
+  needle: string,
+  file = "palette.mjs",
+  failure = "ReferenceError: require is not defined",
+  command = "node --test checks.mjs",
+) {
+  const lines = source.split("\n")
+  const i = lines.findIndex((text) => text.includes(needle))
+  if (i < 0) throw Error("Missing test line")
+  return privateStatement(
+    { [file]: source },
+    [file],
+    { failure, sites: [], runtime: [{ failure, column: lines[i].indexOf("require") + 1, site: { file, line: i + 1, text: lines[i].trim() } }] },
+    command,
+  )
+}
+
+test("requires one confirmed, unshadowed builtin receiver in Node ESM", () => {
+  const src = "export function shade(s) {\n const result = require('node:path').basename(s)\n return result\n}"
+  const at = " const result"
+  const offered = receiverTest(src, at)!
+  expect(offered.builtin?.dependency).toBe("node:path")
+  expect(() =>
+    applyPrivateStatement(
+      offered,
+      { "palette.mjs": src + "\nconst newer = true" },
+      { action: "bind_existing_builtin" },
+    ),
+  ).toThrow("revision")
+  const badFrame = { failure: "ReferenceError: require is not defined", site: { file: "palette.mjs", line: 2, text: src.split("\n")[1].trim() } }
+  for (const column of [undefined, 1]) {
+    expect(privateStatement({"palette.mjs": src}, ["palette.mjs"], {failure: badFrame.failure, sites: [], runtime: [{...badFrame, column}]}, "node --test file.mjs")?.builtin).toBeUndefined()
+  }
+  for (const [file, command] of [
+    ["palette.cjs", "node --test file.cjs"],
+    ["palette.mjs", "node browser.mjs"],
+  ]) {
+    expect(receiverTest(src, at, file, undefined, command)?.builtin).toBeUndefined()
+  }
+  for (const original of [
+    src.replace("shade(s)", "shade(require)"),
+    src.replace("'node:path'", "s"),
+    src.replace("'node:path'", "'color-package'"),
+    src.replace("require('node:path')", "require('node:path') + require('node:path')"),
+    src.replace(".basename(s)", ".basename"),
+    src.replace(" const result", " const builtin = eval(s)\n const result"),
+    src + "\nconst location = import.meta.url",
+  ]) {
+    expect(receiverTest(original, at)?.builtin).toBeUndefined()
+  }
+  expect(receiverTest(src, at, undefined, "TypeError: require is not a function")?.builtin).toBeUndefined()
+  expect(() => applyPrivateStatement(offered, { "palette.mjs": src }, { action: "decline" })).toThrow()
+  expect(() =>
+    applyPrivateStatement(
+      offered,
+      { "palette.mjs": src },
+      { action: "bind_existing_builtin", body: "change other code" },
+    ),
+  ).toThrow()
+})
+
+test("builtin receiver keeps the CommonJS object, callback timing and unrelated statements", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const dir = mkdtempSync(join(tmpdir(), "builtin-receiver-"))
+  const file = "palette.mjs",
+    prefix = "#!/usr/bin/env node\n'use strict';\n"
+  try {
+    for (const lazy of [false, true]) {
+      const spec = lazy ? "path" : "node:path"
+      const prefixImports = lazy ? "" : "import { delimiter } from 'node:path';\n"
+      const src =
+        prefix +
+        prefixImports +
+        "const builtinModule = 12;\nexport function shade(s, cb) {\n const result = require('" +
+        spec +
+        "').format(s, cb)\n return [result,builtinModule]\n}\n"
+      const target = receiverTest(src, " const result")!,
+        options = { action: "bind_existing_builtin" }
+      const fixed = applyPrivateStatement(target, { [file]: src }, options)[0].content
+      expect(fixed.startsWith(prefix + "import * as builtinModule2 from ")).toBe(true)
+      expect(fixed).toContain(".format(s, cb)")
+      expect(fixed).toContain(lazy ? ".default.createRequire(import.meta.url)" : ".default.format")
+      expect(statementRejection(target, "snapshot", { action: "bind_existing_builtin" }, "failed check").body).toBe(
+        target.builtin!.body,
+      )
+      writeFileSync(join(dir, file), fixed)
+      const setup = lazy
+        ? "const expected={}; make(import.meta.url).cache.path={exports:expected};"
+        : "const expected=path;"
+      writeFileSync(
+        join(dir, "verify.mjs"),
+        "import {createRequire as make} from 'node:module';\nimport path from 'node:path';\nimport assert from 'node:assert/strict';\nimport {shade} from './palette.mjs';\n" +
+          setup +
+          "\nconst events=[]; expected.format=function(s,cb){assert.equal(this,expected);events.push(s);cb(s);return 7};\n" +
+          "assert.deepEqual(shade('blue',s=>events.push(s+'!')),[7,12]); assert.deepEqual(events,['blue','blue!']);",
+      )
+      const proc = Bun.spawnSync(["node", join(dir, "verify.mjs")])
+      expect(proc.stderr.toString()).toBe("")
+      expect(proc.exitCode).toBe(0)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a builtin action requires the exact failing token in the innermost public frame", async () => {
+  const root = "/workspace", file = "palette.mjs", command = "node --test checks.mjs"
+  const source = "export function shade(s) {\n  const value = require('node:path').basename(s)\n  return value\n}"
+  const line = source.split("\n")[1]
+  const column = line.indexOf("require") + 1
+  for (const [first, offered] of [[file + ":2:" + column, true], [file + ":2:3", false], ["../outside.cjs:8:2", false]] as const) {
+    const output = ["ReferenceError: require is not defined", "    at " + root + "/" + first, "    at " + root + "/" + file + ":2:" + column].join("\n")
+    const facts = await checkContract(command, output, root, async path => path === file ? source : undefined)
+    expect(!!privateStatement({[file]:source}, [file], facts, command)?.builtin).toBe(offered)
+  }
 })

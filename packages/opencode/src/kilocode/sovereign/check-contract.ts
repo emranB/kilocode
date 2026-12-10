@@ -340,7 +340,7 @@ function runtimeScope(file: string, source: string, line: number, failure: strin
 async function loggedRuntimeErrors(command: string, output: string, root: string, read: Source) {
   const rows = output.split(/\r?\n/).map((line) => line.replace(/^#\s?/, ""))
   const seen = new Set<string>()
-  const found: { failure: string; site: Site; context?: ReturnType<typeof runtimeScope> }[] = []
+  const found: { failure: string; site: Site; column?: number; context?: ReturnType<typeof runtimeScope> }[] = []
   for (const [i, line] of rows.entries()) {
     const header = /(?:^|:\s+)((?:[A-Z]\w*Error|Error|Exception)(?:\s+\[[\w-]+\])?:\s*\S[^\r\n]{0,320})/.exec(
       line.trim(),
@@ -356,11 +356,17 @@ async function loggedRuntimeErrors(command: string, output: string, root: string
     const key = JSON.stringify([fault.detail, fault.file, fault.line])
     if (seen.has(key)) continue
     seen.add(key)
+    // A receiver edit needs the faulting token, not an outer caller on the same line.
+    const first = fault.detail.startsWith("ReferenceError: require is not defined") && checkFault(command, trace.slice(0, 2).join("\n"), root)
+    const column = first && first.file === fault.file && first.line === fault.line
+      ? Number(trace[1]?.match(/:(\d+)\)?\s*$/)?.[1])
+      : undefined
     const source = await read(fault.file)
     const lines = source?.split(/\r?\n/)
     if (source && lines && fault.line > 0 && fault.line <= lines.length)
       found.push({
         failure: fault.detail,
+        ...(column ? { column } : {}),
         site: site(fault.file, lines, fault.line - 1),
         context: runtimeScope(fault.file, source, fault.line, fault.detail),
       })
