@@ -10,6 +10,7 @@ import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput } from "./immutable-inputs"
 import { browserParserFailure } from "./check-contract"
+import { draftRepairScope } from "./edit-build"
 import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, newUnresolvedLine, privateStatement, samePublicFailure, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup, onlyJavaScriptIndentation } from "./operation-selection"
@@ -254,18 +255,24 @@ function strongerCheck(before: FailedCheck, after: FailedCheck, commands: readon
     (advancedCheck(before, after, commands, writable) || !!lostCheckProgress(after, before, commands, writable))
 }
 
-function rejectedChanges(files: Record<string, string | null>, proposal: { path: string; content: string }[]) {
+function rejectedChanges(files: Record<string, string | null>, proposal: { path: string; content: string }[], check: FailedCheck) {
+  const parserSite = check.contract?.parser && check.contract.sites[0]
   return proposal.flatMap(row => {
     const before = (files[row.path] ?? "").split("\n")
     const after = row.content.split("\n")
     let first = 0
     while (first < before.length && first < after.length && before[first] === after[first]) first++
     if (first === before.length && first === after.length) return []
+    // The parser can stop at a later edit or at the unchanged line following it.
+    const diff = parserSite?.file === row.path && parserSite.line > first + 4
+      ? draftRepairScope(files[row.path] ?? "", row.content, parserSite.line).changes
+      : undefined
     return [{
       path: row.path,
       line: first + 1,
       retained: before.slice(first, first + 4).join("\n").slice(0, 450),
       rejected: after.slice(first, first + 4).join("\n").slice(0, 450),
+      ...(diff && parserSite && { parserContext: { rejectedLine: parserSite.line, diff } }),
     }]
   }).slice(0, 3)
 }
@@ -1114,7 +1121,7 @@ export function confinedWorkers(
                         (independent && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
                           ? "the independent proposal earned no additional passing checks"
                           : undefined))
-                    const changes = regression ? rejectedChanges(files, proposal) : []
+                    const changes = regression ? rejectedChanges(files, proposal, proposedCheck) : []
                     const progress = check.contract?.progress
                     const passed = testNames(check.diagnostic, true)
                     const observation = {
