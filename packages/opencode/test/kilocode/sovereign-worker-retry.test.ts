@@ -135,6 +135,8 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
             evidenceKeys: Object.keys(request.priorAttempt).sort(),
           })
         const content =
+          (phase === 20 && (branch === "right" || body.model === "native-small")) || (phase === 22 && branch === "right")
+            ? "still pending" :
           phase === 4 ? "private draft " + branch : phase < 2 && branch === "right" ? "valid pending" : "valid final"
         const attempt = requests.filter((r) => r.phase === phase && r.branch === branch).length
         const quantity = phase === 13 ? 1 : phase === 14 ? 3 : attempt === 1 ? 0 : 5
@@ -393,6 +395,64 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
               },
             ],
           }
+          // The new parent requests ordinary workers at an unchanged, partly verified checkpoint.
+          const handoff = { ...active, sessionID: SessionID.descending() }
+          const upper = { ...handoff, extra: { ...active.extra, model: { id: "large", providerID: "ollama" } } }
+          phase = 20
+          await writeFile(path.join(project.root, "left.txt"), "original left")
+          const firstTier = await Effect.runPromise(confinedWorkers(handoff, plan))
+          expect(firstTier.metadata.parallel.workers).toEqual([{ branch: "left", model: "large", files: ["left.txt"] }])
+          const waiting = requests.length
+          const declined = { ...upper, ask: (request: Parameters<Tool.Context["ask"]>[0]) =>
+            request.permission === "bash" ? Effect.die("denied verifier") : Effect.void }
+          expect((await Effect.runPromiseExit(confinedWorkers(declined, plan)))._tag).toBe("Failure")
+          expect((await Effect.runPromiseExit(confinedWorkers({ ...upper, abort: AbortSignal.abort() }, plan)))._tag).toBe("Failure")
+          expect(requests).toHaveLength(waiting)
+          expect(await readFile(path.join(project.root, "left.txt"), "utf8")).toBe("original left")
+
+          const differentTurn = { ...upper, messages: upper.messages.map(message => ({
+            ...message, info: { ...message.info, id: MessageID.ascending() },
+          })) }
+          for (const context of [
+            differentTurn,
+            { ...upper, sessionID: SessionID.descending() },
+            { ...upper, extra: { ...upper.extra, workerCatalog: {
+              small: { id: "native-small", context: 12288 }, large: { id: "different-catalog-id", context: 12288 },
+            } } },
+          ]) {
+            expect((await Effect.runPromiseExit(confinedWorkers(context, plan, undefined, true)))._tag).toBe("Failure")
+          }
+          const otherPlan = { ...plan, plans: { ...plan.plans, right: ["node", "both.mjs"] } }
+          expect((await Effect.runPromiseExit(confinedWorkers(upper, otherPlan, undefined, true)))._tag).toBe("Failure")
+          expect(requests).toHaveLength(waiting)
+          phase = 21
+          const promoted = await Effect.runPromise(confinedWorkers(upper, plan))
+          expect(promoted.metadata.parallel.status).toBe("passed")
+          const promotedLog = await readFile(promoted.metadata.parallel.receipt, "utf8")
+          const verifiedLeft = promotedLog.trim().split("\n").map(line => JSON.parse(line)).filter(row => row.branch === "left")
+          expect(verifiedLeft.map(row => row.phase)).toEqual(["retained-check", "reused"])
+          expect(verifiedLeft[0]).toMatchObject({ passed: true, command: "node left.mjs" })
+          expect(requests.slice(waiting).map(r => r.branch)).toEqual(["right"])
+          expect(await readFile(path.join(project.root, "left.txt"), "utf8")).toBe("valid final")
+          phase = 20
+          await Effect.runPromise(confinedWorkers(handoff, plan))
+          const beforeConcurrent = requests.length
+          await writeFile(path.join(project.root, "left.txt"), "concurrent revision")
+          expect((await Effect.runPromiseExit(confinedWorkers(upper, plan, undefined, true)))._tag).toBe("Failure")
+          expect(requests).toHaveLength(beforeConcurrent)
+          expect(await readFile(path.join(project.root, "left.txt"), "utf8")).toBe("concurrent revision")
+          await writeFile(path.join(project.root, "left.txt"), "valid final")
+          phase = 22
+          const lowerOnly = await Effect.runPromise(confinedWorkers(handoff, plan))
+          expect(lowerOnly.metadata.parallel.workers).toEqual([{ branch: "left", model: "small", files: ["left.txt"] }])
+          const beforeUpper = requests.length
+          phase = 21
+          const checkedByUpper = await Effect.runPromise(confinedWorkers(upper, plan))
+          expect(checkedByUpper.metadata.parallel.status).toBe("passed")
+          expect(requests.slice(beforeUpper).map(r => [r.branch, r.model]).sort()).toEqual([
+            ["left", "native-large"], ["right", "native-large"],
+          ])
+          phase = 4
           // A parent on another allowed tier can repair the same private draft without publishing a partial branch.
           const staged = { ...active, sessionID: SessionID.descending() }
           const failedStage = await Effect.runPromise(confinedWorkers(staged, plan))

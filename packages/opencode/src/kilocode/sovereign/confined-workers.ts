@@ -526,6 +526,8 @@ export function confinedWorkers(
         rootIdentity.dev.toString(),
         rootIdentity.ino.toString(),
         plan,
+        provider.href,
+        policy.allowed.map(id => [id, extra.workerCatalog?.[id]?.id]),
         { allowed: policy.allowed, ceiling: policy.ceiling, retry: policy.retry, think: policy.think },
         inputs["sovereign.verify.json"]?.file,
       ])
@@ -538,11 +540,22 @@ export function confinedWorkers(
             retained.delete(entryKey)
         }
       }
+      const recorded = retained.get(key)
+      const local = !turn || recorded?.failure?.turn === turn ? recorded : undefined
+      // An escalated parent can recheck successful work from this turn before asking its model to repeat it.
+      const handoff = !privateDraft && turn && policy.retry && local?.checkpoint !== checkpoint
+        ? policy.allowed.slice(0, policy.allowed.indexOf(policy.parent))
+            .flatMap(id => {
+              const saved = retained.get(hash([accessKey, id]))
+              return saved?.checkpoint === checkpoint && saved.failure?.turn === turn ? [saved] : []
+            })
+            .sort((a, b) => b.time - a.time)[0]
+        : undefined
       const branch = privateDraft && branches.find(row => row.branch.name === privateDraft.branch)?.branch
       const prior = privateDraft && turn
         ? [...retained.values()].filter(saved => saved.accessKey === accessKey && saved.checkpoint === checkpoint &&
             saved.failure?.turn === turn).sort((a, b) => b.time - a.time)[0]
-        : resume ? retained.get(key) : undefined
+        : resume ? handoff ?? local : undefined
       const checked = branch && prior?.drafts?.find(draft => draft.branch === branch.name)
       const editsRequested = privateDraft?.edits !== undefined
       const parentEdits = [...(prior?.parentEdits ?? [])]
@@ -578,7 +591,7 @@ export function confinedWorkers(
           throw new Error("Private corrections for this checked revision have repeated or exhausted their attempts. Inspect the failed check or continue in the project workspace.")
         parentEdits.push({ candidate, patch })
       }
-      const priorFailure = retained.get(key)?.failure
+      const priorFailure = (resume ? handoff ?? local : local)?.failure
       if (
         !privateDraft && turn &&
         priorFailure?.turn === turn &&
@@ -671,13 +684,16 @@ export function confinedWorkers(
               [...branch.files, ...branch.context].map((name) => [name, inputs[name].content]),
             )
             const source = hash(Object.keys(original).map((name) => [name, inputs[name].file, inputs[name].parent]))
-            const previous = prior?.receipts.find(
-              (receipt) => receipt.branch === branch.name && receipt.source === source,
-            )
-            const integrationIssue = prior?.integrationOwners?.[branch.name]
-            const draft = prior?.drafts?.find((saved) => saved.branch === branch.name && saved.source === source)
+            const permitted = policy.retry ? policy.allowed.slice(policy.allowed.indexOf(model)) : [model]
+            const owner = prior ?? handoff
+            const fromOtherTier = !!owner && owner === handoff
+            const previous = owner?.receipts.find(receipt => receipt.branch === branch.name && receipt.source === source &&
+              (!fromOtherTier || permitted.includes(receipt.model)))
+            const integrationIssue = owner?.integrationOwners?.[branch.name]
+            const draft = prior?.drafts?.find(saved => saved.branch === branch.name && saved.source === source &&
+              (!fromOtherTier || permitted.includes(saved.model)))
             const commands = [plan.contracts?.[branch.name], plan.plans[branch.name]].filter((c) => c !== undefined)
-            if (previous && (!prior?.integrationFailed || (prior.integrationOwners && !integrationIssue))) {
+            if (previous && (!owner?.integrationFailed || (owner.integrationOwners && !integrationIssue))) {
               let valid = true
               for (const command of commands) {
                 const check = await checkCandidate(
@@ -700,7 +716,6 @@ export function confinedWorkers(
                 return previous
               }
             }
-            const permitted = policy.retry ? policy.allowed.slice(policy.allowed.indexOf(model)) : [model]
             const lastModel = draft?.model ?? (integrationIssue ? previous?.model : undefined)
             const route =
               lastModel && permitted.includes(lastModel) ? permitted.slice(permitted.indexOf(lastModel)) : permitted
