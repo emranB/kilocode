@@ -28,7 +28,7 @@ import { captureFile } from "./worker-checkpoint"
 import { workerCheck } from "./worker-scope"
 import { checkContract, projectedSource } from "./check-contract"
 import { sourceCheckpoint } from "./checked-source"
-import { cAssertionTrace } from "./c-assertion"
+import { cAssertionTrace, type CComparisonTrace } from "./c-assertion"
 
 type Directory = Awaited<ReturnType<typeof directory>>
 type Allowed = (file: string) => boolean
@@ -217,6 +217,7 @@ export async function run(
     contract,
   }
   // A deadline can interrupt a passing or failing check before its final result.
+  let cComparisons: CComparisonTrace | undefined
   const saved = timeoutMs !== undefined ? undefined : await checkpoint?.(stage.handle.fd, result).catch(() => undefined)
   if (timeoutMs === undefined && exit && owned && publicInputs && request.op === "verify" && !request.instrumentation && !request.sqliteSchema) {
     const trace = await cAssertionTrace("/proc/self/fd/" + stage.handle.fd, dir.target,
@@ -224,14 +225,17 @@ export async function run(
         const timeout = AbortSignal.any([signal, AbortSignal.timeout(5000)])
         return run(dir, request, timeout, session, allowed, limit, undefined, undefined, undefined, stage)
       }).catch(() => undefined)
-    if (trace) result.output += "\n" + trace
+    if (trace) {
+      result.output += "\n" + trace.text
+      cComparisons = trace.comparisons
+    }
     signal.throwIfAborted()
   }
   if (saved?.restoreChecked)
     result.output +=
       "\nThis change regressed a previously checked source file. The earlier exact source is available for a separately approved restoration: " +
       saved.restoreChecked.filePath
-  return { ...result, ...saved }
+  return { ...result, ...saved, ...(cComparisons && { cComparisons }) }
 }
 
 type BashParams = { command: string; candidateCheck?:string; workdir?: string; timeout?: number; checkOnly?: boolean; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }

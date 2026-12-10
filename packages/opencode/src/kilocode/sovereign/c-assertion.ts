@@ -6,6 +6,33 @@ import type { ImmutableInputs } from "./immutable-inputs"
 
 const comparison = /^(\s*)([A-Za-z_]\w*)\(\s*(([A-Za-z_]\w*)\([\w\s,&+*\-]*\))\s*==\s*([A-Za-z_]\w*|-?\d+[uUlL]*)\s*\);\s*$/
 
+export interface CComparisonTrace {
+  command: string
+  file: string
+  sourceHash: string
+  firstLine: number
+  steps: { line: number; actual: string; expected: string; passed: boolean }[]
+}
+
+// A shorter trace alone proves nothing. Require the same observed prefix up to
+// a comparison that previously passed and now fails on the same expected value.
+export function regressedComparison(previous?: CComparisonTrace, current?: CComparisonTrace) {
+  if (!previous || !current) return
+  if (previous.command !== current.command || previous.file !== current.file || previous.sourceHash !== current.sourceHash) return
+  if (previous.firstLine !== current.firstLine || !current.steps.length || current.steps.length >= previous.steps.length) return
+  const index = current.steps.length - 1
+  for (let i = 0; i <= index; i++) {
+    const before = previous.steps[i]
+    const now = current.steps[i]
+    if (!before.passed || before.line !== now.line || before.expected !== now.expected) return
+    if (i < index && (!now.passed || before.actual !== now.actual)) return
+  }
+  const failed = current.steps[index]
+  if (failed.passed) return
+  return `${current.file}:${failed.line} previously returned ${previous.steps[index].actual}, expected ${failed.expected}. ` +
+    `It now returns ${failed.actual}. The earlier check reached ${previous.file}:${previous.steps.at(-1)!.line}.`
+}
+
 function location(text: string, cwd: string) {
   for (const line of text.split("\n")) {
     const match = /(?:^|\s)([^\s:'"]+\.c):(\d{1,6}):\s*(.*)/.exec(line)
@@ -100,7 +127,18 @@ export async function cAssertionTrace(
     if (!last || +last[1] !== site.line || last[4] !== "0" || rows.some(r => !expressions.has(+r[1]))) return
     const trace = rows.map(r => `${site.file}:${r[1]} ${expressions.get(+r[1])} returned ${r[2]}, expected ${r[3]}`)
     if (result.outputPath) trace.push("Replay output: " + result.outputPath)
-    return "Public C comparison replay:\n" + trace.join("\n")
+    // A full ring can omit earlier visits. A repeated line can represent a
+    // different loop iteration. Keep both in the display but out of comparisons.
+    const steps = rows.map(row => ({ line: Number(row[1]), actual: row[2], expected: row[3], passed: row[4] === "1" }))
+    const comparable = rows.length < 8 && new Set(steps.map(step => step.line)).size === steps.length
+    const comparisons = comparable ? {
+      command,
+      file: site.file,
+      sourceHash: inputs[site.file],
+      firstLine: expressions.keys().next().value!,
+      steps,
+    } : undefined
+    return { text: "Public C comparison replay:\n" + trace.join("\n"), comparisons }
   } finally {
     await writeFile(file, data)
   }

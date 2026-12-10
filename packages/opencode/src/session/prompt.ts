@@ -12,6 +12,7 @@ import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-wo
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
+import { regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -1762,7 +1763,7 @@ export const layer = Layer.effect(
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
       let rejectedDraft: { file: string; hash: string; text: string; line: number; error: string } | undefined
-      const bestPublic = new Map<string, {cases?:string[]; locations?:PublicUnitLocations; runtime:boolean; baselinePassed:boolean; supplemental?:string[]; source:string; tree:string}>()
+      const bestPublic = new Map<string, {cases?:string[]; locations?:PublicUnitLocations; cComparisons?:CComparisonTrace; runtime:boolean; baselinePassed:boolean; supplemental?:string[]; source:string; tree:string}>()
       const previousContractFailure = new Map<string,{tree:string; key:string}>()
       const checkedSourceLineage = new Map<string,string>()
       const rejectedSources = new Map<string, string>()
@@ -3533,18 +3534,20 @@ export const layer = Layer.effect(
                           }
                           const lostSupplement = prior?.supplemental && supplemental && publicRegression(supplemental,prior.supplemental)
                           const lostAssertion = advancedPublicUnit(locations,prior?.locations)
-                          const lost = prior && (lostAssertion || lostSupplement || (prior.baselinePassed && !baselinePassed) || (prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
+                          const cComparisons: CComparisonTrace | undefined = testPart.state.metadata.cComparisons
+                          const lostComparison = regressedComparison(prior?.cComparisons, cComparisons)
+                          const lost = prior && (lostComparison || lostAssertion || lostSupplement || (prior.baselinePassed && !baselinePassed) || (prior.cases && failedCases && publicRegression(prior.cases,failedCases)) || (prior.runtime && phase === "compiler"))
                           const difference = prior && lost ? yield* snapshots.diffFull(prior.tree,after) : []
                           const isolated = difference.length === 1 && typeof difference[0].file === "string" && path.resolve(ctx.worktree,difference[0].file) === file
                           if (prior && lost && isolated && candidate.content !== prior.source) {
-                            const regression = lostAssertion ? "An original public test that previously reached an assertion now exits earlier with an error." : lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
+                            const regression = lostComparison ?? (lostAssertion ? "An original public test that previously reached an assertion now exits earlier with an error." : lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
                               failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
-                              "The previous implementation reached a public runtime assertion. This change failed to compile."
+                              "The previous implementation reached a public runtime assertion. This change failed to compile.")
                             rejectedSources.set(prior.tree + file, regression + "\\nRejected change diagnostic: " + checkDiagnostic.slice(-1200))
                             checkedWrite = {filePath:file,content:prior.source,expectedSourceHash:candidate.file.sha}
                             actionRetry = "Restore the checked source before applying another repair. " + regression
                           } else if (baselinePassed || phase === "runtime" || (failedCases && (!prior?.cases || failedCases.every(name => prior.cases!.includes(name))))) {
-                            bestPublic.set(file,{cases:failedCases,locations,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,tree:after})
+                            bestPublic.set(file,{cases:failedCases,locations,cComparisons,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,tree:after})
                           }
                         } else bestPublic.delete(file)
                       }
