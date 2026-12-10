@@ -50,6 +50,27 @@ function findPage(messages: MessageV2.WithParts[], root: string, target: string,
   }
 }
 
+export function editSelectorGuidance(tool: string, input: Record<string, unknown>, page: Page | undefined) {
+  if (typeof input.filePath !== "string" || typeof input.newString !== "string") return
+  const missingAnchor = tool === "edit" && input.oldString === undefined && input.startLine === undefined && input.endLine === undefined
+  const mixedRange = tool === "edit_lines" && typeof input.oldString === "string" && input.oldString.length > 0 &&
+    (input.startLine === undefined || input.endLine === undefined)
+  if (!missingAnchor && !mixedRange) return
+  const file = JSON.stringify(input.filePath)
+  if (!page) return "Read the intended source in " + file + " before preparing a new edit. No current authorized page is available for this target."
+  const location = "the authorized read of " + file + ", lines " + page.start + "-" + page.end
+  if (input.expectedSourceHash !== undefined && input.expectedSourceHash !== page.sourceHash)
+    return "The supplied revision differs from " + location + ". Check the requested revision before preparing another edit."
+  const precondition = input.expectedSourceHash === undefined ? "" : " Preserve the supplied revision precondition."
+  if (missingAnchor)
+    return "The edit did not run. Use " + location + " to choose a unique exact oldString. Submit edit with filePath, oldString and your newString." + precondition
+  const old = (input.oldString as string).replaceAll("\r\n", "\n")
+  const at = page.text.indexOf(old)
+  if (at >= 0 && at === page.text.lastIndexOf(old))
+    return "The submitted oldString occurs once in " + location + ". For that exact replacement, submit edit with filePath, oldString and newString. Omit the line numbers. The editor checks uniqueness and requests normal approval." + precondition
+  return "Choose both inclusive startLine and endLine from " + location + " for edit_lines. Omit oldString. Read another page if the intended lines are outside this one."
+}
+
 export const rangeDeletionAdvice = "The replacement is already present at the edge of this range. " +
   "The only change would be to delete neighboring lines. Select the lines that need to change. " +
   "For an intentional deletion, select only the lines to remove and use an empty replacement."

@@ -11,7 +11,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
-import { observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
+import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -3165,6 +3165,19 @@ export const layer = Layer.effect(
                     exhaustedInvalidGuard = true
                   }
                   handledGuard = true
+                }
+                if (sovereign && (tool === "edit" || tool === "edit_lines") && tools.edit && tools.read &&
+                    input && typeof input === "object" && "filePath" in input && typeof input.filePath === "string") {
+                  const target = path.resolve(ctx.directory, input.filePath)
+                  const relative = path.relative(ctx.directory, target)
+                  if (relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) &&
+                      canReadDeclaration(target) && Permission.evaluate("edit", relative, agent.permission, session.permission ?? []).action !== "deny") {
+                    const direction = editSelectorGuidance(tool, input as Record<string, unknown>, observedPage(msgs, ctx.directory, target))
+                    if (direction) {
+                      guidance = direction
+                      return true
+                    }
+                  }
                 }
                 const alternate = tool === "task" && offerParallelPlan
                   ? "If the declared isolated plan matches this task, use background_process with action verify_parallel."

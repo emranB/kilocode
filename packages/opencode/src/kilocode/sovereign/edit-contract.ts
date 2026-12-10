@@ -87,6 +87,18 @@ export function nativeEdits(tools: NativeTool[] | undefined) {
   ]
 }
 
+// The combined editor also accepts legacy range calls. Diagnose the shape the caller selected.
+export function editSelectorError(input: { oldString?: string; startLine?: number; endLine?: number; replaceAll?: boolean }) {
+  const range = input.startLine !== undefined || input.endLine !== undefined
+  if (!range) return input.oldString === undefined
+    ? "Missing required oldString. Copy a unique exact span from the current source as oldString and supply your replacement as newString. A revision hash does not select text"
+    : undefined
+  if (input.oldString !== undefined) return "Remove startLine and endLine from an exact edit with oldString"
+  if (input.startLine === undefined) return "Missing required startLine. Select the first line of the intended range from the latest read"
+  if (input.endLine === undefined) return "Missing required endLine. Select the last line of the intended range from the latest read"
+  if (input.replaceAll) return "Remove replaceAll from the selected line range"
+}
+
 export function lineEditInputError(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return "Supply an object with filePath, startLine, endLine and newString"

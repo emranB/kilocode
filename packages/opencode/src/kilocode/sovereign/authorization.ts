@@ -11,7 +11,7 @@ import { createTwoFilesPatch } from "diff"
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
 import { InstanceState } from "@/effect/instance-state"
 import type { Question } from "@/question"
-import { Tool } from "@/tool/tool"
+import { InvalidArgumentsError, Tool } from "@/tool/tool"
 import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { assertMutablePath } from "@/kilocode/agent-manager/protection"
 import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
@@ -21,7 +21,7 @@ import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
 import { checkPythonRepair } from "./python-edit"
 import { checkSyntax } from "./source-syntax"
-import { editSchema } from "./edit-contract"
+import { editSchema, editSelectorError } from "./edit-contract"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
 import { restoration } from "./checked-source"
@@ -109,18 +109,10 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
       const operation = spec?.operation ?? id
       const proposed = FS.relative(root, params.filePath)
       const range = params.startLine !== undefined || params.endLine !== undefined
-      if (
-        id === "edit" &&
-        (range
-          ? params.oldString !== undefined ||
-            params.replaceAll ||
-            params.startLine === undefined ||
-            params.endLine === undefined
-          : params.oldString === undefined)
-      )
-        throw new Error(
-          "For an edit supply oldString, or select both startLine and endLine from the latest read and supply newString. A range cannot be combined with oldString or replaceAll.",
-        )
+      if (id === "edit") {
+        const detail = editSelectorError(params)
+        if (detail) throw new InvalidArgumentsError({ tool: id, detail })
+      }
       if (id === "write" && (typeof params.content === "string") === (typeof params.restoreChecked === "string"))
         throw new Error("Provide file content or the offered restoreChecked source hash")
       if (params.restoreChecked !== undefined && !/^[a-f0-9]{64}$/.test(params.restoreChecked))

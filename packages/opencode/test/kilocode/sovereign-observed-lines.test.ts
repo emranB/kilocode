@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import type { MessageV2 } from "../../src/session/message-v2"
-import { checkedEditRevision, observedPage, projectEditReplays, rejectedEditRevision, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
+import { checkedEditRevision, editSelectorGuidance, observedPage, projectEditReplays, rejectedEditRevision, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
 import { sourceDigest } from "../../src/kilocode/sovereign/source-edit"
 import { editGuidance, pendingEdits } from "../../src/kilocode/session/edit-recovery"
 
@@ -114,6 +114,17 @@ test("refreshes a stale source page without replaying its accepted edit or sendi
   const current = rejectedEditRevision(messages(user, turn(read, mismatched)), root, mismatched)
   expect(current?.read).toBeUndefined()
   expect(current?.page.receipt).toBe("page")
+})
+
+test("selector recovery uses the current authorized page and preserves the edit precondition", () => {
+  const page = observedPage(messages(user, turn(read)), root, target)!
+  const args = { filePath: target, newString: "value", expectedSourceHash: page.sourceHash }
+  expect(editSelectorGuidance("edit", args, page)).toContain("lines 2-3")
+  expect(editSelectorGuidance("edit", args, undefined)).toContain("No current authorized page")
+  expect(editSelectorGuidance("edit", { ...args, expectedSourceHash: "a".repeat(64) }, page)).toContain("revision differs")
+  expect(editSelectorGuidance("edit_lines", { ...args, oldString: "duplicate", endLine: 3 }, page)).toContain("Choose both inclusive")
+  expect(editSelectorGuidance("edit_lines", { ...args, oldString: "duplicate\nduplicate", endLine: 3 }, page)).toContain("Omit the line numbers")
+  expect(editSelectorGuidance("edit", { ...args, oldString: "duplicate" }, page)).toBeUndefined()
 })
 
 test("restating a range boundary preserves adjacent content unless it is explicitly deleted", () => {

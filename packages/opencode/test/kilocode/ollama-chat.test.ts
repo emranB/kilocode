@@ -1,12 +1,22 @@
 import { expect, test } from "bun:test"
 import { ollamaChat } from "@/kilocode/provider/ollama-chat"
-import { editSchema, lineEditInputError, nativeEdits, lineEditSchemaID } from "@/kilocode/sovereign/edit-contract"
+import { editSchema, editSelectorError, lineEditInputError, nativeEdits, lineEditSchemaID } from "@/kilocode/sovereign/edit-contract"
 import { nativeRequestSession } from "@/kilocode/provider/native-request-evidence"
 import { Global } from "@opencode-ai/core/global"
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink } from "node:fs/promises"
 import path from "node:path"
 
 const endpoint = new URL("http://localhost/prefix/v1/chat/completions")
+test("semantic edit selector diagnostics preserve exact and combined legacy range calls", () => {
+  expect(editSelectorError({})).toContain("Missing required oldString")
+  expect(editSelectorError({ oldString: "color" })).toBeUndefined()
+  expect(editSelectorError({ startLine: 3, endLine: 5, replaceAll: false })).toBeUndefined()
+  expect(editSelectorError({ startLine: 3 })).toContain("Missing required endLine")
+  expect(editSelectorError({ endLine: 5 })).toContain("Missing required startLine")
+  expect(editSelectorError({ oldString: "color", endLine: 3 })).toContain("Remove startLine and endLine")
+  expect(editSelectorError({ startLine: 3, endLine: 5, replaceAll: true })).toContain("Remove replaceAll")
+})
+
 test("line edit validation reports missing and incompatible selectors without echoing replacement content", () => {
   const input = {filePath:"server.mjs", endLine:1, newString:"nonpublic replacement", oldString:"original", replaceAll:false}
   const error = lineEditInputError(input)
