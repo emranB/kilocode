@@ -1615,6 +1615,9 @@ export const layer = Layer.effect(
       const spentReasoning = new Set<MessageID>()
       let changedThinkingCheckpoint: string | undefined
       let actionRetry: string | undefined
+      // Native edit and write share the filesystem edit permission. Count decisions
+      // on its target across assistant messages, including a change of model tier.
+      let editDenials: { user: string; snapshot: string; targets: Map<string, number> } | undefined
       let debugLookup: string | undefined
       let debugRead: string | undefined
       const debugRetries = new Set<string>()
@@ -2925,7 +2928,16 @@ export const layer = Layer.effect(
               (checkedCurrent ? "Keep the behavior that passed the public comparisons in this implementation. " : "") +
               "Implement the documented contract from the original interface and public examples. Write concise executable code. Omit commentary. Check that all statements, functions and delimiters are complete before ending the file. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Return the entire source file in the sourceCode field. Use the actual public API calls and inputs shown in the reference files.",
           ].filter(Boolean).join("\n\n")
-          const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
+          const denialTree = editDenials && turnParts.findLast(part => part.type === "step-finish")?.snapshot
+          if (editDenials && (editDenials.user !== lastUser.id || editDenials.snapshot !== denialTree)) editDenials = undefined
+          const denialGuidance = editDenials && [
+            [...editDenials.targets.values()].some(count => count > 1) ? "Repeated attempt detected." : "Edit permission denied.",
+            ...Array.from(editDenials.targets, ([file, count]) =>
+              "The edit rule denied changes to " + JSON.stringify(file) + " (" + count + (count === 1 ? " attempt)." : " attempts).")),
+            "Current checkpoint " + editDenials.snapshot + ".",
+            "Leave these targets unchanged. Use the task requirements and permitted inspection to locate the responsible implementation. Make a distinct permitted change there, or report the blocker.",
+          ].filter(Boolean).join("\n")
+          const feedback = [denialGuidance, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
             repairState?.needsInspection && repairDirection(repairState.site)].filter(Boolean).join("\n")
@@ -3328,7 +3340,7 @@ export const layer = Layer.effect(
               (inspectNoChange && !declared.size ? { id: ulid(), input: { filePath: path.dirname(noChange.file) } } : undefined)), // kilocode_change
             holdEditReport: !!previousInvalidTool || (!!noChange && !noChange.verified) || !!ownedStop || !!pending || packageFailures.length > 0 || serviceFailures.length > 0 || unresolved.some(row => row.artifact === "webpage"), // kilocode_change
             system,
-            messages: focusedInput ? [{ role: "user", content: focusedInput }] : [
+            messages: focusedInput ? [{ role: "user", content: [focusedInput, denialGuidance].filter(Boolean).join("\n") }] : [
               ...(offerParallelPlan ? [{ role: "user" as const, content: "Project context from sovereign.verify.json. These branches describe work available for a matching request:\n" + parallelScope(availablePlan) }] : []),
               ...modelMsgs,
               ...KiloSessionContinuation.context(!!input.resume && step === 1), // kilocode_change
@@ -3728,8 +3740,32 @@ export const layer = Layer.effect(
             const policyRefusal = controlledMode === "code" && codingPolicyRefusal(parts, sovereign)
             if (policyRefusal && !workerVerdict?.blocked) {
               const route = yield* parentRepairRoute(lastUser.model)
-              const action = route.fail("operator policy refused an action without verified progress")
+              const snapshot = sovereign && parts.findLast(part => part.type === "step-finish")?.snapshot
+              const targets = new Set<string>()
+              if (snapshot) {
+                for (const part of parts) {
+                  if (part.type !== "tool" || !["edit", "write"].includes(part.tool) || part.state.status !== "error" ||
+                      part.state.metadata?.permissionDecision !== "rule-denied" || typeof part.state.input.filePath !== "string") continue
+                  const file = path.relative(ctx.directory, path.resolve(ctx.directory, part.state.input.filePath.replaceAll("\\", "/")))
+                  if (file && file !== ".." && !file.startsWith(".." + path.sep) && !path.isAbsolute(file)) targets.add(file)
+                }
+                for (const file of targets) {
+                  if (!editDenials || editDenials.user !== lastUser.id || editDenials.snapshot !== snapshot)
+                    editDenials = { user: lastUser.id, snapshot, targets: new Map() }
+                  const count = (editDenials.targets.get(file) ?? 0) + 1
+                  editDenials.targets.set(file, count)
+                  if (count >= 3) {
+                    terminal = "repeated-failure"
+                    candidate = snapshot
+                    reason = "The edit rule denied changes to " + JSON.stringify(file) + " three times at checkpoint " + snapshot + "."
+                    return "break" as const
+                  }
+                }
+              }
+              const action = route.fail(targets.size ? JSON.stringify(["edit rule", snapshot, [...targets].sort()]) :
+                "operator policy refused an action without verified progress")
               if (action !== "stalled") {
+                if (targets.size) return "continue" as const // The checkpoint-bound notice also follows inspection and promotion.
                 const inspect = ["read","glob","grep"].filter(name => tools[name])
                 actionRetry = "The operator policy declined the previous request. It did not run. Leave that action denied and continue with a distinct permitted action."
                 if (sovereign) actionRetry += " Consult the task and permitted project instructions for the editable implementation and exact public check."
