@@ -14,6 +14,7 @@ import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
 import * as network from "@/kilocode/sandbox/network"
 import type { Tool } from "@/tool/tool"
 import { checkContract } from "@/kilocode/sovereign/check-contract"
+import { advancedPublicUnit, type PublicUnitLocations } from "@/kilocode/sovereign/edit-build"
 
 test("a refused initializer quotes only a command and directory paired by the user", () => {
   const root = path.resolve("example")
@@ -329,6 +330,68 @@ function projectedVerifier(root: string, file: string) {
     return { executable: process.execPath, args: ["/proc/self/fd/3/" + file] }
   })
 }
+
+test.skipIf(process.platform !== "linux")("public unittest receipts distinguish errors before and after a reached assertion", async () => {
+  await using project = await packageOutput()
+  const file = "test_reading.py"
+  const command = "python3 -m unittest test_reading"
+  const caller = [
+    "import unittest, reading",
+    "class Reading(unittest.TestCase):",
+    "    def test_sample(self):",
+    "        value = reading.sample(",
+    "            1",
+    "        )",
+    "        self.assertEqual(value, 2)",
+    "        reading.sample(",
+    "            0",
+    "        )",
+  ].join("\n")
+  const manifest = JSON.stringify({success: {test: command}})
+  const pins: Record<string, string> = {}
+  for (const [name, content] of Object.entries({ [file]: caller, "sovereign.verify.json": manifest })) {
+    await writeFile(path.join(project.root, name), content)
+    pins[name] = createHash("sha256").update(content).digest("hex")
+  }
+  // The service mounts fd 3 at the logical project path. Locally compile the
+  // same projected caller with that filename so unittest reports its real lines.
+  using transport = process.env.SOVEREIGN_WORKSPACE_SOCKET ? undefined : spyOn(workspace, "workspaceCommand").mockImplementation(request => {
+    expect(request).toEqual({op: "bash", command, projectedCwd: project.root})
+    return {executable: "/usr/bin/python3", args: ["-I", "-B", "-c", [
+      "import os, sys, unittest",
+      "from pathlib import Path",
+      "os.fchdir(3)",
+      "sys.path.insert(0, os.getcwd())",
+      "caller = Path(sys.argv.pop())",
+      "exec(compile(Path(caller.name).read_bytes(), str(caller), 'exec'))",
+      "unittest.main()",
+    ].join("\n"), path.join(project.root, file)]}
+  })
+  await provideTestInstance({ directory: project.root, fn: async () => {
+    const ctx: Tool.Context = {
+      agent: "code", sessionID: SessionID.descending(), messageID: MessageID.ascending(), messages: [],
+      abort: new AbortController().signal, metadata: () => Effect.void,
+      filesystem: { root: project.root, read: () => true, choose: () => Effect.succeed("") },
+      extra: { immutableInputs: pins },
+      ask: request => { expect(request.patterns).toEqual([command]); return Effect.void },
+    }
+    const check = async (expression: string, kind: string, line: number): Promise<PublicUnitLocations> => {
+      await writeFile(path.join(project.root, "reading.py"), "def sample(n):\n    return " + expression + "\n")
+      const {metadata} = await Effect.runPromise(bash(project.root, {command}, ctx))
+      expect(metadata.exit).toBe(1)
+      expect(await readFile(metadata.outputPath, "utf8")).toContain(kind + ": test_sample")
+      expect(Object.values(metadata.unitLocations)).toMatchObject([{kind, file, line, progress: {command, callerHash: pins[file]}}])
+      return metadata.unitLocations
+    }
+    const prior = await check("n", "FAIL", 7)
+    const earlier = await check("2 // (n - 1)", "ERROR", 4)
+    expect(advancedPublicUnit(earlier, prior)).toBe(true)
+    expect(advancedPublicUnit(prior, earlier)).toBe(false)
+    const later = await check("2 // n", "ERROR", 8)
+    expect(advancedPublicUnit(later, prior)).toBe(false)
+    expect(advancedPublicUnit(prior, later)).toBe(true)
+  } })
+})
 
 test.skipIf(process.platform !== "linux")("public check observations distinguish equal-length failures beyond the preview", async () => {
   await using project = await packageOutput()

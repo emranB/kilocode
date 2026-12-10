@@ -11,6 +11,15 @@ import ast, json, sys
 data = json.load(sys.stdin)
 tree = ast.parse(data["source"])
 result = {}
+
+def at_site(stmt, line):
+    if stmt.lineno == stmt.end_lineno == line:
+        return True
+    # A traceback can point inside a multiline expression. Compound statements
+    # span entire suites, so their ranges cannot identify the stopped statement.
+    return stmt.lineno <= line <= stmt.end_lineno and isinstance(
+        stmt, (ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Assert, ast.Raise, ast.Return))
+
 for name, site in data["locations"].items():
     method = name.split(" (")[0]
     for fn in ast.walk(tree):
@@ -20,7 +29,7 @@ for name, site in data["locations"].items():
             for _, body in ast.iter_fields(node):
                 if not isinstance(body, list) or not body or not all(isinstance(s, ast.stmt) for s in body):
                     continue
-                stops = [i for i,s in enumerate(body) if s.lineno == s.end_lineno == site["line"]]
+                stops = [i for i,s in enumerate(body) if at_site(s, site["line"])]
                 if len(stops) != 1:
                     continue
                 result[name] = [s.lineno for s in body[:stops[0]] if s.end_lineno < site["line"] and (
@@ -40,7 +49,8 @@ export async function checkedUnitLocations(stage: string, root: string, command:
   if (!locations) return
   const rows = await inspectPython(inspect, {source: caller.content, locations})
   for (const [name, location] of Object.entries(locations)) {
-    if (Array.isArray(rows?.[name])) location.progress = { command, callerHash: pins[file], completed: rows[name] }
+    // The command and caller were verified even when the AST proves no completed assertions.
+    location.progress = { command, callerHash: pins[file], completed: Array.isArray(rows?.[name]) ? rows[name] : [] }
   }
   return locations
 }
