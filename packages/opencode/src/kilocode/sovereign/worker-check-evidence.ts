@@ -43,23 +43,30 @@ const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 // Count top-level numbered TAP passes while sealing the output. A block can
 // split the number, the directive, or the word boundary following SKIP / TODO.
 function tapCounter() {
+  const ordinals = new Set<number>()
+  // "ok ", up to 16 safe-integer digits, and the delimiter after the number.
+  const prefixLength = 20
   let header = ""
   let tail = ""
   let excluded = false
   return (chunk: string, eof: boolean) => {
-    let passed = 0
     const lines = chunk.split("\n")
     for (const [index, line] of lines.entries()) {
       const end = index < lines.length - 1 || eof
-      // Only the prefix "ok N" and its delimiter matter, even for a long number.
-      if (header.length < 5) header = (header + line).replace(/^ok \d+/, "ok 0").slice(0, 5)
-      if (/^ok 0(?:\s|$)/.test(header) && !excluded) {
+      if (header.length < prefixLength) header += line.slice(0, prefixLength - header.length)
+      const result = /^ok (\d{1,16})(?:\s|$)/.exec(header)
+      if (result && !excluded) {
         // Normalize spacing so even a directive split after arbitrary whitespace
         // fits in the suffix " # skip". A block ending in "skip" may say "skipper".
         const label = (tail + line + (end ? " " : "")).replace(/\s+/g, " ")
         excluded = / # ?(?:skip|todo)(?=\W)/i.test(label)
         tail = label.slice(-7)
-        if (end && !excluded) passed++
+        if (end && !excluded) {
+          // Direct checks share stdout with the application. Replaying a result
+          // (even with a different label) is still evidence for the same slot.
+          const ordinal = Number(result[1])
+          if (Number.isSafeInteger(ordinal) && ordinal > 0) ordinals.add(ordinal)
+        }
       }
       if (end) {
         header = ""
@@ -67,7 +74,7 @@ function tapCounter() {
         excluded = false
       }
     }
-    return passed
+    return ordinals.size
   }
 }
 
@@ -95,7 +102,7 @@ export async function sealCheckOutput(handle: FileHandle, stat: BigIntStats, sig
     blocks.push(digest(bytes))
     const last = start + length === size
     const chunk = decoder.decode(bytes, { stream: !last })
-    passingSubtests += count(chunk, last)
+    passingSubtests = count(chunk, last)
     if (!excerpt) {
       const window = overlap + chunk
       const row = failedTapRow.exec(window)

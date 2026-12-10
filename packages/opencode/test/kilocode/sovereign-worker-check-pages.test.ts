@@ -26,6 +26,12 @@ test("sealed TAP counts survive split records and exclude complete skip and todo
   expect(saved.row[checkOutputSeal].passingSubtests).toBe(3)
 })
 
+test("sealed TAP counts identify a split ordinal across repeated and relabeled records", async () => {
+  const prefix = "#".padEnd(8192 - "\nok 12".length, ".") + "\nok 12"
+  await using saved = await artifact(prefix + "3 - sample\nok 123 - sample\nok 123 - renamed\nok 124 - sample")
+  expect(saved.row[checkOutputSeal].passingSubtests).toBe(2)
+})
+
 test("check pages reconstruct a long UTF-8 receipt through EOF with the rejected revision on every page", async () => {
   const content = "x".repeat(2047) + "🍃".repeat(6200) + "\nnot ok 2 - changed result\n"
   await using saved = await artifact(content)
