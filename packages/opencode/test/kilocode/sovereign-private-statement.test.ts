@@ -197,6 +197,10 @@ test("requires one confirmed, unshadowed builtin receiver in Node ESM", () => {
   ]) {
     expect(receiverTest(original, at)?.builtin).toBeUndefined()
   }
+  for (const dependency of ["ws", "undici", "bun:test", "node:bun", "node:internal/fs"]) {
+    const module = src.replace("node:path", dependency)
+    expect(receiverTest(module, at)?.builtin).toBeUndefined()
+  }
   expect(receiverTest(src, at, undefined, "TypeError: require is not a function")?.builtin).toBeUndefined()
   expect(() => applyPrivateStatement(offered, { "palette.mjs": src }, { action: "decline" })).toThrow()
   expect(() =>

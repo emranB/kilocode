@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto"
-import { isBuiltin } from "node:module"
 import { parse, type AnyNode } from "acorn"
+
+// Bun also reports third-party packages as builtins. Limit this Node action to portable public modules.
+const portableBuiltins = new Set([
+  "assert", "assert/strict", "async_hooks", "buffer", "child_process", "cluster", "console", "crypto",
+  "dgram", "diagnostics_channel", "dns", "dns/promises", "events", "fs", "fs/promises", "http", "http2", "https",
+  "module", "net", "os", "path", "path/posix", "path/win32", "perf_hooks", "process", "readline",
+  "stream", "stream/promises", "stream/web", "string_decoder", "timers", "timers/promises", "tls", "tty",
+  "url", "util", "util/types", "vm", "worker_threads", "zlib",
+])
 
 type Site = { file: string; line: number; text: string }
 type Target = { file: string; start: number; end: number; previousStatement: string }
@@ -52,8 +60,7 @@ export function builtinReceiver(
             arg?.type !== "Literal" ||
             typeof arg.value !== "string" ||
             source.slice(node.start, node.end) !== "require" ||
-            !isBuiltin(arg.value) ||
-            /^(?:node:)?(?:_|internal\/)/.test(arg.value) ||
+            !portableBuiltins.has(arg.value.replace(/^node:/, "")) ||
             parent.start < target.start ||
             parent.end > target.end ||
             grandparent?.type !== "MemberExpression" ||
