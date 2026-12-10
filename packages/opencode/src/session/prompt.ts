@@ -4,11 +4,12 @@ import { receipt } from "@/kilocode/session/local-read" // kilocode_change
 import { intent, readable, removal } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
 import { affectedBuild, changedHunk, mutationFiles, readBoundaryHint } from "@/kilocode/sovereign/verification-progress"
+import { parentAssertion } from "@/kilocode/sovereign/parent-assertion"
 import { checkFault } from "@/kilocode/sovereign/check-context"
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
-import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
+import { readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
@@ -2712,8 +2713,9 @@ export const layer = Layer.effect(
             return Permission.resolve("read", relative, agent.permission).action === "allow" &&
               Permission.resolve("read", relative, [...agent.permission, ...(session.permission ?? [])]).action === "allow"
           }
-          const availablePlan = sovereign && process.platform === "linux" && !session.parentID && agent.name === "code" && process.env.SOVEREIGN_PARALLEL_MODULE
-            ? yield* Effect.promise(() => declaredWorkers(ctx.directory, canReadDeclaration).catch(() => undefined)) : workerPlan
+          const declaration = sovereign && process.platform === "linux" && !session.parentID && agent.name === "code" && process.env.SOVEREIGN_PARALLEL_MODULE
+            ? yield* Effect.promise(() => readWorkerDeclaration(ctx.directory, canReadDeclaration).catch(() => undefined)) : undefined
+          const availablePlan = declaration?.plan ?? workerPlan
           const offerParallelPlan = availablePlan && !parallelPlanConsumed && !session.parentID &&
             selection.providerID === "ollama" && agent.name === "code" && format.type === "text" && tools.background_process &&
             !msgs.some(message => message.info.role === "assistant" && message.info.parentID === lastUser.id &&
@@ -2937,7 +2939,20 @@ export const layer = Layer.effect(
             "Current checkpoint " + editDenials.snapshot + ".",
             "Leave these targets unchanged. Use the task requirements and permitted inspection to locate the responsible implementation. Make a distinct permitted change there, or report the blocker.",
           ].filter(Boolean).join("\n")
-          const feedback = [denialGuidance, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
+          const publicReceipt = directFailure && directFailure.outputPath && turnTools.findLast(part =>
+            part.callID === directFailure.callID && part.state.status === "completed" && part.state.metadata.outputPath === directFailure.outputPath)
+          const assertion = directFailure && directFeedback && publicReceipt && declaration?.sha &&
+            declaration.sha === immutableInputs?.["sovereign.verify.json"] && tools.read && tools.edit &&
+            (yield* SandboxPolicy.executeTool(sessionID, { id: "read" }, parentAssertion(ctx.directory, directFailure.command,
+              publicReceipt, declaration.plan, immutableInputs, (name, edit) => {
+                const full = path.join(ctx.directory, name)
+                if (!canReadDeclaration(full)) return false
+                const relative = path.relative(ctx.worktree === "/" ? ctx.directory : ctx.worktree, full)
+                return !edit || (!editDenials?.targets.has(name) &&
+                  Permission.resolve("edit", relative, agent.permission, session.permission ?? []).action !== "deny")
+              })).pipe(Effect.provideService(Config.Service, config), Effect.provideService(Database.Service, database),
+                Effect.provideService(InstanceRef, ctx), Effect.catch(() => Effect.succeed(undefined))))
+          const feedback = [assertion, denialGuidance, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
             repairState?.needsInspection && repairDirection(repairState.site)].filter(Boolean).join("\n")

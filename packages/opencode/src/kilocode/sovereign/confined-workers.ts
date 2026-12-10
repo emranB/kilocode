@@ -334,12 +334,16 @@ function runWorker<A>(work: (signal: AbortSignal) => Promise<A>) {
 }
 
 export async function declaredWorkers(root: string, allowed: (file: string) => boolean) {
+  return (await readWorkerDeclaration(root, allowed))?.plan
+}
+
+export async function readWorkerDeclaration(root: string, allowed: (file: string) => boolean) {
   if (!allowed(path.join(root, "sovereign.verify.json"))) return
   const config = await captureFile(root, "sovereign.verify.json", true)
   if (config.content === null) return
   const plan = Schema.decodeUnknownSync(WorkerPlan)(JSON.parse(config.content).parallel)
   validateWorkerPlan(plan)
-  return plan
+  return { plan, sha: config.file?.sha }
 }
 
 function workerThink(extra: Extra, id: string, allowThinking: boolean) {
