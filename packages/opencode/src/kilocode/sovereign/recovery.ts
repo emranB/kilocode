@@ -366,20 +366,22 @@ export function retryEvidence() {
       // and observed source addressable without repeating every older diagnostic.
       const currentFailure = rows.findLast(row => !row.passed && row.snapshot === candidate)
       if (currentFailure?.outputPath && focus.tested(candidate)) {
-        const previous = record.attempts.filter(row => row.stale).map(row => ({
-          ...row, details: row.details.slice(0, 180), edits: row.edits.slice(-1),
+        const related = record.attempts.filter(row => row.stale || row.passed).map(row => ({
+          ...row, details: row.passed && row.outputPath ? "" : row.details.slice(0, 180), edits: row.edits.slice(-1),
         }))
         record.attempts = [{
           ...currentFailure, stale: false, details: currentFailure.details.slice(0, publicContext ? 240 : 800), edits: currentFailure.edits.slice(-1),
-        }, ...previous]
+        }, ...related]
         record.latestReads = {}
         if (focus.parserCheck(candidate)) {
           record.attempts[0].details = "See the current parser diagnostic and full output receipt."
           record.workerFindings = []
           record.interruptedAttempts = []
         }
-        record.editResults = record.editResults.slice(-2).map(row => ({
-          ...row, before: undefined, after: undefined, detail: row.detail.slice(0, 160),
+        // A context reset can remove every original tool message from the next request.
+        const recentEdits = new Set(record.editResults.slice(-2))
+        record.editResults = record.editResults.filter(row => row.outcome === "applied" || recentEdits.has(row)).map(row => ({
+          ...row, before: undefined, after: undefined, detail: row.outcome === "applied" ? "" : row.detail.slice(0, 160),
         }))
         record.workerFindings = record.workerFindings.slice(-1).map(row => ({ ...row, result: row.result.slice(0, 240) }))
         record.nextAction = record.nextAction.split("\n\nLatest verification failure:")[0]

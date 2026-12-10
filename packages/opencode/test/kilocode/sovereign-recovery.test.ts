@@ -136,3 +136,28 @@ test("drives explicitly scoped isolated work and keeps narrow or informational t
   ]) expect(completesParallelRequest(request,{branches})).toBe(false)
   expect(requestedParallelPlan("Build the whole feature from design/spec.md. Do not use workers.", {branches})).toBe(false)
 })
+
+test("compact recovery keeps addressable applied edits and successful checks at their tested revisions", () => {
+  const evidence = retryEvidence()
+  const source = "long implementation ".repeat(80)
+  for (const [key, outcome] of [["first", "applied"], ["second", "unchanged"], ["third", "rejected"]]) {
+    evidence.importWorkerEdits([{
+      key, receiptID: "receipt-" + key, sessionID: "session", requestID: "request", model: "small",
+      checkpoint: "saved", tool: "edit", path: "labels.js", outcome, detail: source, before: source, after: source, count: 1,
+    }])
+  }
+  evidence.checks("saved", "small", [
+    { name: "build", passed: true, output: source, outputPath: "/receipts/build" },
+    { name: "test", passed: false, output: "unexpected value", outputPath: "/receipts/test" },
+  ], ["labels.js"], "/project")
+  const summary = evidence.render("plan", "v1", "/project", "base", "saved", ["labels.js"], "repair")
+  const record = JSON.parse(summary.split("Recheck after changes.\n")[1])
+  expect(record.editResults).toContainEqual(expect.objectContaining({
+    receiptID: "receipt-first", checkpoint: "saved", path: "labels.js", outcome: "applied",
+  }))
+  expect(record.attempts[0]).toMatchObject({ check: "test", passed: false, snapshot: "saved" })
+  expect(record.attempts).toContainEqual(expect.objectContaining({
+    check: "build", passed: true, snapshot: "saved", stale: false, outputPath: "/receipts/build",
+  }))
+  expect(summary).not.toContain(source)
+})
