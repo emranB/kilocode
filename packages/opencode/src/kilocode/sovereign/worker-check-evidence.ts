@@ -81,7 +81,8 @@ function tapCounter() {
         excluded = false
       }
     }
-    if (!eof) return 0
+    // Until a top-level plan confirms the range, numbered lines may just be command output.
+    if (!eof || !Number.isSafeInteger(planEnd)) return 0
     let passes = 0
     for (const [ordinal, passed] of results) {
       if (passed && ordinal <= planEnd) passes++

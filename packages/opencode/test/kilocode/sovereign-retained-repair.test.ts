@@ -101,6 +101,7 @@ test
     "passing subtests from a direct Node script",
     "replayed passing TAP record",
     "passing TAP record outside the plan",
+    "numbered diagnostics without a TAP plan",
     "additional passing subtest with a duplicate label",
     "renamed duplicate passing subtest",
     "shorter TAP comment with unchanged results",
@@ -124,7 +125,9 @@ test
   const longComment = scenario === "additional passing subtest after a long TAP comment"
   const duplicate = scenario === "additional passing subtest with a duplicate label"
   const replayed = scenario === "replayed passing TAP record"
-  const extraRecord = scenario === "passing TAP record outside the plan" ? "ok 3 - sample" : replayed ? "ok 1 - available" : undefined
+  const unplanned = scenario === "numbered diagnostics without a TAP plan"
+  const extraRecord = unplanned ? "ok 2 - loaded" :
+    scenario === "passing TAP record outside the plan" ? "ok 3 - sample" : replayed ? "ok 1 - available" : undefined
   const directScript = !!extraRecord || duplicate || renamed || shortened || longComment || scenario === "passing subtests from a direct Node script"
   const expression = scenario === "whole-file repair after a rejected expression"
   const twoFiles = expression || scenario === "independent retry changes one of two files"
@@ -144,9 +147,14 @@ test
     '})',
   ].join("\n") : extraRecord ? [
     'import("./level.mjs").then(({ level }) => {',
-    '  console.log("TAP version 13\\n1..2\\nok 1 - available\\nnot ok 2 - complete")',
+    ...(unplanned ? [
+      '  console.log("ok 1 - initialized")',
+      '  if (level < 3) { console.error("Expected level >= 3"); process.exitCode = 1 }',
+    ] : [
+      '  console.log("TAP version 13\\n1..2\\nok 1 - available\\nnot ok 2 - complete")',
+      '  process.exitCode = 1',
+    ]),
     `  if (level === 1) console.log(${JSON.stringify(extraRecord)})`,
-    '  process.exitCode = 1',
     '})',
   ].join("\n") : renamed ? [
     'import("./level.mjs").then(({ level }) => {',
@@ -538,11 +546,12 @@ test
             const after = events.find(row => row.phase === "branch-check" && row.candidate === revision(1))
             const output = await readFile(before.outputPath, "utf8")
             expect(await readFile(after.outputPath, "utf8")).toBe(output + extraRecord + "\n")
-            expect(before.passingSubtests).toBe(1)
-            expect(after.passingSubtests).toBe(1)
+            expect(before.passingSubtests).toBe(unplanned ? 0 : 1)
+            expect(after.passingSubtests).toBe(unplanned ? 0 : 1)
           }
-          expect(initial.find(row => row.phase === "continuation-evidence").newlyPassed).toContain(
-            JSON.stringify(["level", "node checks.cjs", "passing subtests", extraRecord ? 1 : 2]))
+          const initialMarks = initial.find(row => row.phase === "continuation-evidence").newlyPassed
+          if (unplanned) expect(initialMarks).toEqual([JSON.stringify(["ready", "verified"])])
+          else expect(initialMarks).toContain(JSON.stringify(["level", "node checks.cjs", "passing subtests", extraRecord ? 1 : 2]))
           expect(progress.newlyPassed).toEqual([])
           expect(last.metadata.parallel.resumable).toBe(false)
           const dispatched = captures.length
