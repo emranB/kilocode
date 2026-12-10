@@ -3708,7 +3708,7 @@ export const layer = Layer.effect(
                 ? workerVerdict : undefined
               if (simulated || pendingWorker) {
                 const route = yield* parentRepairRoute(lastUser.model)
-                const observed = directFailure && directFeedback ? directFailure.command : undefined
+                const observed = directFailure && directFeedback ? directFailure : undefined
                 const workerRetry = pendingCheckRecovery(pendingWorker?.commands ?? [], observed)
                 const action = pendingWorker?.blocked ? "stalled" : route.fail(simulated ? "text-only tool invocation" : workerRetry.signature)
                 yield* Effect.logInfo("sovereign tool call recovery", { "session.id": sessionID, tool:simulated, action, model:route.model?.modelID })

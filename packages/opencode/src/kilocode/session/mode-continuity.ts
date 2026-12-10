@@ -92,13 +92,15 @@ export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV
   }
 }
 
-// A completed failing check changes the next action on this snapshot.
-// The two fixed signatures let the existing repeat guard bound both phases.
-export function pendingCheckRecovery(commands: readonly string[], failedCommand?: string) {
-  if (failedCommand && commands.includes(failedCommand)) return {
-    signature: "required parent check failed",
-    instruction: "The parent already ran " + JSON.stringify(failedCommand) + " on the current source. " +
-      "Use its recorded diagnostic to inspect or correct the responsible source before asking for this check again.",
+// Switching checks on the same source is still one repair attempt. An accepted
+// edit gives the next attempt a new checkpoint, even if the same check fails.
+export function pendingCheckRecovery(commands: readonly string[], failure?: { command: string; snapshot: string }) {
+  if (failure && commands.includes(failure.command)) return {
+    signature: "required parent check failed at " + failure.snapshot,
+    instruction: "Your last reply made no tool call and changed no files. " +
+      "The parent already ran " + JSON.stringify(failure.command) + " on the current source. " +
+      "Use the recorded diagnostic for one permitted editing tool call. If the edit target is unclear, " +
+      "read the relevant lines first. Check the tool receipt before asking for this check again.",
   }
   return {
     signature: "unverified worker checks",
