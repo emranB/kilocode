@@ -161,7 +161,7 @@ test("returns the measured runner overflow and rejects an interrupted stream", a
     100,
   )
   expect(error.status).toBe(413)
-  expect(await error.json()).toEqual({ error: { message, code: "context_length_exceeded" } })
+  expect((await error.json()).error).toMatchObject({message: expect.stringContaining(message), code: "context_length_exceeded"})
   const cut = await ollamaChat(
     async () => new Response('{"model":"local","message":{"content":"unfinished"}}'),
     endpoint,
@@ -181,8 +181,36 @@ test("classifies native runner errors by their reported cause", async () => {
     const response = await ollamaChat(async () => Response.json({error: {message: detail}}, {status}),
       endpoint, {body: JSON.stringify({model: "local", messages: [], stream: true})}, 4096, 100)
     expect(response.status).toBe(expected)
-    expect(await response.json()).toEqual({error: {message: detail, ...(expected === 413 ? {code: "context_length_exceeded"} : {})}})
+    expect((await response.json()).error).toEqual(expected === 413
+      ? {message: expect.stringContaining(detail), code: "context_length_exceeded"} : {message: detail})
   }
+})
+
+test("only identical plain-text results of the same tool can point to an earlier complete message", async () => {
+  const text = "A measured value was recorded. ".repeat(90)
+  const history = [
+    {role:"system", content:text},
+    {role:"tool", name:"read", tool_call_id:"first", content:text},
+    {role:"tool", name:"read", tool_call_id:"changed", content:text + "!"},
+    {role:"tool", name:"logs", tool_call_id:"different-tool", content:text},
+    {role:"tool", name:"read", tool_call_id:"repeat", content:text},
+    {role:"user", content:text},
+  ]
+  const packets: {messages: {content:string; tool_call_id?:string}[]}[] = []
+  const response = await ollamaChat(async (_, init) => {
+    const packet = JSON.parse(String(init.body))
+    packets.push(packet)
+    if (packets.length === 1) {
+      return Response.json({error:{code:"context_length_exceeded", message:"Input exceeds context"}}, {status: 400})
+    }
+    return Response.json({model:"local", message:{content:"complete"}, done:true, done_reason:"stop"})
+  }, endpoint, {body:JSON.stringify({model:"local",messages:history})}, 4096, 64)
+  expect(response.ok).toBe(true)
+  expect(packets).toHaveLength(2)
+  const [before, after] = packets
+  expect(after.messages[4]).toEqual({...before.messages[4],
+    content:"[Exact duplicate of tool result in message 2 above. Its complete text also applies to this call.]"})
+  expect(after.messages.map((m,i) => i === 4 ? before.messages[i] : m)).toEqual(before.messages)
 })
 
 for (const stream of [true, false]) {

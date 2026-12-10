@@ -88,6 +88,47 @@ function messages(input: Message[], splitEdits: boolean) {
   })
 }
 
+// The original result stays in this exact native request. Replace only later
+// copies from the same tool; their call IDs and every other field stay intact.
+function referenceDuplicateResults(history: ReturnType<typeof messages>) {
+  const originals = new Map<string, Map<string, number>>()
+  let duplicates = 0
+  const projected = history.map((message, index) => {
+    if (message.role !== "tool" || !message.tool_name || !message.content || "images" in message) return message
+    const seen = originals.get(message.tool_name) ?? new Map<string, number>()
+    const first = seen.get(message.content)
+    if (first === undefined) {
+      seen.set(message.content, index)
+      originals.set(message.tool_name, seen)
+      return message
+    }
+    const reference = "[Exact duplicate of tool result in message " + (first + 1) +
+      " above. Its complete text also applies to this call.]"
+    if (Buffer.byteLength(reference) >= Buffer.byteLength(message.content)) return message
+    duplicates++
+    return { ...message, content: reference }
+  })
+  if (duplicates) return { messages: projected, duplicates }
+}
+
+async function nativeError(response: Response) {
+  const raw = await response.text()
+  let message = raw
+  let code: string | undefined
+  try {
+    const error = JSON.parse(raw).error
+    message = typeof error === "string" ? error : (error?.message ?? raw)
+    code = error?.code
+  } catch {
+    /* plain-text proxy response */
+  }
+  const overflow = code === "context_length_exceeded" || (response.status === 400 && typeof message === "string" && (
+    /exceeds the available context size/i.test(message) ||
+    /^the prompt is longer than the context length currently available to the model(?:[.;,]|$)/i.test(message.trim())
+  ))
+  return { message, code, overflow }
+}
+
 export async function ollamaChat(
   fetcher: (url: URL, init: RequestInit) => Promise<Response>,
   url: URL,
@@ -127,28 +168,34 @@ export async function ollamaChat(
     await recordNativeRequest(session, wire)
     return fetcher(target, { ...init, body: wire })
   }
-  const response = await send(body)
+  let response = await send(body)
   if (!response.ok) {
-    const raw = await response.text()
-    let message = raw
-    let code: string | undefined
-    try {
-      const error = JSON.parse(raw).error
-      message = typeof error === "string" ? error : (error?.message ?? raw)
-      code = error?.code
-    } catch {
-      /* plain-text proxy response */
+    let error = await nativeError(response)
+    let reason = ""
+    if (error.overflow && (response.status === 400 || response.status === 413)) {
+      const reduced = referenceDuplicateResults(body.messages)
+      if (reduced) {
+        init.signal?.throwIfAborted()
+        timing.info("retrying rejected context with duplicate result references", {
+          model: body.model, status: response.status, duplicates: reduced.duplicates,
+        })
+        body.messages = reduced.messages
+        response = await send(body)
+        if (!response.ok) error = await nativeError(response)
+        reason = "The runner also rejected the smaller request with duplicate tool results referenced."
+      } else {
+        reason = "The request has no duplicate tool results that can be replaced without dropping unique content."
+      }
     }
-    const overflow = code === "context_length_exceeded" || (response.status === 400 && typeof message === "string" && (
-      /exceeds the available context size/i.test(message) ||
-      /^the prompt is longer than the context length currently available to the model(?:[.;,]|$)/i.test(message.trim())
-    ))
-    return Response.json(
-      { error: { message, code: overflow ? "context_length_exceeded" : code } },
-      {
-        status: overflow ? 413 : response.status,
-      },
-    )
+    if (!response.ok) {
+      const message = error.overflow && reason
+        ? error.message + " " + reason + " Increase the available model context, or start a fresh session with a smaller selection such as a single file page."
+        : error.message
+      return Response.json(
+        { error: { message, code: error.overflow ? "context_length_exceeded" : error.code } },
+        { status: error.overflow ? 413 : response.status },
+      )
+    }
   }
   const id = crypto.randomUUID()
   const created = Math.floor(Date.now() / 1000)
