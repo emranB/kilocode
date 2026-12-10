@@ -7,7 +7,7 @@ import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
 import { codingPolicyRefusal, debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
-import { lastParentFailure, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+import { lastParentFailure, parentCheckResult, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
 
 test("a reported parent failure gets a bounded repair turn after outstanding checks were requested", () => {
   const commands = ["check palette", "check layout"]
@@ -91,6 +91,59 @@ test("a parent check keeps its own failed receipt until the same source passes o
   expect(find(failed, cached, denied)).toBeUndefined()
   part.state.metadata.parallel.directory = "/another-project"
   expect(find(failed, cached)).toBeUndefined()
+
+  const checkpoint = "a".repeat(64)
+  const candidate = "b".repeat(64)
+  const draft = {branch: "colors", file: "palette.txt", candidate, checkpoint}
+  const page = (offset: number, tree = "source-A", input = {}, report = {}) => {
+    const turn = structuredClone(worker)
+    turn.parts = [
+      {...failed.parts[0], snapshot: tree} as MessageV2.StepStartPart,
+      {...workerPart, sessionID: user.sessionID, tool: "background_process", state: {
+        status: "completed", title: "Checked private draft", time: {start: 1, end: 2},
+        input: {action: "verify_parallel", privateDraft: {...draft, offset, ...input}},
+        metadata: {parallel: {status: "draft-page", receipt: "/receipts/page", directory: root, checkpoint,
+          page: {...draft, offset, end: offset + 20}, ...report}},
+        output: "A different diagnostic from the private revision",
+      }},
+      {...failed.parts[2], snapshot: tree} as MessageV2.StepFinishPart,
+    ]
+    return turn
+  }
+  const first = page(0)
+  const second = page(20)
+  const receipt = find(sequence)
+  expect(receipt).toBeDefined()
+  expect(find(sequence, first, second)).toEqual(receipt)
+  expect(parentCheckResult([sequence, first, second], user, root, "check colors", "source-A")).toEqual(receipt)
+  expect(find(sequence, first, passed, second)).toBeUndefined()
+  expect(parentCheckPassed([passed, first], user, root, "check colors", "source-A")).toBe(false)
+  const changed = page(20, "source-B")
+  const interrupted = page(20)
+  interrupted.parts.shift()
+  const write = structuredClone(worker)
+  write.parts[1] = {...workerPart, tool: "write"}
+  const stop = structuredClone(worker)
+  stop.parts[1] = {...part, state: {...part.state, input: {action: "stop"}}}
+  const refused = structuredClone(second)
+  refused.parts[1] = {...workerPart, tool: "background_process", state: {
+    status: "error", time: {start: 1, end: 2}, input: {action: "verify_parallel", privateDraft: draft},
+    error: "No checked private draft for this file at the current project checkpoint.",
+  }}
+  const deniedRead = structuredClone(refused)
+  const refusal = deniedRead.parts[1]
+  if (refusal.type !== "tool" || refusal.state.status !== "error") throw new Error("Expected a refused private read")
+  refusal.state.metadata = {permissionDecision: "rule-denied"}
+  refusal.state.error = "Blocked by the read rule"
+  for (const boundary of [
+    worker, denied, refused, deniedRead, write, stop, changed, interrupted,
+    page(20, "source-A", {edits: []}), page(20, "source-A", {}, {directory: "/elsewhere"}),
+    page(20, "source-A", {candidate: "stale"}), page(20, "source-A", {checkpoint: "stale"}),
+    page(20, "source-A", {checkpoint: candidate}, {checkpoint: candidate}),
+  ]) {
+    expect(find(sequence, first, boundary)).toBeUndefined()
+    expect(find(sequence, first, boundary, second)).toBeUndefined()
+  }
 
 })
 
