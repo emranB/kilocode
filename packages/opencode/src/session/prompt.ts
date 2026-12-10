@@ -13,7 +13,7 @@ import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFun
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
-import { regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
+import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint" // kilocode_change
 import { projectVerification, verifyProject } from "@/kilocode/tool/background-process" // kilocode_change
@@ -2884,16 +2884,20 @@ export const layer = Layer.effect(
           const attempt = rewrite ? checkedProposals.get(rewrite) ?? 0 : 0
           const rejectedSource = rewrite && checkedTree ? rejectedSources.get(checkedTree + rewrite) : undefined
           const patchCurrent = !!rejectedSource || attempt % 3 === 1
-          const initialSource = repairContext?.original ?? repairContext?.source
+          const checkedCurrent = rewrite && !patchCurrent && hasCheckedComparisons(
+            bestPublic.get(rewrite), checkedTree, allowedTest, immutableInputs, repairContext?.sourceHash,
+          )
+          const original = checkedCurrent ? undefined : repairContext?.original
           const focusedInput = rewrite && repairContext?.content && [
             "Original user request:\n" + taskText,
             repairContext.context,
             patchCurrent ? "Current source " + rewrite + "\n" + repairContext.source :
-              (repairContext.original !== undefined ? "Originally observed source and public interface for " : "Current source for ") + rewrite + "\n" + initialSource,
+              (original !== undefined ? "Originally observed source and public interface for " : "Current source for ") + rewrite + "\n" + (original ?? repairContext.source),
             rejectedSource && "An earlier change on this source was rejected. Use exact, unique before/after strings to fix the cause directly on the current source. Discard the invalid draft.\n" + rejectedSource,
             earlierAssertions && JSON.stringify({earlierAssertions}),
             "Latest public test of the current failed implementation:\n" + checkDiagnostic,
             patchCurrent ? "Correct the reported behavior with one to four small exact edits of the current source. Copy each before string literally and supply its replacement after string." :
+              (checkedCurrent ? "Keep the behavior that passed the public comparisons in this implementation. " : "") +
               "Implement the documented contract from the original interface and public examples. Write concise executable code. Omit commentary. Check that all statements, functions and delimiters are complete before ending the file. Preserve every original public entry point and explicitly handle documented edge cases and failure behavior. Return the entire source file in the sourceCode field. Use the actual public API calls and inputs shown in the reference files.",
           ].filter(Boolean).join("\n\n")
           const feedback = [compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),

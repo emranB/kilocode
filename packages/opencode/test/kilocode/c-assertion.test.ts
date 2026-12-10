@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { cAssertionTrace, regressedComparison, type CComparisonTrace } from "../../src/kilocode/sovereign/c-assertion"
+import { cAssertionTrace, hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "../../src/kilocode/sovereign/c-assertion"
 
 const caller = [
   "#include <assert.h>",
@@ -101,4 +101,27 @@ test("a checked C comparison regresses only on a shared executed prefix", () => 
     { steps: [step(31, "2", "2"), next.steps[1]] }, { steps: [next.steps[0], step(33, "3", "5")] },
     { steps: [step(32, "3", "3"), next.steps[1]] },
   ]) expect(regressedComparison(prior, { ...next, ...changed })).toBeUndefined()
+})
+
+test("a full-file retry pairs partial progress with the exact implementation read", () => {
+  const source = "int total(int value) {\n    return value * 2;\n}\n"
+  const hash = createHash("sha256").update(source).digest("hex")
+  const trace: CComparisonTrace = {
+    command: "node check.cjs", file: "caller.c", sourceHash: "pinned", firstLine: 8,
+    steps: [
+      { line: 9, actual: "4", expected: "4", passed: true },
+      { line: 10, actual: "6", expected: "7", passed: false },
+    ],
+  }
+  const checkpoint = { tree: "checked", source, cComparisons: trace }
+  const pins = { "caller.c": "pinned" }
+  expect(hasCheckedComparisons(checkpoint, "checked", trace.command, pins, hash)).toBe(true)
+  expect(hasCheckedComparisons(checkpoint, "changed", trace.command, pins, hash)).toBe(false)
+  expect(hasCheckedComparisons(checkpoint, "checked", "node other.cjs", pins, hash)).toBe(false)
+  expect(hasCheckedComparisons(checkpoint, "checked", trace.command, {}, hash)).toBe(false)
+  expect(hasCheckedComparisons(checkpoint, "checked", trace.command, pins, undefined)).toBe(false)
+  expect(hasCheckedComparisons(checkpoint, "checked", trace.command, pins, "stale")).toBe(false)
+  for (const steps of [[], [trace.steps[0]], [trace.steps[1]]]) {
+    expect(hasCheckedComparisons({ ...checkpoint, cComparisons: { ...trace, steps } }, "checked", trace.command, pins, hash)).toBe(false)
+  }
 })

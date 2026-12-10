@@ -182,7 +182,14 @@ test("a checked proposal sees current complete native reads without rejected or 
   const write = {type:"tool",tool:"write",state:{status:"completed",input:{filePath:file},metadata:{}}} as unknown as MessageV2.ToolPart
   const history = [read("README.md", page("Return an integer.")), read(file, page("stale")), write, read("../outside", page("external"))]
   expect(checkedRepairContext(cwd, file, history, 800)).toEqual({observed:false})
-  const { content } = checkedRepairContext(cwd, file, [...history, read(file, page("current"))], 800)
+  const current = read(file, page("current"))
+  if (current.state.status !== "completed") throw new Error("Expected a completed read")
+  current.state.metadata = { display: { sourceHash: "current hash", truncated: false } }
+  const { content, sourceHash } = checkedRepairContext(cwd, file, [...history, current], 800)
+  expect(sourceHash).toBe("current hash")
+  current.state.metadata.display.truncated = true
+  expect(checkedRepairContext(cwd, file, [...history, current], 800).sourceHash).toBeUndefined()
+  expect(checkedRepairContext(cwd, file, [...history, current, write], 800).sourceHash).toBeUndefined()
   expect(content).toContain("current")
   expect(content).toContain("Return an integer.")
   expect(content).not.toContain("external")

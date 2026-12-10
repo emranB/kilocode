@@ -70,6 +70,7 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
   const sources = new Map<string, string>()
   const verified = new Set<string>()
   let original: string | undefined
+  let sourceHash: string | undefined
   let changed = false
   for (const part of parts) {
     for (const file of mutationFiles([part])) {
@@ -90,6 +91,7 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
     if (file === target && !changed && original === undefined) original = value
     sources.set(file, value)
     const display = part.state.metadata?.display
+    if (file === target) sourceHash = display?.truncated === false && typeof display.sourceHash === "string" ? display.sourceHash : undefined
     if (immutable?.[relative] && display?.sourceHash === immutable[relative] && !display.truncated) verified.add(file)
     else verified.delete(file)
   }
@@ -109,7 +111,7 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
     if (verified.has(file) && /\.(?:md|txt|rst)$/i.test(file)) documents[path.relative(root,file)] = content
     if (verified.has(file) && file.endsWith(".py")) callers[path.relative(root,file)] = content
   }
-  return { observed: true, source, original, documents, callers, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
+  return { observed: true, source, sourceHash, original, documents, callers, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
 }
 
 export function checkedProposalSchema(patch: boolean, anchors?: string[]): JSONSchema7 {

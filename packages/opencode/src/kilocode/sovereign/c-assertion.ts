@@ -14,6 +14,21 @@ export interface CComparisonTrace {
   steps: { line: number; actual: string; expected: string; passed: boolean }[]
 }
 
+// Only pair a partial public result with the implementation read on that snapshot.
+export function hasCheckedComparisons(
+  checkpoint: { tree: string; source: string; cComparisons?: CComparisonTrace } | undefined,
+  tree: string | undefined,
+  command: string | undefined,
+  inputs: ImmutableInputs | undefined,
+  observedHash: string | undefined,
+) {
+  const trace = checkpoint?.cComparisons
+  if (!checkpoint || !trace || checkpoint.tree !== tree || trace.command !== command) return false
+  if (inputs?.[trace.file] !== trace.sourceHash || !observedHash) return false
+  return trace.steps.at(-1)?.passed === false && trace.steps.some(step => step.passed) &&
+    createHash("sha256").update(checkpoint.source).digest("hex") === observedHash
+}
+
 // A shorter trace alone proves nothing. Require the same observed prefix up to
 // a comparison that previously passed and now fails on the same expected value.
 export function regressedComparison(previous?: CComparisonTrace, current?: CComparisonTrace) {
