@@ -51,6 +51,15 @@ function savedWorkerReport(part: MessageV2.ToolPart, root: string) {
 // A success for another check cannot certify it. A new tree or worker result
 // needs its own evidence.
 export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>) {
+  return lastParentResult(history, user, root, commands, true)
+}
+
+export function parentCheckPassed(history: MessageV2.WithParts[], user: MessageV2.User, root: string, command: string, snapshot: string) {
+  const result = lastParentResult(history, user, root, new Set([command]), false)
+  return result?.exit === 0 && result.snapshot === snapshot
+}
+
+function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>, failedOnly: boolean) {
   const turns = history.filter(row => row.info.role === "assistant" && row.info.parentID === user.id && row.info.sessionID === user.sessionID)
   const snapshot = turns.at(-1)?.parts.findLast(part => part.type === "step-finish")?.snapshot
   if (!snapshot) return
@@ -79,7 +88,7 @@ export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV
         if (typeof check?.command !== "string" || typeof check.exit !== "number" || !Number.isSafeInteger(check.exit)) continue
         if (!commands.has(check.command) || seen.has(check.command)) continue
         seen.add(check.command)
-        if (check.exit === 0) continue
+        if (failedOnly && check.exit === 0) continue
         return {
           command: check.command,
           snapshot,

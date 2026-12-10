@@ -21,7 +21,7 @@ import { workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
 import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
-import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
 import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -1757,7 +1757,7 @@ export const layer = Layer.effect(
       let checkDiagnostic: string | undefined
       let testAttempts = 0
       let finalRestore = false
-      let parentRepairUser: string | undefined
+      let parentOffers: { user: string; checks: Set<string>; lastCheck: string; tree: string; editID?: string } | undefined
       let parentRepair: { user: string; callID: string; tree: string; file: string; sha: string; receipt: string; context: readonly string[]; replacement?: {startLine: number; endLine: number; newString: string} } | undefined
       let checkedWrite: { filePath: string; content: string; expectedSourceHash: string } | undefined
       const publicReads = new Set<string>()
@@ -3015,6 +3015,7 @@ export const layer = Layer.effect(
               return "continue" as const
             }
             proposedEdit = {id: ulid(), input: {filePath: target, expectedSourceHash: offer.sha, ...offer.replacement}}
+            if (parentOffers?.user === lastUser.id) parentOffers.editID = proposedEdit.id
           }
           if (sqlEvidence && schemaPlan === undefined && !localBuild) {
             const references = sqliteEvidence(sqlEvidence.docs)
@@ -3735,16 +3736,23 @@ export const layer = Layer.effect(
                 actionRetry += " Required checks: " + workerVerdict.commands.join(", ") + "."
                 return "continue" as const
               }
-              if (workerVerdict.failedRepair && testAllowed && !session.parentID && parentRepairUser !== lastUser.id &&
+              if (workerVerdict.failedRepair && testAllowed && !session.parentID &&
                   tools.edit && directFailure && directFeedback && availablePlan && projectChecks && projectChecks.size > 1) {
+                const prior = parentOffers?.user === lastUser.id ? parentOffers : undefined
+                // A different check may need its own proposal after a real repair has passed.
+                // Rereads, arbitrary edits and repeated failures cannot renew an offer.
+                const progressed = !prior || (!prior.checks.has(directFailure.command) && prior.tree !== directFailure.snapshot &&
+                  turnTools.some(part => part.callID === prior.editID && mutationFiles([part]).length > 0) &&
+                  parentCheckPassed(msgs, lastUser, ctx.directory, prior.lastCheck, directFailure.snapshot))
                 const currentTools = parts.filter((p): p is MessageV2.ToolPart => p.type === "tool")
-                const scope = parentRepairTarget(ctx.directory, directFailure, availablePlan, [...turnTools, ...currentTools])
-                const file = scope?.file
+                const scope = progressed && parentRepairTarget(ctx.directory, directFailure, availablePlan, [...turnTools, ...currentTools])
+                const file = scope && scope.file
                 const page = file && observedPage(msgs, ctx.directory, path.resolve(ctx.directory, file))
                 if (scope && file && !immutableInputs?.[file] && workerVerdict.editableFiles.includes(file) && page &&
                     canReadDeclaration(path.resolve(ctx.directory, file)) &&
                     Permission.evaluate("edit", file, agent.permission, session.permission ?? []).action !== "deny") {
-                  parentRepairUser = lastUser.id
+                  parentOffers = {user: lastUser.id, checks: new Set([...(prior?.checks ?? []), directFailure.command]),
+                    lastCheck: directFailure.command, tree: directFailure.snapshot}
                   parentRepair = { user: lastUser.id, callID: directFailure.callID, tree: directFailure.snapshot, file, sha: page.sourceHash, receipt: page.receipt, context: scope.context }
                   return "continue" as const
                 }

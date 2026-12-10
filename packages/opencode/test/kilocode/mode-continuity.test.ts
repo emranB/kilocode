@@ -7,7 +7,7 @@ import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
 import { codingPolicyRefusal, debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
-import { lastParentFailure, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+import { lastParentFailure, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
 
 test("a reported parent failure gets a bounded repair turn after outstanding checks were requested", () => {
   const commands = ["check palette", "check layout"]
@@ -44,6 +44,10 @@ test("a parent check keeps its own failed receipt until the same source passes o
       {type: "step-finish", snapshot: tree}],
   }) as unknown as MessageV2.WithParts
   const failed = step("check colors", 1)
+  const passed = step("check colors", 0)
+  expect(parentCheckPassed([passed, step("check form", 1)], user, root, "check colors", "source-A")).toBe(true)
+  expect(parentCheckPassed([passed, failed], user, root, "check colors", "source-A")).toBe(false)
+  expect(parentCheckPassed([passed, step("check form", 1, "source-B")], user, root, "check colors", "source-B")).toBe(false)
   const find = (...rows: MessageV2.WithParts[]) => lastParentFailure(rows, user, root, commands)
   expect(find(failed, step("check form", 0))).toMatchObject({command: "check colors", callID: "call", snapshot: "source-A", output: "invalid color"})
   expect(find(failed, step("check colors", 0))).toBeUndefined()
