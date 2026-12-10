@@ -618,7 +618,7 @@ export type PublicUnitLocations = Record<string, {
   kind: "ERROR" | "FAIL"
   file: string
   line: number
-  progress?: { command: string; callerHash: string; completed: number[] }
+  progress?: { command: string; callerHash: string; completed: number[]; stoppedBefore?: number[] }
 }>
 export function publicUnitLocations(root: string, output: string, immutable: Record<string,string>, caller?: {file: string; lines: string[]}): PublicUnitLocations | undefined {
   const cases = publicUnitFailures(output)
@@ -761,18 +761,18 @@ export function conditionalPythonExits(source:string, diagnosis:readonly number[
   return found.size && found.size<=32 ? found : undefined
 }
 
-// Only the same pinned caller and command can establish that the old
-// failing statement completed in the new run. Line order alone is ambiguous.
-function completedPublicAssertion(from: PublicUnitLocations[string], to?: PublicUnitLocations[string]) {
-  return !!(to && from.file === to.file && from.progress && to.progress &&
-    from.progress.command === to.progress.command && from.progress.callerHash === to.progress.callerHash &&
-    to.progress.completed.includes(from.line))
-}
-
+// Match completed assertions to the stop itself or to assertions the same
+// pinned caller could no longer reach. A changed traceback alone is ambiguous.
 export function lostPublicAssertions(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
   if (!previous || !current) return []
-  return Object.entries(current).filter(([name, now]) => previous[name] && completedPublicAssertion(now, previous[name]))
-    .map(([, now]) => now.file + ":" + now.line)
+  return Object.entries(current).flatMap(([name, now]) => {
+    const from = previous[name]
+    if (!from?.progress || !now.progress || from.file !== now.file ||
+        from.progress.command !== now.progress.command || from.progress.callerHash !== now.progress.callerHash) return []
+    const stoppedBefore = now.progress.stoppedBefore ?? []
+    return from.progress.completed.filter(line => line === now.line || stoppedBefore.includes(line))
+      .map(line => now.file + ":" + line)
+  })
 }
 
 export function advancedPublicUnit(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
@@ -784,7 +784,7 @@ export function advancedPublicUnit(previous?: PublicUnitLocations, current?: Pub
       from.progress?.callerHash === to.progress?.callerHash
   })) return false
   if (lostPublicAssertions(previous, current).length) return false
-  if (lostPublicAssertions(current, previous).length) return true
+  if (cases.some(([name, from]) => current[name].progress?.completed.includes(from.line))) return true
   let advance = false
   for (const [name, from] of cases) {
     const to = current[name]

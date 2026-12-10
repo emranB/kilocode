@@ -14,7 +14,7 @@ import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
 import * as network from "@/kilocode/sandbox/network"
 import type { Tool } from "@/tool/tool"
 import { checkContract } from "@/kilocode/sovereign/check-contract"
-import { advancedPublicUnit, type PublicUnitLocations } from "@/kilocode/sovereign/edit-build"
+import { advancedPublicUnit, lostPublicAssertions, type PublicUnitLocations } from "@/kilocode/sovereign/edit-build"
 
 test("a refused initializer quotes only a command and directory paired by the user", () => {
   const root = path.resolve("example")
@@ -331,22 +331,12 @@ function projectedVerifier(root: string, file: string) {
   })
 }
 
-test.skipIf(process.platform !== "linux")("public unittest receipts distinguish errors before and after a reached assertion", async () => {
+type ReadingCheck = (expression: string) => Promise<PublicUnitLocations>
+
+async function withReadingCheck(caller: string, run: (check: ReadingCheck) => Promise<void>) {
   await using project = await packageOutput()
   const file = "test_reading.py"
   const command = "python3 -m unittest test_reading"
-  const caller = [
-    "import unittest, reading",
-    "class Reading(unittest.TestCase):",
-    "    def test_sample(self):",
-    "        value = reading.sample(",
-    "            1",
-    "        )",
-    "        self.assertEqual(value, 2)",
-    "        reading.sample(",
-    "            0",
-    "        )",
-  ].join("\n")
   const manifest = JSON.stringify({success: {test: command}})
   const pins: Record<string, string> = {}
   for (const [name, content] of Object.entries({ [file]: caller, "sovereign.verify.json": manifest })) {
@@ -375,13 +365,38 @@ test.skipIf(process.platform !== "linux")("public unittest receipts distinguish 
       extra: { immutableInputs: pins },
       ask: request => { expect(request.patterns).toEqual([command]); return Effect.void },
     }
-    const check = async (expression: string, kind: string, line: number): Promise<PublicUnitLocations> => {
+    await run(async expression => {
       await writeFile(path.join(project.root, "reading.py"), "def sample(n):\n    return " + expression + "\n")
       const {metadata} = await Effect.runPromise(bash(project.root, {command}, ctx))
       expect(metadata.exit).toBe(1)
-      expect(await readFile(metadata.outputPath, "utf8")).toContain(kind + ": test_sample")
-      expect(Object.values(metadata.unitLocations)).toMatchObject([{kind, file, line, progress: {command, callerHash: pins[file]}}])
-      return metadata.unitLocations
+      const output = await readFile(metadata.outputPath, "utf8")
+      const locations: PublicUnitLocations = metadata.unitLocations
+      for (const [name, site] of Object.entries(locations)) {
+        expect(output).toContain(site.kind + ": " + name)
+        expect(site.progress).toMatchObject({command, callerHash: pins[file]})
+      }
+      return locations
+    })
+  } })
+}
+
+test.skipIf(process.platform !== "linux")("public unittest receipts distinguish errors before and after a reached assertion", async () => {
+  await withReadingCheck([
+    "import unittest, reading",
+    "class Reading(unittest.TestCase):",
+    "    def test_sample(self):",
+    "        value = reading.sample(",
+    "            1",
+    "        )",
+    "        self.assertEqual(value, 2)",
+    "        reading.sample(",
+    "            0",
+    "        )",
+  ].join("\n"), async verify => {
+    const check = async (expression: string, kind: string, line: number) => {
+      const locations = await verify(expression)
+      expect(Object.values(locations)).toMatchObject([{kind, file: "test_reading.py", line}])
+      return locations
     }
     const prior = await check("n", "FAIL", 7)
     const earlier = await check("2 // (n - 1)", "ERROR", 4)
@@ -390,7 +405,29 @@ test.skipIf(process.platform !== "linux")("public unittest receipts distinguish 
     const later = await check("2 // n", "ERROR", 8)
     expect(advancedPublicUnit(later, prior)).toBe(false)
     expect(advancedPublicUnit(prior, later)).toBe(true)
-  } })
+  })
+})
+
+test.skipIf(process.platform !== "linux")("a completed assertion lost in another case takes precedence over progress", async () => {
+  await withReadingCheck([
+    "import unittest, reading",
+    "class Reading(unittest.TestCase):",
+    "    def test_first(self):",
+    "        self.assertEqual(reading.sample(0), 2)",
+    "        self.assertEqual(reading.sample(1), 1)",
+    "    def test_second(self):",
+    "        value = reading.sample(1)",
+    "        self.assertEqual(value, 1)",
+    "        self.assertEqual(reading.sample(0), 2)",
+  ].join("\n"), async check => {
+    const prior = await check("[0, 1][n]")
+    const current = await check("[2][n]")
+    expect(Object.values(prior).map(site => site.kind)).toEqual(["FAIL", "FAIL"])
+    expect(Object.values(current).map(site => site.kind)).toEqual(["ERROR", "ERROR"])
+    expect(lostPublicAssertions(current, prior)).toEqual(["test_reading.py:4"])
+    expect({lost: lostPublicAssertions(prior, current), advanced: advancedPublicUnit(prior, current)})
+      .toEqual({lost: ["test_reading.py:8"], advanced: false})
+  })
 })
 
 test.skipIf(process.platform !== "linux")("public check observations distinguish equal-length failures beyond the preview", async () => {

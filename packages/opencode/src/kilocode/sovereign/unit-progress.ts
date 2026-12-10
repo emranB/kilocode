@@ -32,10 +32,17 @@ for name, site in data["locations"].items():
                 stops = [i for i,s in enumerate(body) if at_site(s, site["line"])]
                 if len(stops) != 1:
                     continue
-                result[name] = [s.lineno for s in body[:stops[0]] if s.end_lineno < site["line"] and (
+                assertions = [s for s in body if (
                     isinstance(s, ast.Assert) or isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
                     and isinstance(s.value.func, ast.Attribute) and s.value.func.attr.startswith("assert")
-                    and isinstance(s.value.func.value, ast.Name) and s.value.func.value.id == "self")][-256:]
+                    and isinstance(s.value.func.value, ast.Name) and s.value.func.value.id == "self")]
+                # Later assertions in a loop may have run on an earlier iteration.
+                in_loop = any(isinstance(n, (ast.For, ast.AsyncFor, ast.While))
+                    and n.lineno <= site["line"] <= n.end_lineno for n in ast.walk(fn))
+                result[name] = {
+                    "completed": [s.lineno for s in assertions if s.end_lineno < site["line"]][-256:],
+                    "stoppedBefore": [] if in_loop else [s.lineno for s in assertions if s.lineno > site["line"]],
+                }
 print(json.dumps(result))
 `
 
@@ -50,7 +57,9 @@ export async function checkedUnitLocations(stage: string, root: string, command:
   const rows = await inspectPython(inspect, {source: caller.content, locations})
   for (const [name, location] of Object.entries(locations)) {
     // The command and caller were verified even when the AST proves no completed assertions.
-    location.progress = { command, callerHash: pins[file], completed: Array.isArray(rows?.[name]) ? rows[name] : [] }
+    const row = rows?.[name]
+    location.progress = { command, callerHash: pins[file], completed: row?.completed ?? [] }
+    if (row?.stoppedBefore.length) location.progress.stoppedBefore = row.stoppedBefore
   }
   return locations
 }

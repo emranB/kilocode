@@ -3573,7 +3573,7 @@ export const layer = Layer.effect(
               const content = offer.contents[best.index]
               const advanced = lostPublicAssertions(best.original.unit?.locations, offer.proof.locations)
               const result = best.original.exit === 0 && best.supplemental ? best.supplemental : best.original
-              const diagnostic = (advanced.length ? "This disposable candidate completed the previously failing public assertion at " + advanced.join(", ") :
+              const diagnostic = (advanced.length ? "This disposable candidate completed additional public assertions at " + advanced.join(", ") :
                 "This disposable candidate improved the checked outcomes") + ". Its verification still failed: " + candidateDiagnostic(ctx.directory, result)
               drafts.remember(draftScope(offer.file, offer.sha, offer.tree), receipt.id, diagnostic,
                 [{label: "checked candidate " + (best.index + 1), text: content, postimage: content}])
@@ -3736,7 +3736,7 @@ export const layer = Layer.effect(
                           const difference = prior && lost ? yield* snapshots.diffFull(prior.tree,after) : []
                           const isolated = difference.length === 1 && typeof difference[0].file === "string" && path.resolve(ctx.worktree,difference[0].file) === file
                           if (prior && lost && isolated && candidate.content !== prior.source) {
-                            const regression = lostComparison ?? (lostSteps.length ? "Previously completed public assertions now fail: " + lostSteps.join(", ") : lostAssertion ? "An original public test that previously reached an assertion now exits earlier with an error." : lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
+                            const regression = lostComparison ?? (lostSteps.length ? "Public assertions that no longer complete: " + lostSteps.join(", ") : lostAssertion ? "An original public test that previously reached an assertion now exits earlier with an error." : lostSupplement ? "Previously verified published outcomes: " + prior.supplemental?.join(", ") + ". Currently verified: " + supplemental?.join(", ") + "." : prior.baselinePassed ? "The previous source passed the full registered check and reached supplemental verification. The new implementation fails the original command." :
                               failedCases ? "Previously failing: " + prior.cases?.join(", ") + ". Currently failing: " + failedCases.join(", ") :
                               "The previous implementation reached a public runtime assertion. This change failed to compile.")
                             rejectedSources.restored(checkedSourceKey(prior.tree, file, prior.sha), prior.source, candidate.content, regression, checkDiagnostic) // kilocode_change
@@ -3749,7 +3749,7 @@ export const layer = Layer.effect(
                             actionRetry = "Restore the checked source before applying another repair. " + regression
                           } else if (!lost && (baselinePassed || phase === "runtime" || failedCases)) {
                             if (gainedSteps.length) {
-                              checkDiagnostic += "\nOn this checked source the previously failing public assertion completed at " + gainedSteps.join(", ") +
+                              checkDiagnostic += "\nAdditional public assertions completed at " + gainedSteps.join(", ") +
                                 ". The registered command still failed later. Preserve the completed assertions during repair."
                             }
                             bestPublic.set(file,{cases:failedCases,locations,cComparisons,runtime:phase === "runtime",baselinePassed,supplemental,source:candidate.content,sha:candidate.file.sha,tree:after})
