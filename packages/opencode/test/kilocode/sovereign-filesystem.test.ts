@@ -207,6 +207,39 @@ test.if(process.platform === "linux")(
   },
 )
 
+test.if(process.platform === "linux")("a bulk alias rename cannot introduce a duplicate module binding", async () => {
+  await using box = await fixture()
+  const target = path.join(box.root, "meter.mjs")
+  const source = 'import { measure as sample } from "./sensor.mjs"\nexport function measure() { return sample() }\n'
+  const collision = source.replaceAll("sample", "measure")
+  const approvals: string[] = []
+  const options = {
+    ask: (request: Parameters<Tool.Context["ask"]>[0]) => Effect.sync(() => { approvals.push(request.permission) }),
+  }
+  const edit = (oldString: string, newString: string) =>
+    invoke(box.root, "Update meter.mjs", target, options, "edit", { oldString, newString, replaceAll: true })
+  await writeFile(target, source)
+  await rejects(edit("sample", "measure"), /Identifier 'measure' has already been declared/)
+  const write = (content: string) => invoke(box.root, "Write file meter.mjs", target, options, "write", { content })
+  await rejects(write(collision), /already been declared/)
+  expect(await readFile(target, "utf8")).toBe(source)
+  expect(approvals).toEqual([])
+  await edit("sample", "readSensor")
+  expect(approvals).toEqual(["edit"])
+  expect(await readFile(target, "utf8")).toBe(source.replaceAll("sample", "readSensor"))
+  await writeFile(target, collision)
+  await write(source)
+  expect(await readFile(target, "utf8")).toBe(source)
+})
+
+test("duplicate bindings follow the JavaScript scope rules", () => {
+  const before = "var amount = 1"
+  expect(() => checkSyntax("meter.cjs", before, before + "; var amount")).not.toThrow()
+  expect(() => checkSyntax("meter.mjs", before, before + "; { const amount = 2 }")).not.toThrow()
+  const view = "export const view = <p />"
+  expect(() => checkSyntax("meter.jsx", view, "const view = 1; " + view)).toThrow(/already been declared/)
+})
+
 test.if(process.platform === "linux")("checked C writes and partial edits preserve a parseable source on a stray closing brace", async () => {
   await using box = await fixture()
   const target = path.join(box.root, "scale.c")

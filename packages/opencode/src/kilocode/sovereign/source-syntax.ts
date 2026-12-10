@@ -43,7 +43,8 @@ export function checkSyntax(file: string, before: string, after: string) {
   const fault = inspect(after)
   if (!fault) return
   const jsx = "syntaxPlugin" in fault && fault.syntaxPlugin === "jsx"
-  if (!jsx) {
+  const duplicateBinding = ext !== ".tsx" && "reasonCode" in fault && fault.reasonCode === "VarRedeclaration"
+  if (!jsx && !duplicateBinding) {
     if (ext === ".jsx" || ext === ".tsx" || !("reasonCode" in fault) || typeof fault.reasonCode !== "string") return
     // A new language feature may require a project-specific parser. Only block
     // structural errors such as a stray delimiter or a keyword in the wrong scope.
@@ -58,10 +59,9 @@ export function checkSyntax(file: string, before: string, after: string) {
   }
   if (inspect(before)) return
   const scope = jsx ? "JSX" : "JavaScript"
-  const advice = jsx
-    ? "Check the selected source and preserve surrounding tags."
-    : "Check the enclosing function and matching delimiters."
-  throw new Error(
-    `Proposed change would break ${scope} in ${file}: ${fault.message} The file was not changed. ${advice} To replace one line, use the same startLine and endLine.`,
-  )
+  const advice = duplicateBinding
+    ? "Keep declarations in the same scope distinct."
+    : (jsx ? "Check the selected source and preserve surrounding tags." : "Check the enclosing function and matching delimiters.") +
+      " To replace one line, use the same startLine and endLine."
+  throw new Error(`Proposed change would break ${scope} in ${file}: ${fault.message} The file was not changed. ${advice}`)
 }
