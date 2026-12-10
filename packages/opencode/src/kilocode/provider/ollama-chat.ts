@@ -139,7 +139,10 @@ export async function ollamaChat(
     } catch {
       /* plain-text proxy response */
     }
-    const overflow = code === "context_length_exceeded" || /exceeds the available context size/i.test(message)
+    const overflow = code === "context_length_exceeded" || (response.status === 400 && typeof message === "string" && (
+      /exceeds the available context size/i.test(message) ||
+      /^the prompt is longer than the context length currently available to the model(?:[.;,]|$)/i.test(message.trim())
+    ))
     return Response.json(
       { error: { message, code: overflow ? "context_length_exceeded" : code } },
       {

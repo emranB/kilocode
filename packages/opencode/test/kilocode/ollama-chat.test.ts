@@ -172,6 +172,19 @@ test("returns the measured runner overflow and rejects an interrupted stream", a
   await expect(cut.text()).rejects.toThrow("before reporting completion")
 })
 
+test("classifies native runner errors by their reported cause", async () => {
+  const message = "the prompt is longer than the context length currently available to the model; shorten the prompt"
+  const malformed = "invalid tool schema: " + message
+  for (const [status, detail, expected] of [
+    [400, message, 413], [400, malformed, 400], [400, "invalid tool arguments", 400], [403, message, 403],
+  ] as const) {
+    const response = await ollamaChat(async () => Response.json({error: {message: detail}}, {status}),
+      endpoint, {body: JSON.stringify({model: "local", messages: [], stream: true})}, 4096, 100)
+    expect(response.status).toBe(expected)
+    expect(await response.json()).toEqual({error: {message: detail, ...(expected === 413 ? {code: "context_length_exceeded"} : {})}})
+  }
+})
+
 for (const stream of [true, false]) {
   test(`length resumes at the cursor as a single response (stream=${stream})`, async () => {
     const signal = new AbortController().signal
