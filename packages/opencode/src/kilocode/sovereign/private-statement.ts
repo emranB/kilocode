@@ -23,6 +23,18 @@ export type PrivateStatement = Owner & {
   importAt: number
 }
 
+export function lostObservedRole(previous: Facts, next: Facts) {
+  const before = previous.locator
+  const after = next.locator
+  const caller = previous.progress
+  if (!before || !after || !caller || caller.file !== next.progress?.file || caller.scope !== next.progress.scope) return
+  if (!previous.sites.some(site => next.sites.some(current =>
+    site.file === caller.file && current.file === site.file && current.line === site.line && current.text === site.text))) return
+  if (before.required.role !== after.required.role || before.required.name !== after.required.name ||
+    before.required.exact !== after.required.exact || before.reportedWithRole !== 1 || after.reportedWithRole !== 0) return
+  return "the same public locator previously observed a control with the required role and now observes none"
+}
+
 export function statementScope(command: string, target: PrivateStatement) {
   return JSON.stringify([command, target.file, target.name, target.signature])
 }

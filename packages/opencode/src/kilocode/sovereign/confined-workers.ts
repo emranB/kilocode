@@ -9,7 +9,7 @@ import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput } from "./immutable-inputs"
 import { browserParserFailure } from "./check-contract"
-import { applyPrivateStatement, canWidenStatement, checkedRegression, privateStatement, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, privateStatement, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
@@ -181,6 +181,8 @@ function lostCheckProgress(
       ":" +
       browserFault.line
     )
+  const lostControl = lostObservedRole(previous.contract, next.contract)
+  if (lostControl) return lostControl
   const parserFailure = (check: FailedCheck) => Boolean(check.contract?.parser || check.contract?.endOfInput)
   if (
     parserFailure(next) &&

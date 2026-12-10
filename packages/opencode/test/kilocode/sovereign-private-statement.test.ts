@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { applyPrivateStatement, canWidenStatement, checkedRegression, privateStatement, statementRejection, statementScope } from "@/kilocode/sovereign/private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, privateStatement, statementRejection, statementScope } from "@/kilocode/sovereign/private-statement"
 import { ownedIntegrationFailure } from "@/kilocode/sovereign/integration-observation"
 
 test("a checked unresolved builtin call binds the enclosing statement, preserves adjacent work, and accepts a model-written replacement", () => {
@@ -127,4 +127,20 @@ test("a failed local repair can select another checked source location once per 
   expect(canWidenStatement("parser", moved, scope, false)).toBe(false)
   expect(canWidenStatement("public source selection", statementScope("node other.mjs", target), scope, false)).toBe(false)
   expect(canWidenStatement("public source selection", undefined, undefined, false)).toBe(false)
+})
+
+test("a public locator retains the observed role when its accessible name still fails", () => {
+  const required = { role: "combobox", name: "Region", exact: true }
+  const before = {
+    failure: "locator timeout",
+    sites: [{ file: "forms.cjs", line: 8, text: "await picker.waitFor()" }],
+    progress: { file: "forms.cjs", scope: "same public function", steps: [] },
+    locator: { required, reportedWithRole: 1, reportedWithExactName: 0, reportedNames: [""] },
+  }
+  const after = { ...before, locator: { ...before.locator, reportedWithRole: 0, reportedNames: [] } }
+  expect(lostObservedRole(before, after)).toContain("required role")
+  expect(lostObservedRole(before, { ...after, sites: [] })).toBeUndefined()
+  expect(lostObservedRole(before, { ...after, locator: { ...after.locator, required: { ...required, role: "listbox" } } })).toBeUndefined()
+  expect(lostObservedRole(before, { ...after, progress: { ...after.progress, scope: "another call" } })).toBeUndefined()
+  expect(lostObservedRole(after, before)).toBeUndefined()
 })
