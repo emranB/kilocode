@@ -98,6 +98,7 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
   if (source.length > maximum / 2) return { observed: true } as const
   const sections: string[] = []
   const documents: Record<string,string> = {}
+  const callers: Record<string,string> = {}
   let remaining = maximum - Math.max(source.length, original?.length ?? 0)
   for (const [file, content] of sources) {
     if (file === target) continue
@@ -106,8 +107,9 @@ export function checkedRepairContext(root: string, target: string, parts: Messag
     remaining -= section.length
     sections.push(section)
     if (verified.has(file) && /\.(?:md|txt|rst)$/i.test(file)) documents[path.relative(root,file)] = content
+    if (verified.has(file) && file.endsWith(".py")) callers[path.relative(root,file)] = content
   }
-  return { observed: true, source, original, documents, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
+  return { observed: true, source, original, documents, callers, context: sections.join("\n\n"), content: sections.concat("Current file " + path.relative(root, target) + "\n" + source).join("\n\n") } as const
 }
 
 export function checkedProposalSchema(patch: boolean, anchors?: string[]): JSONSchema7 {

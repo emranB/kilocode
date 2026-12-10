@@ -10,6 +10,7 @@ import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
+import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
 import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
@@ -3116,7 +3117,13 @@ export const layer = Layer.effect(
                 repairScope.next(rewrite, proposedAnchors, !!(canCompare && nativeScope), diagnosisKey)
               const exactEdit = !!anchors || !!suggested || patchCurrent
               const comparison = canCompare && !!(anchors?.length || suggested?.length)
+              const pythonScope = comparison && !nativeScope
+                ? yield* Effect.promise(() => pythonBodyScope(path.relative(ctx.directory,rewrite), repairContext.original,
+                    current.content!, repairContext.callers, proof?.locations)) : undefined
               const bodyComparison = comparison ? nativeScope : undefined
+              const pythonInput = pythonScope && JSON.stringify({request:taskText, file:path.relative(ctx.directory,rewrite),
+                signature:pythonScope.signature, currentModule:current.content!, publicReferences:repairContext.context,
+                publicFailure:normalizedCheck, instruction:"A failing public assertion calls this unimplemented function. Provide up to three complete Python bodies for its existing signature. Start outer statements at column one. Include any imports or helper functions you need inside the body. Use the public requirements and observed calls. Each proposal is checked independently on a disposable copy."})
               const bodyInput = bodyComparison && JSON.stringify({request:taskText,
                 sourceFile:path.relative(ctx.directory,rewrite),earlierAssertions,requiredSignature:bodyComparison.signature,publicRequirements:repairContext.documents,publicApi:nativeApi,
                 publicFailure:normalizedCheck?.split("\n").slice(0,4).join("\n"),
@@ -3140,7 +3147,7 @@ export const layer = Layer.effect(
               completeCandidatePending = false
               checkedProposals.set(rewrite, attempt + 1)
               const existingDiagnosis = rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : ""
-              const proposalInput = bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + existingDiagnosis))
+              const proposalInput = pythonInput ?? bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + existingDiagnosis))
               const rangeGuidance = rejectedSource === rangeDeletionAdvice && !proposalInput.includes(rangeDeletionAdvice)
                 ? "\n" + rangeDeletionAdvice
                 : ""
@@ -3158,7 +3165,7 @@ export const layer = Layer.effect(
                   (observedReturn?.tree === checkedTree && observedReturn?.file === rewrite && observedReturn.sha === current.file.sha
                     ? "\nA confined replay of the original failed assertion at " + observedReturn.caller + ":" + observedReturn.assertion +
                       " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + " on source revision " + observedReturn.sha + "." : "")) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
-                scopedEditSchema: bodyComparison ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.repair.lines) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(exactEdit, anchors),
+                scopedEditSchema: bodyComparison || pythonScope ? {type:"object",additionalProperties:false,required:["bodies"],properties:{bodies:{type:"array",minItems:1,maxItems:3,uniqueItems:true,items:{type:"string",minLength:2,maxLength:16000}}}} : comparison ? alternativePatchSchema(anchors) : completeCandidate ? checkedProposalSchema(false) : draft ? draftCorrectionSchema(draft.repair.lines) : localRegions ? checkedRegionsSchema(lines.length) : checkedProposalSchema(exactEdit, anchors),
               })
               if (KiloSessionPromptQueue.hasFollowup(sessionID) || handle.message.error) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
@@ -3172,7 +3179,8 @@ export const layer = Layer.effect(
                   invalidSources.get(rewrite, current.file!.sha, content) ? "The native parser already rejected these bytes on the current file." :
                   failedProposals.has(JSON.stringify([checkedTree,rewrite,content])) ? "These exact bytes previously failed the public workflow on this snapshot." : undefined
                 const contents = answer !== "compact" && handle.message.finish === "stop" ?
-                  (bodyComparison ? (yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen))).filter(content => !previouslyRejected(content)) :
+                  (pythonScope ? (yield* Effect.promise(() => pythonBodyAlternatives(current.content!,pythonScope,visibleText(parts),seen))).filter(content => !previouslyRejected(content)) :
+                   bodyComparison ? (yield* Effect.promise(() => nativeBodyAlternatives(rewrite,current.content!,bodyComparison,visibleText(parts),seen))).filter(content => !previouslyRejected(content)) :
                     distinctPatches(visibleText(parts),current.content!,anchors,seen,reason => issues.push(reason),previouslyRejected)) : []
                 if (issues.length) editValidation = { file: rewrite, tree: proof.tree, hash: current.file.sha, reasons: issues }
                 for (const source of contents) seen.add(source)
