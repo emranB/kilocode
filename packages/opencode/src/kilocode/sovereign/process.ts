@@ -3,6 +3,7 @@ import { candidateDiagnostic, claimCandidateCheck, evaluateCandidateCheck, impro
 import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
 import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
+import { createHash } from "node:crypto"
 import { spawn } from "node:child_process"
 import { cp, open } from "node:fs/promises"
 import path from "node:path"
@@ -230,6 +231,7 @@ export async function run(
   }
   // A deadline can interrupt a passing or failing check before its final result.
   let cComparisons: CComparisonTrace | undefined
+  let replayText: string | undefined
   const saved = timeoutMs !== undefined ? undefined : await checkpoint?.(stage.handle.fd, result).catch(() => undefined)
   if (timeoutMs === undefined && exit && owned && publicInputs && request.op === "verify" && !request.instrumentation && !request.sqliteSchema) {
     const trace = await cAssertionTrace("/proc/self/fd/" + stage.handle.fd, dir.target,
@@ -238,6 +240,7 @@ export async function run(
         return run(dir, request, timeout, session, allowed, limit, undefined, undefined, undefined, stage)
       }).catch(() => undefined)
     if (trace) {
+      replayText = trace.observation
       result.output += "\n" + trace.text
       cComparisons = trace.comparisons
     }
@@ -247,7 +250,11 @@ export async function run(
     result.output +=
       "\nThis change regressed a previously checked source file. The earlier exact source is available for a separately approved restoration: " +
       saved.restoreChecked.filePath
-  return { ...result, ...saved, ...(cComparisons && { cComparisons }) }
+  // Hash the observed output before host receipt paths are appended or the prompt excerpt is clipped.
+  const observation = (request.op === "verify" || request.op === "bash") && createHash("sha256").update(JSON.stringify([
+    request, Object.entries(publicInputs ?? {}).sort(), exit, timeoutMs, byteLength, text, diagnostic, replayText, saved?.restoreChecked?.filePath,
+  ])).digest("hex")
+  return { ...result, ...saved, ...(observation && { publicObservation: observation }), ...(cComparisons && { cComparisons }) }
 }
 
 type BashParams = { command: string; candidateCheck?:string; workdir?: string; timeout?: number; checkOnly?: boolean; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
@@ -634,7 +641,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
           await handle.writeFile(notice + "\n")
           cancelled.throwIfAborted()
           return {exit: 124, timedOut: true, timeoutMs: timeout, outputPath: artifact.file, truncated: false,
-            byteLength: Buffer.byteLength(notice) + 1, returnedLines: 1, output: notice + "\nFull output saved to: " + artifact.file}
+            publicObservation: notice, byteLength: Buffer.byteLength(notice) + 1, returnedLines: 1, output: notice + "\nFull output saved to: " + artifact.file}
         }
       })
       return {

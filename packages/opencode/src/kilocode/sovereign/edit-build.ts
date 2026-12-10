@@ -859,6 +859,33 @@ export function changedPublicStatements(current: string, alternative: string) {
   return {line:start+1,current:old.slice(start,a).join("\n").slice(0,1200),alternative:next.slice(start,b).join("\n").slice(0,1200)}
 }
 
+// The rolled-back edit and the latest proposal describe different events on the same base.
+export function rejectedRepairs() {
+  const latest = new Map<string, string>()
+  const rollback = new Map<string, string>()
+  return {
+    set(key: string, reason: string) { latest.set(key, reason) },
+    restored(key: string, before: string, after: string, regression: string, diagnostic: string) {
+      latest.set(key, regression)
+      rollback.set(key, JSON.stringify({rejectedChange: changedPublicStatements(before, after), regression,
+        diagnostic: diagnostic.slice(-1200)}))
+    },
+    get(key: string) {
+      return latest.get(key)
+    },
+    messages(root: string, key: string | undefined, input: string) {
+      const previous = key && rollback.get(key)
+      if (key && previous) {
+        const recent = latest.get(key)
+        if (recent && !input.includes(recent) && !input.includes(JSON.stringify(recent))) input += "\n" + recent
+        input += "\n" + previous
+      }
+      return [{role: "user" as const, content: publicCheckText(root, input) +
+        "\nReturn only the requested JSON object. The host will request approval before applying the proposal."}]
+    },
+  }
+}
+
 export function universalValidation(reference: string | undefined) {
   const quote = reference?.match(/\bif any [^.\n]{1,100}?\b(?:is|are) invalid\b[^.\n]{0,160}/i)?.[0]
   if (quote) return {requirement:quote,examples:["a single invalid item","an invalid item among valid items","all items invalid"]}
