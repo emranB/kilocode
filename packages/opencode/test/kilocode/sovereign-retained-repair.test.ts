@@ -99,6 +99,11 @@ test
     "equivalent edit outcomes",
     "varying runtime messages",
     "passing subtests from a direct Node script",
+    "more reported passes at the same protected assertion",
+    "all-pass TAP summary from a failing application",
+    "conflicting TAP slots from a failing application",
+    "whole-file retry loses a subtest after a long comment",
+    "seven protected public assertions",
     "replayed passing TAP record",
     "passing TAP record outside the plan",
     "numbered diagnostics without a TAP plan",
@@ -128,7 +133,12 @@ test
   const unplanned = scenario === "numbered diagnostics without a TAP plan"
   const extraRecord = unplanned ? "ok 2 - loaded" :
     scenario === "passing TAP record outside the plan" ? "ok 3 - sample" : replayed ? "ok 1 - available" : undefined
-  const directScript = !!extraRecord || duplicate || renamed || shortened || longComment || scenario === "passing subtests from a direct Node script"
+  const conflicting = scenario === "conflicting TAP slots from a failing application"
+  const fabricated = conflicting || scenario === "all-pass TAP summary from a failing application"
+  const lateLoss = scenario === "whole-file retry loses a subtest after a long comment"
+  const stages = scenario === "seven protected public assertions"
+  const stalledAssertion = scenario === "more reported passes at the same protected assertion"
+  const directScript = stalledAssertion || fabricated || stages || !!extraRecord || duplicate || renamed || shortened || longComment || scenario === "passing subtests from a direct Node script"
   const expression = scenario === "whole-file repair after a rejected expression"
   const twoFiles = expression || scenario === "independent retry changes one of two files"
   const checkedFile = expression ? "caption.mjs" : "level.mjs"
@@ -137,8 +147,29 @@ test
   const draftLabel = 'export const label = "draft"\n'
   const checkFile = expression ? "caption-check.mjs" : directScript ? "checks.cjs" : "level-check.mjs"
   const levelCommand = directScript || expression ? ["node", checkFile] : ["node", "--test", checkFile]
-  const checkSource = expression ? captionCheck : shortened || longComment ? [
+  const measured = duplicate || longComment || scenario === "passing subtests from a direct Node script"
+  // Report the actual assertion site before any long application diagnostics.
+  const assertions = measured || stalledAssertion ? [
+    '  const assert = require("node:assert/strict")',
+    '  try {',
+    ...(stalledAssertion ? [] : ['    assert.ok(level >= 1)']),
+    '    assert.ok(level >= 2)',
+    '  } catch (error) { console.error(error); process.exitCode = 1 }',
+  ] : []
+  const checkSource = fabricated ? 'import("./level.mjs").then(() => { process.exitCode = 1 })' :
+    stages ? [
+      'const assert = require("node:assert/strict")',
+      'import("./level.mjs").then(({ level }) => {',
+      ...Array.from({ length: 8 }, (_, i) => '  assert.ok(level >= ' + (i + 1) + ')'),
+      '})',
+    ].join("\n") : lateLoss ? [
+      'console.log("# " + ".".repeat(6000))',
+      publicCheck,
+      'test("retained reading", () => assert.ok(level <= 2))',
+      'test("extended reading", () => assert.ok(level >= 4))',
+    ].join("\n") : expression ? captionCheck : shortened || longComment ? [
     'import("./level.mjs").then(({ level }) => {',
+    ...assertions,
     '  console.log("TAP version 13\\n1..3\\nok 1 - available")',
     `  console.log("# " + "x".repeat(${shortened ? "level === 0 ? 65536 : 8" : "65536"}))`,
     `  console.log((${shortened ? '"ok"' : 'level >= 1 ? "ok" : "not ok"'}) + " 2 - intermediate")`,
@@ -165,6 +196,7 @@ test
     '})',
   ].join("\n") : directScript ? [
     'import("./level.mjs").then(({ level }) => {',
+    ...assertions,
     '  console.log("TAP version 13\\n1..3")',
     `  for (const [i, label] of ["available", "${duplicate ? "available" : "intermediate"}", "complete"].entries()) {`,
     '    console.log((level >= i ? "ok " : "not ok ") + (i + 1) + " - " + label)',
@@ -172,9 +204,16 @@ test
     '  }',
     '})',
   ].join("\n") : publicCheck
+  const implementation = (level: number) => {
+    if (!fabricated) return source(level)
+    const report = level === 0 ? ["1..2", "ok 1 - open", "not ok 2 - finish", "# fail 1"] :
+      ["1..5", "ok 1 - open", ...(conflicting ? ["not ok 2 - stale"] : []),
+        "ok 2 - finish", "ok 3 - read", "ok 4 - write", "ok 5 - close", "# pass 5", "# fail 0"]
+    return source(level) + "console.log(" + JSON.stringify(report.join("\n")) + ")\n"
+  }
   const revision = (level: number | string, label?: string) =>
     createHash("sha256")
-      .update(JSON.stringify({ [checkedFile]: typeof level === "string" ? level : source(level), ...(label && { [sibling]: label }), [checkFile]: checkSource }))
+      .update(JSON.stringify({ [checkedFile]: typeof level === "string" ? level : implementation(level), ...(label && { [sibling]: label }), [checkFile]: checkSource }))
       .digest("hex")
   const plan: WorkerPlan = {
     branches: [
@@ -240,7 +279,7 @@ test
 
   using checkpoint = spyOn(checkpoints, "applyCheckpoint").mockImplementation(
     async (root, fd, entries, outputs, check, signal) => {
-      if (!privateRepair && !twoFiles) {
+      if (!privateRepair && !twoFiles && !stages) {
         expect(check).toBe(true)
         expect(Object.keys(outputs)).toEqual([])
         return
@@ -267,6 +306,7 @@ test
   )
 
   let promoted = false
+  let stage = 1
   let resumed = false
   const refusal = pageRefusals.get(scenario)
   let refusedReads = 0
@@ -322,11 +362,13 @@ test
           else if (resumed && scenario !== "last scheduled rejection") next = captures.length === 1 ? 1 : 0
           if (!resumed && scenario === "repeated rejected edit" && payload.model === "large") next = 1
           if (directScript) next = resumed ? 1 : 0
+          if (stages) next = stage
+          if (lateLoss) next = kind === "independent" ? 4 : 2
           if (["promoted continuation", "different draft author", "equal promoted progress"].includes(scenario)) {
             if (promoted) next = scenario === "equal promoted progress" ? 2 : 0
             else next = (payload.model === "large") === (scenario !== "different draft author") ? 2 : -1
           }
-          let content = file === checkedFile ? source(next) : "export const ready = true"
+          let content = file === checkedFile ? implementation(next) : "export const ready = true"
           if (expression && file === checkedFile) content = req.operation === "retained-file-repair" ? captionFix : captionDraft
           // A fresh spelling at the same anchor still gets verified. It produces the same public loss.
           if (resumed && scenario === "equivalent edit outcomes" && kind === "proposal")
@@ -452,6 +494,27 @@ test
           expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
           return
         }
+        if (stages) {
+          let result = first
+          const seen = new Set<string>()
+          for (stage = 1; stage <= 7; stage++) {
+            if (stage > 1) result = await Effect.runPromise(resume())
+            expect(result.metadata.parallel.checkpoint).toBe(first.metadata.parallel.checkpoint)
+            expect(result.metadata.parallel.resumable).toBe(true)
+            const rows = (await readFile(result.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+            const check = rows.find(row => row.phase === "branch-check" && row.candidate === revision(stage))
+            const progress = check.contract.progress
+            expect(progress.steps.map((s: { text: string }) => s.text)).toEqual(
+              Array.from({ length: stage }, (_, i) => "assert.ok(level >= " + (i + 1) + ")"))
+            const mark = JSON.stringify(["level", levelCommand.join(" "), checkFile, progress.scope, progress.steps.at(-1).id])
+            expect(rows.find(row => row.phase === "continuation-evidence").newlyPassed).toContain(mark)
+            seen.add(mark)
+          }
+          expect(seen.size).toBe(7)
+          expect((await Effect.runPromise(resume())).metadata.parallel.status).toBe("passed")
+          expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(source(8))
+          return
+        }
         const last = await Effect.runPromise(resume())
         expect(captures.every((r) => r.file === checkedFile)).toBe(true)
         const events = (await readFile(last.metadata.parallel.receipt, "utf8"))
@@ -529,7 +592,31 @@ test
           expect(await readFile(path.join(project.root, sibling), "utf8")).toBe(draftLabel)
           return
         }
-        if (renamed || shortened || extraRecord) {
+        if (lateLoss) {
+          const dispatch = events.find(row => row.purpose === "independent-proposal")
+          expect(dispatch.candidate).toBe(revision(starter))
+          const check = events.find(row => row.phase === "branch-check" && row.candidate === revision(4))
+          expect(check.diagnostic).not.toContain("retained reading")
+          const initial = (await readFile(first.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+          const retained = initial.find(row => row.phase === "branch-check" && row.candidate === revision(2))
+          const baseline = (await readFile(retained.outputPath, "utf8")).split("\n")
+          const retry = (await readFile(check.outputPath, "utf8")).split("\n")
+          for (const [before, after] of [
+            ["not ok 2 - stages", "ok 2 - stages"],
+            ["ok 3 - retained reading", "not ok 3 - retained reading"],
+            ["not ok 4 - extended reading", "ok 4 - extended reading"],
+          ]) {
+            expect(baseline).toContain(before)
+            expect(retry).toContain(after)
+          }
+          const rejection = events.find(row => row.phase === "retained-progress" && row.rejected === revision(4))
+          expect(rejection?.retained).toBe(revision(2))
+          expect(rejection.reason).toContain("retained reading")
+          expect(events.find(row => row.phase === "retained-draft" && row.branch === "level").candidate).toBe(revision(2))
+          expect(last.metadata.parallel.resumable).toBe(false)
+          return
+        }
+        if (stalledAssertion || fabricated || renamed || shortened || extraRecord) {
           const progress = events.find(row => row.phase === "continuation-evidence")
           expect(last.metadata.parallel.checkpoint).toBe(first.metadata.parallel.checkpoint)
           expect(events.some(row => row.phase === "branch-check" && row.candidate === revision(1))).toBe(true)
@@ -541,17 +628,28 @@ test
             expect(after.diagnostic).toContain("ok 2 - intermediate")
             expect(await readFile(before.outputPath, "utf8")).toContain("\nok 2 - intermediate\n")
           }
+          if (stalledAssertion) {
+            const before = initial.find(row => row.phase === "branch-check" && row.candidate === revision(0))
+            const after = events.find(row => row.phase === "branch-check" && row.candidate === revision(1))
+            expect(before.diagnostic.split("\n")).toContain("not ok 2 - intermediate")
+            expect(after.diagnostic.split("\n")).toContain("ok 2 - intermediate")
+            expect(after.contract.sites).toEqual(before.contract.sites)
+            expect(after.contract.progress.steps).toEqual([])
+          }
+          if (fabricated) {
+            const check = events.find(row => row.phase === "branch-check" && row.candidate === revision(1))
+            expect(check.exit).toBe(1)
+            expect(check.contract).toBeUndefined()
+            expect(check.diagnostic).toContain("# pass 5\n# fail 0")
+          }
           if (extraRecord) {
             const before = initial.find(row => row.phase === "branch-check" && row.candidate === revision(0))
             const after = events.find(row => row.phase === "branch-check" && row.candidate === revision(1))
             const output = await readFile(before.outputPath, "utf8")
             expect(await readFile(after.outputPath, "utf8")).toBe(output + extraRecord + "\n")
-            expect(before.passingSubtests).toBe(unplanned ? 0 : 1)
-            expect(after.passingSubtests).toBe(unplanned ? 0 : 1)
           }
           const initialMarks = initial.find(row => row.phase === "continuation-evidence").newlyPassed
-          if (unplanned) expect(initialMarks).toEqual([JSON.stringify(["ready", "verified"])])
-          else expect(initialMarks).toContain(JSON.stringify(["level", "node checks.cjs", "passing subtests", extraRecord ? 1 : 2]))
+          expect(initialMarks).toEqual([JSON.stringify(["ready", "verified"])])
           expect(progress.newlyPassed).toEqual([])
           expect(last.metadata.parallel.resumable).toBe(false)
           const dispatched = captures.length
@@ -564,9 +662,10 @@ test
           expect(last.metadata.parallel.status).toBe("branch-failed")
           expect(last.metadata.parallel.resumable).toBe(true)
           const progress = events.find(row => row.phase === "continuation-evidence")
-          expect(progress.newlyPassed.map((mark: string) => JSON.parse(mark))).toEqual([
-            ["level", "node checks.cjs", "passing subtests", 2],
-          ])
+          const check = events.find(row => row.phase === "branch-check" && row.candidate === revision(1))
+          const reached = check.contract.progress
+          expect(reached.steps.map((step: { text: string }) => step.text)).toEqual(["assert.ok(level >= 1)"])
+          expect(progress.newlyPassed).toEqual([JSON.stringify(["level", "node checks.cjs", checkFile, reached.scope, reached.steps[0].id])])
           const stalled = await Effect.runPromise(resume())
           expect(stalled.metadata.parallel.receipt).not.toBe(last.metadata.parallel.receipt)
           expect(stalled.metadata.parallel.checkpoint).toBe(last.metadata.parallel.checkpoint)

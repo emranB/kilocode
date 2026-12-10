@@ -17,33 +17,24 @@ async function artifact(content: string | Buffer) {
 const allow = async () => {}
 const signal = new AbortController().signal
 
-test("sealed TAP counts survive split records and exclude complete skip and todo directives", async () => {
-  // End successive blocks inside a result number, a directive, and a longer label word.
-  const first = "1..123\n#".padEnd(8192 - "\nok 12".length, ".") + "\nok 12"
-  const skipped = "3 - repeated\r\nok 2 - deferred #".padEnd(8192 - 2, " ") + "sK"
-  const todo = "iP later\nok 3 - deferred # TODO\nok 4 - repeated".padEnd(8192 - 7, ".") + " # skip"
-  await using saved = await artifact(first + skipped + todo + "per\n  ok 5 - nested\nnot ok 6 - failed\nok 7")
-  expect(saved.row[checkOutputSeal].passingSubtests).toBe(3)
+test("sealed output retains named results across blocks and ignores partial diagnostic lines", async () => {
+  const first = "#".padEnd(8192 - "\nnot ok 12".length, ".") + "\nnot ok 12"
+  const second = "3 - alignment\r\nok 4 - aligned\n#".padEnd(8192, ".")
+  await using saved = await artifact(first + second + "ok 8 - inside a comment\nok 9 - final")
+  expect([...saved.row[checkOutputSeal].subtests]).toEqual([
+    ["alignment", false], ["aligned", true], ["final", true],
+  ])
 })
 
-test("sealed TAP counts identify a split ordinal across repeated and relabeled records", async () => {
-  const prefix = "1..124\n#".padEnd(8192 - "\nok 12".length, ".") + "\nok 12"
-  await using saved = await artifact(prefix + "3 - sample\nok 123 - sample\nok 123 - renamed\nok 124 - sample")
-  expect(saved.row[checkOutputSeal].passingSubtests).toBe(2)
-})
-
-test("a trailing top-level TAP plan bounds the count across a block boundary", async () => {
-  const results = "ok 1 - sample\nnot ok 2 - failed\nok 3 - outside\n    1..0\n#"
-  const prefix = results.padEnd(8192 - "\n1..".length, ".")
-  await using saved = await artifact(prefix + "\n1..2\r\n")
-  expect(saved.row[checkOutputSeal].passingSubtests).toBe(1)
-})
-
-test("a repeated TAP slot with a failure, skip or todo cannot contribute a pass", async () => {
+test("duplicate, conflicting, skipped and nested labels cannot identify a lost subtest", async () => {
   await using saved = await artifact([
-    "1..4", "ok 1", "not ok 2", "ok 2", "ok 3", "ok 3 # SKIP", "ok 4 # TODO", "ok 4",
+    "ok 1 - same", "ok 2 - same", "not ok 3 - mixed", "ok 3 - mixed",
+    "ok 4 - deferred # SKIP later", "not ok 5 - pending # TODO",
+    "    ok 1 - nested", "not ok 6 - changed", "1..6",
   ].join("\n"))
-  expect(saved.row[checkOutputSeal].passingSubtests).toBe(1)
+  expect([...saved.row[checkOutputSeal].subtests]).toEqual([
+    ["same", null], ["mixed", null], ["changed", false],
+  ])
 })
 
 test("check pages reconstruct a long UTF-8 receipt through EOF with the rejected revision on every page", async () => {

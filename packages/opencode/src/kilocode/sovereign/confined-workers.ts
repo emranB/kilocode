@@ -1,5 +1,5 @@
 import { draftPage, type PrivateDraftRequest } from "./worker-scope"
-import { checkDescription, checkOutputSeal, RepeatedCheckPage, failureExcerpt, workerCheckPages, type WorkerCheckReceipt } from "./worker-check-evidence"
+import { checkDescription, checkOutputSeal, RepeatedCheckPage, failureExcerpt, reportedSubtests, workerCheckPages, type WorkerCheckReceipt } from "./worker-check-evidence"
 import { createHash, randomUUID } from "node:crypto"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -60,7 +60,7 @@ type ApplicationCheck = {
 type FailedCheck = {
   snapshot: string
   command: string
-  passingSubtests?: number
+  [checkOutputSeal]?: WorkerCheckReceipt[typeof checkOutputSeal]
   diagnostic: string
   excerpt?: string
   receipt?: string
@@ -221,14 +221,17 @@ function testNames(diagnostic: string, passing: boolean) {
     .filter((name): name is string => name !== undefined && !/\s#\s*(?:skip|todo)\b/i.test(name))
 }
 
-// A duplicated name, a skip, or a name observed with both outcomes cannot
-// establish that the same public subtest changed result between revisions.
-function lostSubtest(previous: string, next: string) {
-  const passed = testNames(previous, true)
-  const failed = testNames(next, false)
-  const ambiguous = new Set([...testNames(previous, false), ...testNames(next, true)])
-  return failed.find(name => !ambiguous.has(name) && passed.includes(name) &&
-    passed.indexOf(name) === passed.lastIndexOf(name) && failed.indexOf(name) === failed.lastIndexOf(name))
+function subtests(check: FailedCheck) {
+  return check[checkOutputSeal]?.subtests ?? reportedSubtests(check.diagnostic)
+}
+
+// A recovered named failure can guide bounded repair of a checked draft.
+// Require a failure located in the registered test itself before using its label.
+function recoveredSubtest(before: FailedCheck, after: FailedCheck, args: readonly string[] | undefined) {
+  const name = before.contract?.requirement
+  return before.command === after.command && args?.[1] === "--test" && !!name &&
+    before.contract?.sites.some(site => site.file === args[2]) &&
+    subtests(before).get(name) === false && subtests(after).get(name) === true
 }
 
 function publicAdvance(previous: FailedCheck, next: FailedCheck, writable: readonly string[]) {
@@ -282,7 +285,7 @@ function previousApplicationCheck(
     return { candidate: previous.snapshot, command: previous.command, failure: before.failure, runtime, writeErrors }
 }
 
-function lostCheckProgress(
+function lostSourceProgress(
   previous: FailedCheck,
   next: FailedCheck,
   commands: readonly (readonly string[])[],
@@ -296,10 +299,6 @@ function lostCheckProgress(
   if (before !== after) return
   if (publicAdvance(previous, next, writable) < 0)
     return "the same public check failed before a previously completed awaited operation or assertion"
-  if (commands[after].includes("--test")) {
-    const lost = lostSubtest(previous.diagnostic, next.diagnostic)
-    if (lost) return "a previously passing public subtest now fails: " + lost
-  }
   if (!previous.contract || !next.contract) return
   const browserFault = browserParserFailure(next.contract.page)
   if (previous.contract.page && !browserParserFailure(previous.contract.page) && browserFault)
@@ -322,6 +321,15 @@ function lostCheckProgress(
     return "a runnable candidate was replaced by a source parser failure"
 }
 
+function lostCheckProgress(previous: FailedCheck, next: FailedCheck, commands: readonly (readonly string[])[], writable: readonly string[]) {
+  if (previous.command === next.command) {
+    const after = subtests(next)
+    for (const [name, passed] of subtests(previous))
+      if (passed === true && after.get(name) === false) return "a previously passing public subtest now fails: " + name
+  }
+  return lostSourceProgress(previous, next, commands, writable)
+}
+
 function advancedCheck(
   previous: FailedCheck,
   next: FailedCheck,
@@ -330,18 +338,15 @@ function advancedCheck(
 ) {
   const order = commands.map((args) => args.join(" "))
   if (previous.command !== next.command) return order.indexOf(next.command) > order.indexOf(previous.command)
-  if (publicAdvance(previous, next, writable) > 0) return true
-  if (clearedRuntime(previous, next, writable).length) return true
-  if (previous.passingSubtests === undefined || next.passingSubtests === undefined ||
-      next.passingSubtests <= previous.passingSubtests) return false
-  const before = new Set(testNames(previous.diagnostic, true))
-  const after = new Set(testNames(next.diagnostic, true))
-  return [...before].every(name => after.has(name))
+  // A failing process controls its TAP output. Only source-bound check evidence
+  // or completing a registered command can advance a whole-file proposal.
+  return publicAdvance(previous, next, writable) > 0 || clearedRuntime(previous, next, writable).length > 0
 }
 
 function strongerCheck(before: FailedCheck, after: FailedCheck, commands: readonly (readonly string[])[], writable: readonly string[]) {
   return !lostCheckProgress(before, after, commands, writable) &&
-    (advancedCheck(before, after, commands, writable) || !!lostCheckProgress(after, before, commands, writable))
+    (advancedCheck(before, after, commands, writable) || !!lostSourceProgress(after, before, commands, writable) ||
+      recoveredSubtest(before, after, commands.find(args => args.join(" ") === before.command)))
 }
 
 function rejectedChanges(files: Record<string, string | null>, proposal: { path: string; content: string }[], check: FailedCheck) {
@@ -530,7 +535,6 @@ async function checkCandidate(
     outputPath: result.outputPath,
     outputBytes: result.byteLength,
     [checkOutputSeal]: result[checkOutputSeal],
-    passingSubtests: result[checkOutputSeal]?.passingSubtests,
     excerpt: result.exit || exceptions.length ? failureExcerpt(output, result.contract?.failure, result[checkOutputSeal]?.excerpt) : undefined,
     diagnostic: exceptions.length ? "Observed application write errors: " + JSON.stringify(exceptions).slice(0, 1100) +
       "\n" + output.slice(0, 1200) : output.slice(0, 2400),
@@ -587,7 +591,7 @@ export function preferredDraftRead(
       const progress = next.contract?.progress
       const advanced = progress && pins[progress.file] && inputs[progress.file]?.file?.sha === pins[progress.file] &&
         publicAdvance(parent, next, branch.files) > 0
-      if (!advanced && !(args.includes("--test") && lostSubtest(next.diagnostic, output))) continue
+      if (!advanced && !recoveredSubtest(parent, next, args)) continue
     } else if (!advancedCheck(parent, next, commands, branch.files)) {
       // The verifier stops at the first failed command on each exact candidate.
       continue
@@ -1084,7 +1088,7 @@ export function confinedWorkers(
             // Only progress present when this dispatch began can fund extra attempts.
             // A sequence of fresh model-authored exceptions must still terminate.
             const priorProgress = draft?.latestCheck.contract?.progress
-            let evidenceRepairsLeft = draft ? commands.length + (draft.latestCheck.passingSubtests ?? 0) +
+            let evidenceRepairsLeft = draft ? commands.length +
               (priorProgress && !branch.files.includes(priorProgress.file) ? priorProgress.steps.length : 0) : 0
             const starterHash = hash(original)
             // An absent result is unchecked. A null result means the starter passed every branch check.
@@ -1378,7 +1382,7 @@ export function confinedWorkers(
                     const proposedCheck = {
                       snapshot: proposedHash, receipt,
                       command: check.command,
-                      passingSubtests: check.passingSubtests,
+                      [checkOutputSeal]: check[checkOutputSeal],
                       diagnostic: check.diagnostic,
                       excerpt: check.excerpt,
                       contract: check.contract,
@@ -1436,7 +1440,6 @@ export function confinedWorkers(
                           check.contract?.sites.filter(site => !branch.files.includes(site.file)),
                           progress && !branch.files.includes(progress.file) &&
                             [progress.file, progress.scope, progress.steps.map(step => step.id)],
-                          [...passed].sort(),
                           changes.map(row => [row.path, row.line]).sort(),
                         ]),
                         rejectedChanges: changes,
@@ -1684,10 +1687,6 @@ export function confinedWorkers(
       for (const saved of drafts) {
         const name = saved.branch
         const check = saved.latestCheck.command
-        // Any registered check can emit TAP. Count passes even when labels depend on candidate data.
-        const passed = saved.latestCheck.passingSubtests ?? 0
-        for (let count = 1; count <= passed; count++)
-          marks.add(JSON.stringify([name, check, "passing subtests", count]))
         // Runtime clearances are comparable at the same fixed public check site.
         for (const observation of saved.observations ?? []) {
           if (observation.remainingRuntime === undefined) continue
