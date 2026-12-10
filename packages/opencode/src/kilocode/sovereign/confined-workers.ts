@@ -1237,7 +1237,8 @@ export function confinedWorkers(
                     } catch (cause) {
                       abort.throwIfAborted()
                       if (isPermissionRefusal(cause)) throw cause
-                      throw new WorkerAuthorityFailure(cause instanceof RepeatedCheckPage ? cause.message : "Worker check page unavailable.", { cause })
+                      if (cause instanceof RepeatedCheckPage) return { cursorError: cause.message }
+                      throw new WorkerAuthorityFailure("Worker check page unavailable.", { cause })
                     }
                   },
                   model: extra.workerCatalog![selected].id,
