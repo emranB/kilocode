@@ -1,3 +1,4 @@
+import { draftPage, type PrivateDraftRequest } from "./worker-scope"
 import { createHash } from "node:crypto"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -103,8 +104,11 @@ const retained = new Map<
     checkpoint?: string
     round?: number
     milestones?: string[]
+    accessKey?: string
+    parentEdits?: { candidate: string; patch: string }[]
   }
 >()
+const readDraftFiles = new WeakMap<Draft, Set<string>>()
 const activeSessions = new Map<string, PromiseWithResolvers<void>>()
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 class WorkerAuthorityFailure extends Error {}
@@ -396,6 +400,7 @@ export function confinedWorkers(
   proposal?: WorkerPlan,
   preferences?: readonly Pick<Worker, "name" | "model" | "tier" | "reason">[],
   resume = false,
+  privateDraft?: PrivateDraftRequest,
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
@@ -514,20 +519,67 @@ export function confinedWorkers(
         Object.fromEntries(Object.entries(inputs).map(([name, { file, parent }]) => [name, { file, parent }])),
       )
       const rootIdentity = yield* Effect.promise(() => binding.handle.stat({ bigint: true }))
-      const key = hash([
+      const accessKey = hash([
         ctx.sessionID,
         root,
         rootIdentity.dev.toString(),
         rootIdentity.ino.toString(),
         plan,
-        policy,
+        { allowed: policy.allowed, ceiling: policy.ceiling, retry: policy.retry, think: policy.think },
         inputs["sovereign.verify.json"]?.file,
       ])
+      const key = hash([accessKey, policy.parent])
       for (const [id, saved] of retained) if (Date.now() - saved.time > 1800000) retained.delete(id)
       const turn = ctx.messages.findLast((message) => message.info.role === "user")?.info.id
+      function retireOtherDrafts() {
+        for (const [entryKey, state] of retained) {
+          if (entryKey !== key && state.accessKey === accessKey && state.checkpoint === checkpoint && state.failure?.turn === turn)
+            retained.delete(entryKey)
+        }
+      }
+      const branch = privateDraft && branches.find(row => row.branch.name === privateDraft.branch)?.branch
+      const prior = privateDraft && turn
+        ? [...retained.values()].filter(saved => saved.accessKey === accessKey && saved.checkpoint === checkpoint &&
+            saved.failure?.turn === turn).sort((a, b) => b.time - a.time)[0]
+        : resume ? retained.get(key) : undefined
+      const checked = branch && prior?.drafts?.find(draft => draft.branch === branch.name)
+      const editsRequested = privateDraft?.edits !== undefined
+      const parentEdits = [...(prior?.parentEdits ?? [])]
+      if (privateDraft) {
+        if (!branch || !checked || !branch.files.includes(privateDraft.file) || !Object.hasOwn(checked.files, privateDraft.file))
+          throw new Error("No checked private draft for this file at the current project checkpoint.")
+        const candidate = checked.latestCheck.snapshot
+        const original = Object.fromEntries([...branch.files, ...branch.context].map(name => [name, inputs[name].content]))
+        if (hash({ ...original, ...checked.files }) !== candidate || (privateDraft.candidate && privateDraft.candidate !== candidate))
+          throw new Error("The private source revision changed. Read the current checked private draft.")
+        if (!editsRequested) {
+          yield* ctx.ask({ permission: "read", patterns: [path.relative(worktree, path.join(root, privateDraft.file))],
+            always: [], metadata: { operation: "read checked private draft", branch: branch.name, candidate, checkpoint } })
+          yield* Effect.promise(() => verifyAuthority("report"))
+          yield* Effect.promise(() => applyCheckpoint(root, binding.handle.fd, inputs, {}, true, ctx.abort))
+          const page = draftPage(checked.files[privateDraft.file], privateDraft.offset ?? 0)
+          const seen = readDraftFiles.get(checked) ?? new Set<string>()
+          seen.add(privateDraft.file)
+          readDraftFiles.set(checked, seen)
+          yield* Effect.promise(() => event("parent-draft-read", { file: privateDraft.file, candidate, checkpoint, offset: page.offset }))
+          return { title: "Checked private draft", output: JSON.stringify({ branch: branch.name, file: privateDraft.file, candidate, checkpoint,
+            check: checked.latestCheck.command, failure: checked.latestCheck.contract?.failure ?? checked.diagnostic, ...page }),
+            metadata: { parallel: { status: "draft-page" as const, receipt: file.file, directory: root, checkpoint, editableFiles: [...writes],
+              commands: Object.values(plan.checks).map(args => args.join(" ")), workers: [], resumable: false } } }
+        }
+        if (!privateDraft.edits?.length || privateDraft.edits.length > 8 || privateDraft.edits.some(edit => !edit.oldString))
+          throw new Error("Supply one to eight exact replacements against the checked private file.")
+        if (!privateDraft.candidate && !readDraftFiles.get(checked)?.has(privateDraft.file))
+          throw new Error("Read this private file first or supply its checked candidate revision.")
+        const patch = hash([privateDraft.file, privateDraft.edits])
+        if (parentEdits.some(edit => edit.candidate === candidate && edit.patch === patch) ||
+          parentEdits.filter(edit => edit.candidate === candidate).length >= 3)
+          throw new Error("Private corrections for this checked revision have repeated or exhausted their attempts. Inspect the failed check or continue in the project workspace.")
+        parentEdits.push({ candidate, patch })
+      }
       const priorFailure = retained.get(key)?.failure
       if (
-        turn &&
+        !privateDraft && turn &&
         priorFailure?.turn === turn &&
         priorFailure.checkpoint === checkpoint &&
         (!resume || !priorFailure.resumable)
@@ -568,6 +620,7 @@ export function confinedWorkers(
         metadata: {
           action: "verify_parallel",
           resume,
+          ...(privateDraft && { privateDraft: { branch: privateDraft.branch, file: privateDraft.file, candidate: checked?.latestCheck.snapshot } }),
           workdir: root,
           scopes,
           checks: plan.checks,
@@ -605,7 +658,6 @@ export function confinedWorkers(
       const engine = yield* Effect.promise(() => import(pathToFileURL(module).href))
       const receiptHome = () => outputPath(ctx.sessionID)
       const session = ctx.sessionID
-      const prior = resume ? retained.get(key) : undefined
       if (resume && !prior) throw new Error("No retained worker evidence matches this session, root and policy")
       const failures: { branch: string; model: string; diagnostic: string; draftPath?: string }[] = []
       const drafts: Draft[] = []
@@ -651,7 +703,9 @@ export function confinedWorkers(
             const lastModel = draft?.model ?? (integrationIssue ? previous?.model : undefined)
             const route =
               lastModel && permitted.includes(lastModel) ? permitted.slice(permitted.indexOf(lastModel)) : permitted
-            const attempts = [...route, route.at(-1)!].slice(0, 4)
+            const manual = privateDraft?.branch === branch.name ? privateDraft : undefined
+            const attempts = privateDraft ? (manual ? [policy.parent] : []) : [...route, route.at(-1)!].slice(0, 4)
+            const finalModel = attempts.at(-1) ?? draft?.model ?? model
             const findings = new Set<string>()
             let diagnostic = prior?.integrationFailed
               ? "The combined changes failed integration. Review your scoped implementation against its public contract."
@@ -712,7 +766,7 @@ export function confinedWorkers(
                 const scope = narrow && latestCheck ? statementScope(latestCheck.command, narrow) : undefined
                 const widen = canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(retainedHash))
                 const independent =
-                  draft &&
+                  !manual && draft &&
                   !triedIndependent &&
                   !widen &&
                   index === attempts.length - 1 &&
@@ -730,7 +784,7 @@ export function confinedWorkers(
                 const recovery = independent ? undefined : retainedRecovery
                 const repair = !!recovery
                 const parserLine = independent ? undefined : target
-                const statement = independent || widen ? undefined : narrow
+                const statement = manual || independent || widen ? undefined : narrow
                 if (widen) widenedSnapshots.add(retainedHash)
                 const previousStatement =
                   statement &&
@@ -797,10 +851,13 @@ export function confinedWorkers(
                     void event("timing", { branch: branch.name, model: selected, timing })
                   },
                 }
-                const value = await engine.ollamaProposal(modelRequest)
+                const value = manual
+                  ? { files: [{ path: manual.file, edits: manual.edits }] }
+                  : await engine.ollamaProposal(modelRequest)
+                if (manual) await event("parent-draft-edit", { branch: branch.name, file: manual.file, candidate: currentCandidate })
                 const proposal: { path: string; content: string }[] = statement
                   ? applyPrivateStatement(statement, files, value)
-                  : engine.validateProposal(value, branch.files, files, repair, rejectedEdit, parserLine, true)
+                  : engine.validateProposal(value, branch.files, files, repair, manual ? undefined : rejectedEdit, manual ? undefined : parserLine, true)
                 if ((repair || integrationIssue) && proposal.every((row) => files[row.path] === row.content)) {
                   const reason = "The proposal repeated the checked failing code. Change the candidate before verifying again."
                   if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, reason)
@@ -863,6 +920,8 @@ export function confinedWorkers(
                       (lostCheckProgress(latestCheck, proposedCheck, commands, branch.files) ||
                         (reappeared &&
                           "a previously cleared application error was observed again: " + reappeared.failure) ||
+                        (manual && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
+                          ? "the parent proposal earned no additional passing checks or observed public progress" : undefined) ||
                         (independent && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
                           ? "the independent proposal earned no additional passing checks"
                           : undefined))
@@ -938,12 +997,12 @@ export function confinedWorkers(
                     const finding = check.contract && JSON.stringify([check.command, check.contract.failure])
                     if (finding) {
                       // Let the author see a concrete failure from its first draft before escalating.
-                      if (policy.retry && index === 0 && !draft && attempts[1] !== selected && attempts.length < 4)
+                      if (!manual && policy.retry && index === 0 && !draft && attempts[1] !== selected && attempts.length < 4)
                         attempts.splice(1, 0, selected)
                       // Preserve a final repair opportunity when a candidate has
                       // advanced to a different concrete public-check failure.
                       if (
-                        policy.retry &&
+                        !manual && policy.retry &&
                         index === attempts.length - 1 &&
                         attempts.length < 4 &&
                         findings.size > 0 &&
@@ -1064,7 +1123,7 @@ export function confinedWorkers(
             if (latestCheck && Object.keys(edits).length) {
               const draft = {
                 branch: branch.name,
-                model: attempts.at(-1)!,
+                model: finalModel,
                 files: edits,
                 source,
                 latestCheck,
@@ -1112,7 +1171,7 @@ export function confinedWorkers(
                 "Neither candidate was published. Read the current project file before editing it.",
               ].join("\n")
             }
-            failures.push({ branch: branch.name, model: attempts.at(-1)!, diagnostic, draftPath })
+            failures.push({ branch: branch.name, model: finalModel, diagnostic, draftPath })
             return undefined
           }),
         { concurrency: 2 },
@@ -1150,7 +1209,7 @@ export function confinedWorkers(
       }
       const round = prior?.checkpoint === checkpoint ? (prior.round ?? 0) + 1 : 0
       const newlyPassed = [...marks].filter((mark) => !previousMarks.includes(mark))
-      const continuation = { checkpoint, round, milestones: [...marks] }
+      const continuation = { checkpoint, round, milestones: [...marks], accessKey, parentEdits }
       const mayResume = !resume || (round < 3 && newlyPassed.length > 0)
       yield* Effect.promise(() => event("continuation-evidence", { checkpoint, round, newlyPassed, mayResume }))
       const metadata = {
@@ -1167,6 +1226,15 @@ export function confinedWorkers(
         const output = [
           "Worker verification failed before publication at checkpoint " + checkpoint + ".",
           "Declared editable project files: " + [...writes].join(", ") + ". The unverified worker changes are private.",
+          ...drafts.flatMap(draft => Object.keys(draft.files).map(name => {
+            const read = { action: "verify_parallel", privateDraft: {
+              branch: draft.branch, file: name, candidate: draft.latestCheck.snapshot, offset: 0 } }
+            const page = draftPage(draft.files[name], 0, 1000)
+            return "Checked private file: " + JSON.stringify({ read, ...page, command: draft.latestCheck.command,
+              passedSubtests: testNames(draft.latestCheck.diagnostic, true),
+              completedPublicSteps: draft.latestCheck.contract?.progress?.steps.length })
+          })),
+          ...(drafts.length ? ["Read a checked private source page with the indicated background_process call. To test a parent-authored correction privately, replace offset with edits containing exact oldString/newString pairs. Each branch and the combined project must pass before publication."] : []),
           ...failures.map(
             (failure) =>
               `${failure.branch} (${failure.model}): ${failure.diagnostic}` +
@@ -1178,6 +1246,7 @@ export function confinedWorkers(
           `Full worker evidence: ${file.file}`,
         ].join("\n")
         const status = "branch-failed" as const
+        if (privateDraft) retireOtherDrafts()
         retained.set(key, {
           time: Date.now(),
           receipts: verified,
@@ -1227,6 +1296,7 @@ export function confinedWorkers(
           ])
           const outcomes = prior?.integrationOutcomes ?? []
           const resumable = mayResume || (targeted && round < 5 && !outcomes.includes(signature))
+          if (privateDraft) retireOtherDrafts()
           retained.set(key, {
             time: Date.now(),
             receipts: verified,
@@ -1250,6 +1320,7 @@ export function confinedWorkers(
       yield* Effect.promise(() => applyCheckpoint(root, binding.handle.fd, inputs, outputs, false, ctx.abort)).pipe(
         Effect.uninterruptible,
       )
+      retireOtherDrafts()
       retained.delete(key)
       yield* Effect.promise(() =>
         event("merged", { session, checkpoint, files: Object.keys(outputs), candidate: hash(outputs) }),

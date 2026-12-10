@@ -10,7 +10,17 @@ import { MessageID, SessionID } from "@/session/schema"
 import { packageOutput } from "@/kilocode/sovereign/packages"
 import { confinedWorkers, type WorkerPublication } from "@/kilocode/sovereign/confined-workers"
 import type { Tool } from "@/tool/tool"
-import type { WorkerPlan } from "@/kilocode/sovereign/worker-scope"
+import { draftPage, type WorkerPlan } from "@/kilocode/sovereign/worker-scope"
+
+test("private source pages preserve a long line and successive Unicode characters", () => {
+  const text = "x".repeat(3199) + "\u{1f680}" + "z".repeat(4000)
+  const first = draftPage(text, 0)
+  const second = draftPage(text, first.nextOffset!)
+  const third = draftPage(text, second.nextOffset!)
+  expect(first.text + second.text + third.text).toBe(text)
+  expect(() => draftPage(text, 3200)).toThrow("character boundary")
+  expect(() => draftPage(text, text.length + 1)).toThrow("outside")
+})
 
 test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
   "failed scoped proposals and integration checks can resume without publishing partial changes",
@@ -383,6 +393,37 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
               },
             ],
           }
+          // A parent on another allowed tier can repair the same private draft without publishing a partial branch.
+          const staged = { ...active, sessionID: SessionID.descending() }
+          const failedStage = await Effect.runPromise(confinedWorkers(staged, plan))
+          expect(failedStage.output).toContain("private draft left")
+          const inspector = { ...staged, extra: { ...staged.extra, model: { id: "large", providerID: "ollama" } } }
+          const draft = { branch: "left", file: "left.txt" }
+          const page = await Effect.runPromise(confinedWorkers(inspector, plan, undefined, false, draft))
+          expect(JSON.parse(page.output).text).toBe("private draft left")
+          const deniedPage = { ...inspector, ask: () => Effect.die("operator declined") }
+          expect((await Effect.runPromiseExit(confinedWorkers(deniedPage, plan, undefined, false, draft)))._tag).toBe("Failure")
+          expect((await Effect.runPromiseExit(confinedWorkers(inspector, plan, undefined, false,
+            { ...draft, file: "right.txt" })))._tag).toBe("Failure")
+          expect((await Effect.runPromiseExit(confinedWorkers(inspector, plan, undefined, false,
+            { ...draft, candidate: "former revision" })))._tag).toBe("Failure")
+          const patch = { ...draft, edits: [{ oldString: "private draft left", newString: "valid final" }] }
+          expect((await Effect.runPromiseExit(confinedWorkers(deniedPage, plan, undefined, false, patch)))._tag).toBe("Failure")
+          const stopped = { ...inspector, abort: AbortSignal.abort(new Error("operator stopped")) }
+          expect((await Effect.runPromiseExit(confinedWorkers(stopped, plan, undefined, false, patch)))._tag).toBe("Failure")
+          const candidateCalls = requests.length
+          const partial = await Effect.runPromise(confinedWorkers(inspector, plan, undefined, false, patch))
+          expect(partial.metadata.parallel.status).toBe("branch-failed")
+          expect(partial.metadata.parallel.workers.map(worker => worker.branch)).toContain("left")
+          const second = { branch: "right", file: "right.txt" }
+          const secondPage = await Effect.runPromise(confinedWorkers(inspector, plan, undefined, false, second))
+          const complete = await Effect.runPromise(confinedWorkers(inspector, plan, undefined, false, {
+            ...second, candidate: JSON.parse(secondPage.output).candidate,
+            edits: [{ oldString: "private draft right", newString: "valid final" }],
+          }))
+          expect(complete.metadata.parallel.status).toBe("passed")
+          expect(requests).toHaveLength(candidateCalls)
+          expect((await Effect.runPromiseExit(confinedWorkers(staged, plan, undefined, false, draft)))._tag).toBe("Failure")
           const drafts = await Effect.runPromise(confinedWorkers(active, plan))
           expect(drafts.metadata.parallel.status).toBe("branch-failed")
           expect(drafts.metadata.parallel.resumable).toBe(true)
@@ -401,6 +442,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
           ).toBe(exhausted.metadata.parallel.receipt)
           expect(requests.length).toBe(exhaustedCount)
           await writeFile(path.join(project.root, "right.txt"), "parent updated this branch")
+          expect((await Effect.runPromiseExit(confinedWorkers(active, plan, undefined, false, draft)))._tag).toBe("Failure")
           phase = 5
           const resumed = await Effect.runPromise(confinedWorkers(active, plan, undefined, true))
           expect(resumed.metadata.parallel.status).toBe("passed")

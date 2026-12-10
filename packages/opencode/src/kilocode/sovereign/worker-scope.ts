@@ -124,3 +124,22 @@ export function workerModel(
       (branch.model || delta ? "Explicit task-level model selection" : "Inherited parent model"),
   }
 }
+
+export const PrivateDraftRequest = Schema.Struct({
+  branch: Schema.String,
+  file: Schema.String,
+  candidate: Schema.optional(Schema.String),
+  offset: Schema.optional(Schema.Int),
+  edits: Schema.optional(Schema.Array(Schema.Struct({ oldString: Schema.String, newString: Schema.String }))),
+})
+export type PrivateDraftRequest = Schema.Schema.Type<typeof PrivateDraftRequest>
+
+export function draftPage(text: string, offset: number, size = 3200) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length)
+    throw new Error("The private page offset is outside the retained file.")
+  if (offset && /[\uDC00-\uDFFF]/.test(text[offset] ?? "") && /[\uD800-\uDBFF]/.test(text[offset - 1]))
+    throw new Error("The private page must start at a character boundary.")
+  let end = Math.min(text.length, offset + size)
+  if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
+  return { offset, text: text.slice(offset, end), total: text.length, ...(end < text.length && { nextOffset: end }) }
+}

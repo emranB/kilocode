@@ -10,6 +10,7 @@ import { BackgroundProcess } from "@/kilocode/background-process"
 import { directory, projection } from "./filesystem"
 import { createOutput } from "./output"
 import { dependencyStore, packageOutput } from "./packages"
+import { PrivateDraftRequest } from "./worker-scope"
 import { confinedWorkers } from "./confined-workers"
 import { Worker, WorkerPlan } from "./worker-scope"
 
@@ -27,6 +28,7 @@ const params = Schema.Struct({
     ),
   ),
   resumeParallel: Schema.optional(Schema.Boolean),
+  privateDraft: Schema.optional(PrivateDraftRequest),
   command: Schema.optional(Schema.String),
   workdir: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
@@ -57,11 +59,11 @@ export const service = Tool.define<
   Effect.succeed({
     parameters: params,
     description:
-      "Start an approved npm service with command, workdir and ready.port. Stop with its id. Use verify_parallel for two or three independent changes. Supply a plan with disjoint writable files, read-only context, branch checks and combined checks, or use the project's declared plan. Workers inherit the current model. Request an eligible model or lower, same or higher tier with a reason in workers. The controller verifies each proposal in isolation before merging.",
+      "Start an approved npm service with command, workdir and ready.port. Stop with its id. Use verify_parallel for two or three independent changes. Supply a plan with disjoint writable files, read-only context, branch checks and combined checks, or use the project's declared plan. Workers inherit the current model. Request an eligible model or lower, same or higher tier with a reason in workers. The controller verifies each proposal in isolation before merging. After a private branch failure, use verify_parallel with privateDraft {branch,file,offset} to read its checked source. To test a correction on that same private file, supply privateDraft {branch,file,candidate,edits:[{oldString,newString}]}.",
     execute: (input: Schema.Schema.Type<typeof params>, ctx: Tool.Context) =>
       Effect.gen(function* () {
         if (input.action === "verify_parallel")
-          return yield* confinedWorkers(ctx, input.plan, input.workers, input.resumeParallel)
+          return yield* confinedWorkers(ctx, input.plan, input.workers, input.resumeParallel, input.privateDraft)
         const root = yield* InstanceState.directory
         const auth = ctx.filesystem
         if (!auth || auth.root !== root || auth.intent) throw new Error("No current session service authority")
