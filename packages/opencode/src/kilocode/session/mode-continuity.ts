@@ -63,23 +63,60 @@ export function parentCheckResult(history: MessageV2.WithParts[], user: MessageV
   return result?.snapshot === snapshot ? result : undefined
 }
 
+// The verifier emits this metadata only after read permission and a live
+// checkpoint check. The worker checkpoint and the session snapshot are
+// different identities. Never derive either from the displayed draft text.
+function draftReadCheckpoint(part: MessageV2.ToolPart, root: string): string | undefined {
+  const state = part.state
+  if (state.status !== "completed") return
+  const draft = state.input.privateDraft
+  const report = state.metadata?.parallel
+  const page = report?.page
+  if (!draft || draft.edits !== undefined || report?.status !== "draft-page" || report.directory !== path.resolve(root) ||
+      typeof report.receipt !== "string" || !report.receipt ||
+      typeof report.checkpoint !== "string" || !/^[0-9a-f]{64}$/.test(report.checkpoint) ||
+      (draft.checkpoint !== undefined && draft.checkpoint !== report.checkpoint) ||
+      !page || typeof page.branch !== "string" || !page.branch || draft.branch !== page.branch ||
+      typeof page.file !== "string" || !page.file || draft.file !== page.file ||
+      typeof page.candidate !== "string" || !/^[0-9a-f]{64}$/.test(page.candidate) ||
+      (draft.candidate !== undefined && draft.candidate !== page.candidate) ||
+      !Number.isSafeInteger(page.offset) || page.offset < 0 || page.offset !== (draft.offset ?? 0) ||
+      !Number.isSafeInteger(page.end) || page.end < page.offset) return
+  return report.checkpoint
+}
+
 function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>, failedOnly: boolean) {
   const turns = history.filter(row => row.info.role === "assistant" && row.info.parentID === user.id && row.info.sessionID === user.sessionID)
   const snapshot = turns.at(-1)?.parts.findLast(part => part.type === "step-finish")?.snapshot
   if (!snapshot) return
   const seen = new Set<string>()
+  let checkpoint: string | undefined
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i]
     const boundary = turn.parts.findLast(part => part.type === "step-finish")
-    if (boundary?.snapshot !== snapshot) return
+    if (boundary?.snapshot !== snapshot || turn.info.role !== "assistant" || turn.info.error) return
     const receipts = workerCommands(turn)
-    for (const part of [...turn.parts].reverse()) {
+    for (let j = turn.parts.length - 1; j >= 0; j--) {
+      const part = turn.parts[j]
       if (part.type !== "tool") continue
       const state = part.state
       if (state.status === "error" && (state.metadata?.permissionDecision || /user rejected|permission[^\n]*denied|cancell?ed|aborted/i.test(state.error))) return
+      if (state.status !== "completed" && part.tool === "background_process" && state.input.action === "verify_parallel" &&
+          state.input.privateDraft && state.input.privateDraft.edits === undefined) return
       if (state.status !== "completed") continue
-      if ((part.tool === "background_process" && state.input.action === "verify_parallel" && !savedWorkerReport(part, root)) ||
+      if (state.metadata?.committedWrite || (mutationTools.has(part.tool) && !unchangedPath(part)) ||
+          (part.tool === "background_process" && state.input.action === "stop") ||
           (part.tool === "question" && state.metadata?.dismissed)) return
+      if (part.tool === "background_process" && state.input.action === "verify_parallel" && !savedWorkerReport(part, root)) {
+        const read = draftReadCheckpoint(part, root)
+        const before = turn.parts.slice(0, j).findLast(p => p.type === "step-start" || p.type === "step-finish")
+        const after = turn.parts.slice(j + 1).find(p => p.type === "step-start" || p.type === "step-finish")
+        if (!read || (checkpoint && checkpoint !== read) || part.sessionID !== user.sessionID ||
+            before?.type !== "step-start" || before.snapshot !== snapshot ||
+            after?.type !== "step-finish" || after.snapshot !== snapshot) return
+        checkpoint = read
+        continue
+      }
       if (part.tool !== "bash" || state.input.candidateCheck || state.input.instrumentation || state.input.sqliteSchema) continue
       const row = receipts.find(row => row.partID === part.id)
       if (!row || row.workdir !== path.resolve(root) || row.snapshot !== snapshot) continue
@@ -92,7 +129,8 @@ function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, 
         if (typeof check?.command !== "string" || typeof check.exit !== "number" || !Number.isSafeInteger(check.exit)) continue
         if (!commands.has(check.command) || seen.has(check.command)) continue
         seen.add(check.command)
-        if (failedOnly && check.exit === 0) continue
+        // Carry diagnostic evidence only. A private page cannot certify a pass.
+        if ((failedOnly || checkpoint) && check.exit === 0) continue
         return {
           command: check.command,
           snapshot,
