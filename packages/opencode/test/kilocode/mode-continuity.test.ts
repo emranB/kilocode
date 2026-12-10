@@ -7,7 +7,7 @@ import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
 import { codingPolicyRefusal, debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
-import { lastParentFailure, pendingCheckRecovery, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+import { lastParentFailure, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
 
 test("a reported parent failure gets a bounded repair turn after outstanding checks were requested", () => {
   const commands = ["check palette", "check layout"]
@@ -342,4 +342,26 @@ test("confined coding recovery recognizes only rule decisions on repair tools", 
   }
   expect(codingPolicyRefusal(result("question", "rule-denied"), true)).toBe(false)
   expect(codingPolicyRefusal(result("edit", "rule-denied", "completed"), true)).toBe(false)
+})
+
+test("a final parent proposal needs one check owner and one attempted implementation file", () => {
+  const root = path.resolve("project")
+  const failure = { command: "node check-notes.cjs", callID: "check" }
+  const notes = {name: "notes", request: "Update the notes", files: ["notes.ts", "format.ts"], context: ["guide.md"]}
+  const plan = {branches: [notes], plans: {notes: ["node", "check-notes.cjs"]}}
+  const receipt = (tool: string, callID: string, filePath: string, error: string): MessageV2.ToolPart => ({
+    type: "tool", id: PartID.ascending(), sessionID: SessionID.make("ses_notes"), messageID: MessageID.make("msg_notes"), tool, callID,
+    state: {status: "error", input: {filePath}, error, time: {start: 0, end: 1}},
+  })
+  const check = receipt("bash", failure.callID, "", "")
+  const attempt = receipt("edit", "edit", path.join(root, "notes.ts"), "No matching text")
+  const other = receipt("edit", "other", "format.ts", "No matching text")
+  expect(parentRepairTarget(root, failure, plan, [check, attempt])).toEqual({file: "notes.ts", context: ["guide.md"]})
+  expect(parentRepairTarget(root, failure, plan, [attempt, check])).toBeUndefined()
+  expect(parentRepairTarget(root, failure, plan, [check, attempt, other])).toBeUndefined()
+  expect(parentRepairTarget(root, failure, plan, [check, receipt("edit", "x", "../notes.ts", "No match")])).toBeUndefined()
+  expect(parentRepairTarget(root, failure, plan, [check, receipt("edit", "x", "notes.ts", "The user rejected permission")])).toBeUndefined()
+  expect(parentRepairTarget(root, {...failure, command: "node check-other.cjs"}, plan, [check, attempt])).toBeUndefined()
+  expect(parentRepairTarget(root, failure, {...plan, branches: [notes, {...notes, name:"also"}],
+    plans: {...plan.plans, also: plan.plans.notes}}, [check, attempt])).toBeUndefined()
 })

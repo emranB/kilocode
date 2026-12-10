@@ -1,3 +1,4 @@
+import type { WorkerPlan } from "@/kilocode/sovereign/worker-scope"
 import path from "node:path"
 import { Hash } from "@opencode-ai/core/util/hash"
 import { Permission } from "@/permission"
@@ -220,6 +221,32 @@ export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: stri
     untriedCommands: pending.commands.filter(command => !attempted.has(command)),
   } : undefined
   return {...pending, cached}
+}
+
+// Match a failed parent command to a single declared owner and a file
+// the parent actually tried to change after running that check.
+export function parentRepairTarget(
+  root: string,
+  failure: { command: string; callID: string },
+  plan: Pick<WorkerPlan, "branches" | "plans">,
+  parts: MessageV2.ToolPart[],
+) {
+  const owners = plan.branches.filter(branch => {
+    const argv = plan.plans[branch.name]
+    return argv?.length && argv.every(word => /^[\w./:@+-]+$/.test(word)) && argv.join(" ") === failure.command
+  })
+  const check = parts.findLastIndex(part => part.tool === "bash" && part.callID === failure.callID)
+  if (owners.length !== 1 || check < 0) return
+  const attempted = new Set<string>()
+  for (const part of parts.slice(check + 1)) {
+    const state = part.state
+    if (state.status !== "error" || !["edit", "edit_lines"].includes(part.tool)) continue
+    if (state.metadata?.permissionDecision || /denied|cancelled|aborted|user rejected/i.test(state.error)) return
+    if (typeof state.input.filePath !== "string") continue
+    const file = path.relative(root, path.resolve(root, state.input.filePath)).split(path.sep).join("/")
+    if (owners[0].files.includes(file)) attempted.add(file)
+  }
+  if (attempted.size === 1) return { file: [...attempted][0], context: owners[0].context }
 }
 
 export function requestsWorkspaceWork(text: string) {
