@@ -34,7 +34,7 @@ import path from "path"
 import fs from "node:fs" // kilocode_change
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import os from "os"
-import { pendingPackageChecks } from "@/kilocode/session/package-check"
+import { packageCheckReceipts, packagePermissionBlocked, pendingPackageChecks } from "@/kilocode/session/package-check"
 import { unchangedMutations, unchangedPath } from "@/kilocode/session/unchanged-mutations"
 import { pendingServiceChanges, trackedStop } from "@/kilocode/session/tracked-stop"
 import { pendingEdits, editGuidance, editStatus, laterEdit, replacementEvidence, observedWorkspacePath } from "@/kilocode/session/edit-recovery" // kilocode_change
@@ -2739,9 +2739,9 @@ export const layer = Layer.effect(
             ? { id: ulid(), input: { filePath: pending.path, offset: pending.change.offset, limit: 60 } } : undefined)
           const packageFailures = tracked || confinedBuild ? pendingPackageChecks(msgs, lastUser.id, ctx.directory) : []
           const serviceFailures = sovereign ? pendingServiceChanges(msgs, lastUser.id, ctx.directory) : []
-          if (packageFailures.length) packageRepairSteps++
+          packageRepairSteps = packageFailures.length ? packageRepairSteps + 1 : 0
           const packageGuidance = packageFailures.length
-            ? "The package command failed. Inspect its diagnostics, correct the underlying issue, and retry the same command in its working directory through the normal tool. A dev server cannot confirm a production build.\n" + packageFailures.join("\n")
+            ? "Package verification is incomplete. Inspect its diagnostics. Use a distinct permitted action to address the cause or report the blocker. Preserve every denial. A dev server cannot confirm a production build.\n" + packageFailures.join("\n")
             : undefined
           const noChange = agent.name === "code" && format.type === "text" ? unchangedMutations(msgs, lastUser.id) : undefined
           const inspectNoChange = noChange && noChange.first !== inspectedNoChange
@@ -4076,8 +4076,22 @@ export const layer = Layer.effect(
           }
           if (packageFailures.length && !handle.message.error && result !== "compact") {
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
-            const remaining = pendingPackageChecks([...msgs, { info: handle.message, parts }], lastUser.id, ctx.directory)
+            const failures = packageCheckReceipts([...msgs, { info: handle.message, parts }], lastUser.id, ctx.directory)
+            const remaining = failures.map(check => check.detail)
             if (remaining.length && (result === "stop" || packageRepairSteps >= 8 || !parts.some(part => part.type === "tool"))) {
+              const eligible = failures.filter(check => check.eligible)
+              if (sovereign && controlledMode === "code" && !GoalState.active(sessionID) && !isLastStep && !terminal &&
+                  !KiloSessionPromptQueue.hasFollowup(sessionID) && !["content-filter", "error"].includes(handle.message.finish ?? "") &&
+                  !parts.some(packagePermissionBlocked) && eligible.length) {
+                const route = yield* parentRepairRoute(lastUser.model)
+                if (!KiloSessionPromptQueue.hasFollowup(sessionID) && route.advance()) {
+                  packageRepairSteps = 0
+                  actionRetry = "These package operations ran and failed. Inspect the cause in the recorded working directory. " +
+                    "Choose a distinct permitted action or report the blocker. Preserve all denied operations.\n" +
+                    eligible.map(check => check.detail).join("\n")
+                  return "continue" as const
+                }
+              }
               if (canRecoverTactic) return yield* recoverTactic("Package verification is incomplete. " + remaining.join("\n"),
                 "Read the diagnostic and use a different permitted implementation change before rerunning the failed package command.")
               const end = Date.now()
