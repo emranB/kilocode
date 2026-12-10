@@ -4,6 +4,7 @@ import { structuredPatch } from "diff"
 import type { JSONSchema7 } from "ai"
 import type { MessageV2 } from "@/session/message-v2"
 import { deletesBeyondReplacement, rangeDeletionAdvice } from "./observed-lines"
+import type { WorkerPlan } from "./worker-scope"
 import { mutationFiles } from "./verification-progress"
 
 function buildDirectory(command: unknown) {
@@ -55,6 +56,30 @@ export function registeredParentChecks(manifest: string) {
   const commands = Object.values(success).filter((command): command is string =>
     typeof command === "string" && command.trim().length > 0 && command.length <= 1000)
   if (commands.length && (commands.length > 1 || data.parallel) && commands.length <= 32) return new Set(commands)
+}
+
+// A private worker result describes a different tree. Before the parent starts
+// repairing, run the failed branch's published check against its own workspace.
+export function parentBaseline(
+  parts: MessageV2.ToolPart[],
+  root: string,
+  plan: WorkerPlan | undefined,
+  published: ReadonlySet<string>,
+) {
+  const last = parts.at(-1)
+  if (!plan || last?.tool !== "background_process" || last.state.status !== "completed" ||
+      last.state.input.action !== "verify_parallel") return
+  const report = last.state.metadata?.parallel
+  if (report?.directory !== root || report.status !== "branch-failed" || report.resumable !== false ||
+      !Array.isArray(report.failures) || !Array.isArray(report.commands)) return
+  for (const failure of report.failures) {
+    if (typeof failure?.branch !== "string" || !Object.hasOwn(plan.plans, failure.branch)) continue
+    const command = plan.plans[failure.branch].join(" ")
+    if (!published.has(command) || !report.commands.includes(command)) continue
+    const tried = parts.some(part => part.tool === "bash" && part.state.input.command === command &&
+      path.resolve(root, String(part.state.input.workdir ?? ".")) === root)
+    if (!tried) return command
+  }
 }
 
 export function registeredPublicTest(manifest: string) {

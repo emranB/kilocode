@@ -11,7 +11,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
@@ -2839,7 +2839,12 @@ export const layer = Layer.effect(
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
           const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localComparison = privateCheck && allowedTest && {id:ulid(),input:{command:allowedTest,workdir:".",candidateCheck:privateCheck.token}}
-          const reviewCommand = testAllowed && editReview?.commands[0]
+          const baseline = testAllowed && sovereign && !session.parentID && projectChecks &&
+            !pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.blocked
+            ? parentBaseline(turnTools, ctx.directory, availablePlan, projectChecks) : undefined
+          const reviewCommand = testAllowed && (editReview?.commands[0] ||
+            (baseline && Permission.evaluate("bash", baseline, agent.permission, session.permission ?? []).action !== "deny"
+              ? baseline : undefined))
           const reviewCheck = reviewCommand ? { id: ulid(), input: { command: reviewCommand, workdir: "." } } : undefined
           const localBuild = reviewCheck || localComparison || localTest || (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
             pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined)
