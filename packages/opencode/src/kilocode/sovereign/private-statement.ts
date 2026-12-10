@@ -23,6 +23,19 @@ export type PrivateStatement = Owner & {
   importAt: number
 }
 
+export function statementScope(command: string, target: PrivateStatement) {
+  return JSON.stringify([command, target.file, target.name, target.signature])
+}
+
+export function canWidenStatement(
+  kind: string | undefined,
+  scope: string | undefined,
+  previousScope: string | undefined,
+  alreadyWidened: boolean,
+) {
+  return kind === "public source selection" && !!scope && scope === previousScope && !alreadyWidened
+}
+
 export function statementRejection(
   target: PrivateStatement,
   snapshot: string,

@@ -9,7 +9,7 @@ import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput } from "./immutable-inputs"
 import { browserParserFailure } from "./check-contract"
-import { applyPrivateStatement, checkedRegression, privateStatement, statementRejection, type RejectedStatement } from "./private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, privateStatement, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
@@ -68,6 +68,8 @@ type Draft = Receipt & {
   diagnoses?: Record<string, unknown>
   triedIndependent?: boolean
   triedStatement?: boolean
+  lastStatementScope?: string
+  widenedSnapshots?: string[]
   acceptance?: Acceptance
   cleared?: string[]
 }
@@ -661,6 +663,8 @@ export function confinedWorkers(
             const acceptance = { ...draft?.acceptance }
             let triedIndependent = draft?.triedIndependent ?? false
             let triedStatement = draft?.triedStatement ?? false
+            let lastStatementScope = draft?.lastStatementScope
+            const widenedSnapshots = new Set(draft?.widenedSnapshots ?? [])
             if (draft)
               await event("resumed-draft", {
                 branch: branch.name,
@@ -683,9 +687,31 @@ export function confinedWorkers(
               })
               try {
                 await Effect.runPromiseWith(runtime)(network)
+                const retainedFiles = { ...original, ...edits }
+                const retainedHash = hash(retainedFiles)
+                const retainedRecovery = latestCheck?.snapshot === retainedHash
+                  ? {
+                      currentCandidate: retainedHash,
+                      latestCheck,
+                      rejectedEdit,
+                      focusPublicCheck: true,
+                      passedRequirements: observations.findLast((item) => item.candidate === retainedHash)
+                        ?.passedRequirements,
+                      previousChecks: observations
+                        .filter((item) => item.candidate !== retainedHash)
+                        .map(({ historicalCheck, ...observation }) => observation),
+                    }
+                  : undefined
+                const target = engine.checkedRepairTarget(retainedRecovery, retainedFiles, branch.files)
+                const narrow = retainedRecovery && latestCheck?.contract
+                  ? privateStatement(retainedFiles, branch.files, latestCheck.contract)
+                  : undefined
+                const scope = narrow && latestCheck ? statementScope(latestCheck.command, narrow) : undefined
+                const widen = canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(retainedHash))
                 const independent =
                   draft &&
                   !triedIndependent &&
+                  !widen &&
                   index === attempts.length - 1 &&
                   latestCheck?.contract &&
                   !advancedCheck(draft.latestCheck, latestCheck, commands, branch.files) &&
@@ -696,27 +722,13 @@ export function confinedWorkers(
                     ? independentEvidence(latestCheck, branch.files, observations)
                     : undefined
                 if (independent) triedIndependent = true
-                const files = independent ? original : { ...original, ...edits }
-                const currentCandidate = hash(files)
-                const repair = !independent && latestCheck?.snapshot === currentCandidate
-                const recovery = repair
-                  ? {
-                      currentCandidate,
-                      latestCheck,
-                      rejectedEdit,
-                      focusPublicCheck: true,
-                      passedRequirements: observations.findLast((item) => item.candidate === currentCandidate)
-                        ?.passedRequirements,
-                      previousChecks: observations
-                        .filter((item) => item.candidate !== currentCandidate)
-                        .map(({ historicalCheck, ...observation }) => observation),
-                    }
-                  : undefined
-                const parserLine = engine.checkedRepairTarget(recovery, files, branch.files)
-                const statement =
-                  repair && latestCheck?.contract
-                    ? privateStatement(files, branch.files, latestCheck.contract)
-                    : undefined
+                const files = independent ? original : retainedFiles
+                const currentCandidate = independent ? hash(original) : retainedHash
+                const recovery = independent ? undefined : retainedRecovery
+                const repair = !!recovery
+                const parserLine = independent ? undefined : target
+                const statement = independent || widen ? undefined : narrow
+                if (widen) widenedSnapshots.add(retainedHash)
                 const previousStatement =
                   statement &&
                   rejectedStatement?.snapshot === currentCandidate &&
@@ -725,7 +737,10 @@ export function confinedWorkers(
                   rejectedStatement.end === statement.end
                     ? rejectedStatement
                     : undefined
-                if (statement) triedStatement = true
+                if (statement) {
+                  triedStatement = true
+                  lastStatementScope = scope
+                }
                 const modelRequest = {
                   model: extra.workerCatalog![selected].id,
                   think,
@@ -783,10 +798,11 @@ export function confinedWorkers(
                 const proposal: { path: string; content: string }[] = statement
                   ? applyPrivateStatement(statement, files, value)
                   : engine.validateProposal(value, branch.files, files, repair, rejectedEdit, parserLine, true)
-                if ((repair || integrationIssue) && proposal.every((row) => files[row.path] === row.content))
-                  throw new Error(
-                    "The proposal repeated the checked failing code. Change the candidate before verifying again.",
-                  )
+                if ((repair || integrationIssue) && proposal.every((row) => files[row.path] === row.content)) {
+                  const reason = "The proposal repeated the checked failing code. Change the candidate before verifying again."
+                  if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, reason)
+                  throw new Error(reason)
+                }
                 if (modelRequest.integrationIssue && proposal.length === 1 && value?.files?.[0]?.edits?.length === 1) {
                   const edit = value.files[0].edits[0]
                   if (
@@ -917,6 +933,9 @@ export function confinedWorkers(
                     rejectedStatement = undefined
                     const finding = check.contract && JSON.stringify([check.command, check.contract.failure])
                     if (finding) {
+                      // Let the author see a concrete failure from its first draft before escalating.
+                      if (policy.retry && index === 0 && !draft && attempts[1] !== selected && attempts.length < 4)
+                        attempts.splice(1, 0, selected)
                       // Preserve a final repair opportunity when a candidate has
                       // advanced to a different concrete public-check failure.
                       if (
@@ -1052,6 +1071,8 @@ export function confinedWorkers(
                 diagnoses,
                 triedIndependent,
                 triedStatement,
+                lastStatementScope,
+                widenedSnapshots: [...widenedSnapshots],
                 acceptance,
                 cleared: [...cleared],
               }

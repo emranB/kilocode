@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { applyPrivateStatement, checkedRegression, privateStatement, statementRejection } from "@/kilocode/sovereign/private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, privateStatement, statementRejection, statementScope } from "@/kilocode/sovereign/private-statement"
 import { ownedIntegrationFailure } from "@/kilocode/sovereign/integration-observation"
 
 test("a checked unresolved builtin call binds the enclosing statement, preserves adjacent work, and accepts a model-written replacement", () => {
@@ -115,4 +115,16 @@ test("observed element names select only a unique source statement and preserve 
     js.replace(target.previousStatement, "node.textContent=item"),
   )
   expect(privateStatement({ ...files, "other.js": js }, ["view.js", "other.js"], facts)).toBeUndefined()
+})
+
+
+test("a failed local repair can select another checked source location once per snapshot", () => {
+  const target = { file: "render.js", name: "format", signature: "format(value)", start: 5, end: 7, from: 25, to: 50, importAt: 0, previousStatement: "return identifier" }
+  const scope = statementScope("node assertions.mjs", target)
+  const moved = statementScope("node assertions.mjs", { ...target, start: 6, end: 8 })
+  expect(canWidenStatement("public source selection", moved, scope, false)).toBe(true)
+  expect(canWidenStatement("public source selection", moved, scope, true)).toBe(false)
+  expect(canWidenStatement("parser", moved, scope, false)).toBe(false)
+  expect(canWidenStatement("public source selection", statementScope("node other.mjs", target), scope, false)).toBe(false)
+  expect(canWidenStatement("public source selection", undefined, undefined, false)).toBe(false)
 })
