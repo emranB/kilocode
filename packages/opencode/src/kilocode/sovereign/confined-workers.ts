@@ -1136,32 +1136,32 @@ export function confinedWorkers(
                 checkpoint,
               })
               let attemptReceipt: string | undefined
-              const retainedFiles = { ...original, ...edits }
-              const retainedHash = hash(retainedFiles)
-              let attemptCandidate = retainedHash
+              const files = { ...original, ...edits }
+              const currentCandidate = hash(files)
+              let attemptCandidate = currentCandidate
               try {
                 await Effect.runPromiseWith(runtime)(network)
-                const retainedRecovery = latestCheck?.snapshot === retainedHash
+                const retainedRecovery = latestCheck?.snapshot === currentCandidate
                   ? {
-                      currentCandidate: retainedHash,
+                      currentCandidate,
                       latestCheck: { snapshot: latestCheck.snapshot, receipt: latestCheck.receipt, command: latestCheck.command, contract: latestCheck.contract,
                         diagnostic: latestCheck.diagnostic, excerpt: latestCheck.excerpt, previousApplicationCheck: latestCheck.previousApplicationCheck },
                       rejectedEdit: repairRejection ? undefined : rejectedEdit,
                       focusPublicCheck: true,
                       passedRequirements: testNames(latestCheck.diagnostic, true).slice(0, 6),
                       previousChecks: observations
-                        .filter((item) => item.candidate !== retainedHash)
+                        .filter((item) => item.candidate !== currentCandidate)
                         .map(({ historicalCheck, rejectionFact, ...observation }) => observation),
                     }
                   : undefined
-                const target = engine.checkedRepairTarget(retainedRecovery, retainedFiles, branch.files)
+                const target = engine.checkedRepairTarget(retainedRecovery, files, branch.files)
                 const narrow = retainedRecovery && latestCheck?.contract
-                  ? privateStatement(retainedFiles, branch.files, latestCheck.contract, latestCheck.command)
+                  ? privateStatement(files, branch.files, latestCheck.contract, latestCheck.command)
                   : undefined
                 const scope = narrow && latestCheck ? statementScope(latestCheck.command, narrow) : undefined
-                const textKey = narrow?.textValue && hash([retainedHash, selected, narrow.file, narrow.textValue.start])
+                const textKey = narrow?.textValue && hash([currentCandidate, selected, narrow.file, narrow.textValue.start])
                 const textOpportunity = !!textKey && !triedTextValues.has(textKey)
-                const widen = !textOpportunity && canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(retainedHash))
+                const widen = !textOpportunity && canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(currentCandidate))
                 const independentOption =
                   !manual && draft && retainedRecovery &&
                   !textOpportunity && !triedIndependent &&
@@ -1181,8 +1181,6 @@ export function confinedWorkers(
                   attempts.push(selected)
                 const independent = !repairRejection && independentOption
                 if (independent) triedIndependent = true
-                const files = independent ? original : retainedFiles
-                const currentCandidate = independent ? starterHash : retainedHash
                 // Line- and tail-only prompts omit part of the checked source. For the evidence
                 // retry, carry their check separately so the provider uses its ordinary edit schema.
                 const fullSource = repairRejection && localizedTarget
@@ -1209,14 +1207,13 @@ export function confinedWorkers(
                   triedStatement = true
                   lastStatementScope = scope
                 }
-                attemptCandidate = currentCandidate
                 const pages = workerCheckPages(session, evidenceScope, checkReceipts)
                 const modelRequest = {
                   currentCandidate,
                   previousFailureCandidate: diagnosticCandidate,
                   previousFailureReceipt: diagnosticReceipt,
-                  currentCheckReceipt: recovery?.latestCheck.receipt,
-                  currentCheckFailure: recovery?.latestCheck.excerpt,
+                  currentCheckReceipt: retainedRecovery?.latestCheck.receipt,
+                  currentCheckFailure: retainedRecovery?.latestCheck.excerpt,
                   checkResults: pages.checks,
                   readCheckPage: async (request: unknown) => {
                     try {
@@ -1322,7 +1319,7 @@ export function confinedWorkers(
                     throw new Error("The proposal leaves the checked call arguments, conditions and order unchanged.")
                 }
                 const proposedEdits = {
-                  ...(independent ? {} : edits),
+                  ...edits,
                   ...Object.fromEntries(proposal.map((row) => [row.path, row.content])),
                 }
                 const updated = { ...original, ...proposedEdits }
@@ -1379,7 +1376,7 @@ export function confinedWorkers(
                       (lostCheckProgress(latestCheck, proposedCheck, commands, branch.files) ||
                         (latestCheck.contract && proposedCheck.contract &&
                           !advancedCheck(latestCheck, proposedCheck, commands, branch.files) &&
-                          newUnresolvedLine(latestCheck.contract, proposedCheck.contract, retainedFiles, updated, branch.files)) ||
+                          newUnresolvedLine(latestCheck.contract, proposedCheck.contract, files, updated, branch.files)) ||
                         (reappeared &&
                           "a previously cleared application error was observed again: " + reappeared.failure) ||
                         (indentationOnly ? "only indentation changed and the same public assertion still fails" : undefined) ||
