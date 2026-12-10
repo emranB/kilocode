@@ -164,6 +164,13 @@ export function improvedPublicCandidate(root: string, immutable: Record<string, 
   return best
 }
 
+export type CheckedComparison = { tree: string; file: string; sha: string; evidence: string }
+
+export function comparisonFeedback(last: CheckedComparison | undefined, tree: string | undefined, file: string, sha: string) {
+  if (!last || !tree || last.tree !== tree || last.file !== file || last.sha !== sha) return ""
+  return "\nPrevious alternatives checked on this exact source. Each change and result came from the same disposable copy.\n" + last.evidence
+}
+
 export function candidateDiagnostic(root: string, outcome: CandidateCheckOutcome) {
   if (outcome.unit) return outcome.unit.diagnostic
   if (outcome.diagnostic) return outcome.diagnostic

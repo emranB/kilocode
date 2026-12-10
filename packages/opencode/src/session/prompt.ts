@@ -1,5 +1,5 @@
 import { nativePublicApi, nativeFunctionScope, nativeBodyAlternatives, type NativeFunctionScope } from "@/kilocode/sovereign/module-fragment"
-import { candidateDiagnostic, improvedPublicCandidate, registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
+import { candidateDiagnostic, comparisonFeedback, type CheckedComparison, improvedPublicCandidate, registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check"
 import { receipt } from "@/kilocode/session/local-read" // kilocode_change
 import { intent, readable, removal } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign" // kilocode_change
@@ -1752,6 +1752,7 @@ export const layer = Layer.effect(
       let nativeFailure: {tree:string;file:string;source:string;sites:ReadonlySet<number>;scope?:NativeFunctionScope} | undefined
       let privateCheck: {token:string;tree:string;file:string;sha:string;source:string;contents:string[];proof:NonNullable<typeof supplementalProof>} | undefined
       const privateChecks = new Map<string,number>()
+      let lastComparison: CheckedComparison | undefined
       const privateSources = new Map<string,Set<string>>()
       let comparisons = 0
       let proposedFrom: {tree:string;file:string;source:string} | undefined
@@ -3148,6 +3149,7 @@ export const layer = Layer.effect(
               checkedProposals.set(rewrite, attempt + 1)
               const existingDiagnosis = rejectedSource && diagnosis ? "\nExisting diagnosis: " + JSON.stringify(diagnosis) : ""
               const proposalInput = pythonInput ?? bodyInput ?? (completeInput || (draftInput ?? anchorInput ?? regionInput ?? focusedInput + existingDiagnosis))
+              const previousComparison = comparison ? comparisonFeedback(lastComparison, checkedTree, rewrite, current.file.sha) : ""
               const rangeGuidance = rejectedSource === rangeDeletionAdvice && !proposalInput.includes(rangeDeletionAdvice)
                 ? "\n" + rangeDeletionAdvice
                 : ""
@@ -3161,7 +3163,7 @@ export const layer = Layer.effect(
               if (validationFeedback) editValidation = undefined
               const answer = yield* handle.process({ recoveryThinking, checkedSourceResponse: true, agent: { ...agent, temperature: agent.temperature ?? 0 }, sessionID, model, user: { ...lastUser, model: selection },
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }), system: [...repairSystem, "You write source code for a single file. Produce only literal source lines or the requested exact source edits within the JSON schema. Preserve indentation. Every source line will be copied directly into the program. Use concise executable statements and declarations. Omit explanatory comments and copied requirements. Complete every opened scope."], tools: {},
-                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback + validationFeedback +
+                messages: [{ role: "user", content: publicCheckText(ctx.directory, proposalInput + rangeGuidance + feedback + validationFeedback + previousComparison +
                   (observedReturn?.tree === checkedTree && observedReturn?.file === rewrite && observedReturn.sha === current.file.sha
                     ? "\nA confined replay of the original failed assertion at " + observedReturn.caller + ":" + observedReturn.assertion +
                       " observed its compared call returning at " + path.relative(ctx.directory, rewrite) + ":" + observedReturn.line + " on source revision " + observedReturn.sha + "." : "")) + "\nReturn only the requested JSON object. The host will request approval before applying the proposal." }],
@@ -3397,6 +3399,7 @@ export const layer = Layer.effect(
                 failedProposals.set(JSON.stringify([offer.tree,offer.file,offer.contents[row.index]]),diagnostic)
                 return JSON.stringify({candidate:row.index+1,change:changedPublicStatements(offer.source,offer.contents[row.index]),diagnostic,fullOutput:failed.outputPath})
               }).join("\n")
+              lastComparison = {tree: offer.tree, file: offer.file, sha: offer.sha, evidence}
               rejectedSources.set(offer.tree+offer.file,evidence)
               const route=yield* parentRepairRoute(lastUser.model)
               route.fail("private alternatives did not improve "+offer.tree)

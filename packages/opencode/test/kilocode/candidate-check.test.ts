@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import {
   candidateDiagnostic,
+  comparisonFeedback,
   claimCandidateCheck,
   evaluateCandidateCheck,
   registerCandidateCheck,
@@ -285,3 +286,12 @@ test.if(process.platform === "linux")(
     expect(await readFile(path.join(b.request.root, "check.cjs"))).toEqual(oracle)
   },
 )
+
+test("a new private comparison receives only results from the same checked file and revision", () => {
+  const receipt = {tree:"tree-a", file:"palette.py", sha:"source-a", evidence:"candidate shade returned 4, expected 6"}
+  expect(comparisonFeedback(receipt, "tree-a", "palette.py", "source-a")).toContain(receipt.evidence)
+  expect(comparisonFeedback(receipt, "tree-b", "palette.py", "source-a")).toBe("")
+  expect(comparisonFeedback(receipt, "tree-a", "palette.py", "source-b")).toBe("")
+  expect(comparisonFeedback(receipt, "tree-a", "other.py", "source-a")).toBe("")
+  expect(comparisonFeedback(undefined, "tree-a", "palette.py", "source-a")).toBe("")
+})
