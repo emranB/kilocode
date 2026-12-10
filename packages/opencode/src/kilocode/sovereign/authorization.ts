@@ -226,22 +226,30 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           yield* ctx.metadata({ metadata: { observedSelector: error.selector } })
         throw error
       }
-      if (!restored && binding.exists && inputs?.["sovereign.verify.json"] &&
-          binding.target.endsWith(".c") && ctx.messages.findLast(m => m.info.role === "user")?.parts.some(p =>
-            p.type === "text" && !p.synthetic && requestsPublicTest(p.text) &&
-            !/\b(?:remove|delete|extract|discard)\b/i.test(p.text))) {
-        const fragment = yield* Effect.promise(() => inspectCModule(binding.target, before, after).catch(() => undefined))
-        if (fragment?.kind === "extraClose" && !(id === "edit" && params.oldString === before)) {
-          throw new Error(`Proposed change would break C in ${binding.target}: unmatched top-level closing brace (${fragment.line}:${fragment.column}) The file was not changed. Check the surrounding function boundaries. If a macro supplies the opening brace, use the entire observed source as oldString in a text edit.`)
+      yield* Effect.tryPromise(async () => {
+        if (!restored && binding.exists && inputs?.["sovereign.verify.json"] &&
+            binding.target.endsWith(".c") && ctx.messages.findLast(m => m.info.role === "user")?.parts.some(p =>
+              p.type === "text" && !p.synthetic && requestsPublicTest(p.text) &&
+              !/\b(?:remove|delete|extract|discard)\b/i.test(p.text))) {
+          const fragment = await inspectCModule(binding.target, before, after).catch(() => undefined)
+          if (fragment?.kind === "extraClose" && !(id === "edit" && params.oldString === before)) {
+            throw new Error(`Proposed change would break C in ${binding.target}: unmatched top-level closing brace (${fragment.line}:${fragment.column}) The file was not changed. Check the surrounding function boundaries. If a macro supplies the opening brace, use the entire observed source as oldString in a text edit.`)
+          }
+          if (id === "write" && fragment?.kind === "incomplete") throw new Error("Proposed C source ends before an opened block is closed. Preserve the current file and return complete function bodies.")
+          if (id === "write" && fragment?.kind === "fragment") throw new Error("Proposed write contains only the existing function " + fragment.name +
+            " and would discard the module's includes and other definitions. Read the current file and replace its function at lines " +
+            fragment.start + " through " + fragment.end + ", or write the complete module including those definitions.")
         }
-        if (id === "write" && fragment?.kind === "incomplete") throw new Error("Proposed C source ends before an opened block is closed. Preserve the current file and return complete function bodies.")
-        if (id === "write" && fragment?.kind === "fragment") throw new Error("Proposed write contains only the existing function " + fragment.name +
-          " and would discard the module's includes and other definitions. Read the current file and replace its function at lines " +
-          fragment.start + " through " + fragment.end + ", or write the complete module including those definitions.")
-      }
-      if (!restored && binding.exists && inputs?.["sovereign.verify.json"])
-        yield* Effect.promise(() => checkPythonRepair(binding.target, before, after, ctx.messages))
-      if (!restored) checkSyntax(binding.target, before, after)
+        if (!restored && binding.exists && inputs?.["sovereign.verify.json"])
+          await checkPythonRepair(binding.target, before, after, ctx.messages)
+        if (!restored) checkSyntax(binding.target, before, after)
+      }).pipe(Effect.catch(error => Effect.gen(function* () {
+        // Save the actual postimage assembled under the target and read grants.
+        // The failed tool receipt is evidence only and never commits the binding.
+        if (inputs?.["sovereign.verify.json"] && binding.exists)
+          yield* ctx.metadata({metadata: { rejectedDraft: { file: name, baseHash: createHash("sha256").update(bytes).digest("hex"), text: after } }})
+        throw error.cause
+      })))
       if (!restored && binding.exists && inputs && worktree === root &&
           (encoding === Encoding.DEFAULT || encoding === Encoding.UTF8_BOM)) {
         const read = ctx.filesystem.read

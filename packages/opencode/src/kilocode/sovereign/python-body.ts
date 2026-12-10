@@ -1,3 +1,4 @@
+import { inspectPython } from "./python-inspect"
 import type { PublicUnitLocations } from "./edit-build"
 
 type Scope = { name: string; signature: string; first: number; last: number }
@@ -88,19 +89,6 @@ else:
     print(json.dumps(proposals))
 `
 
-async function analyze(input: object) {
-  try {
-    const process = Bun.spawn(["/usr/bin/python3", "-I", "-S", "-c", inspect], {
-      cwd: "/", env: {}, stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "ignore",
-      signal: AbortSignal.timeout(5000),
-    })
-    const [output, code] = await Promise.all([new Response(process.stdout).text(), process.exited])
-    if (code === 0) return JSON.parse(output)
-  } catch {
-    // Existing exact edits remain available when this optional parser cannot inspect a body.
-  }
-}
-
 export async function pythonBodyScope(file: string, original: string | undefined, source: string,
   observed: Record<string, string> | undefined, locations: PublicUnitLocations | undefined): Promise<Scope | undefined> {
   if (process.platform !== "linux" || !/^(?:[a-zA-Z_]\w*\/)*[a-zA-Z_]\w*\.py$/.test(file) ||
@@ -110,7 +98,7 @@ export async function pythonBodyScope(file: string, original: string | undefined
     return lines.length ? [{ source, lines }] : []
   })
   if (!callers.length) return
-  return (await analyze({ module: file.slice(0, -3).replaceAll("/", "."), original, source, callers })) ?? undefined
+  return (await inspectPython(inspect, { module: file.slice(0, -3).replaceAll("/", "."), original, source, callers })) ?? undefined
 }
 
 export async function pythonBodyAlternatives(source: string, scope: Scope, response: string, seen: Set<string>): Promise<string[]> {
@@ -119,6 +107,6 @@ export async function pythonBodyAlternatives(source: string, scope: Scope, respo
   if (!Array.isArray(answer?.bodies) || !answer.bodies.length || answer.bodies.length > 3) return []
   const bodies = answer.bodies.filter((body: unknown) => typeof body === "string" && body.length > 0 && body.length <= 16_000)
   if (!bodies.length) return []
-  const proposals = await analyze({ source, scope, bodies })
+  const proposals = await inspectPython(inspect, { source, scope, bodies })
   return Array.isArray(proposals) ? proposals.filter((text: string) => !seen.has(text)) : []
 }

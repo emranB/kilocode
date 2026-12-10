@@ -1,11 +1,12 @@
 import { nativeExceptionLines, publicEqualAssertion, publicUnitEvidence, tracedPublicLines, unmetPublicExceptions } from "./edit-build"
 import { candidateDiagnostic, claimCandidateCheck, evaluateCandidateCheck, improvedPublicCandidate, type PublicReturnObservation } from "./candidate-check"
 import { documentedUnsupportedCli, sqliteRequirements, sqliteModule, type SqliteSchemaPlan } from "./sqlite-contract"
+import { checkedUnitLocations } from "./unit-progress"
 import { createOutput } from "./output"
 import { MAX_BYTES, MAX_LINES } from "@/tool/truncate"
 import { createHash } from "node:crypto"
 import { spawn } from "node:child_process"
-import { cp, open, writeFile } from "node:fs/promises"
+import { cp, open, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Cause, Effect } from "effect"
 import * as Permission from "@/permission"
@@ -110,14 +111,14 @@ export async function run(
   signal.throwIfAborted()
   await using owned = grant || privateStage ? undefined : await projection(dir, signal, allowed)
   const stage = privateStage ?? grant?.stage ?? owned!
-  if (owned && request.op === "verify" && publicInputs?.["sovereign.verify.json"]) {
-    const driver = request.args[0] === "--check" || request.args[0] === "--test" ? request.args[1] : request.args[0]
-    if (driver && Object.hasOwn(publicInputs, driver)) {
-      // Approval can outlive the files used to select the command. Check the
-      // private projection that the worker will actually receive.
-      const changed = await changedInput("/proc/self/fd/" + stage.handle.fd, publicInputs)
-      if (changed) throw new Error("Public verification input changed or is unavailable: " + changed)
-    }
+  const unitModule = request.op === "bash" && sqliteModule(request.command)
+  const driver = request.op === "verify" ? request.args[["--check", "--test"].includes(request.args[0]) ? 1 : 0] :
+    unitModule && unitModule.replaceAll(".", "/") + ".py"
+  if (owned && publicInputs?.["sovereign.verify.json"] && driver && Object.hasOwn(publicInputs, driver)) {
+    // Approval can outlive the files used to select the command. Check the
+    // private projection that the worker will actually receive.
+    const changed = await changedInput("/proc/self/fd/" + stage.handle.fd, publicInputs)
+    if (changed) throw new Error("Public verification input changed or is unavailable: " + changed)
   }
   await using outputDir = request.op === "package" ? await packageOutput() : undefined
   if (request.op === "package") {
@@ -273,7 +274,10 @@ export async function run(
   const observation = (request.op === "verify" || request.op === "bash") && createHash("sha256").update(JSON.stringify([
     request, Object.entries(publicInputs ?? {}).sort(), exit, timeoutMs, byteLength, text, diagnostic, replayText, saved?.restoreChecked?.filePath,
   ])).digest("hex")
-  return { ...result, ...saved, ...(observation && { publicObservation: observation }), ...(cComparisons && { cComparisons }) }
+  const unitLocations = timeoutMs === undefined && exit && publicInputs && unitModule && request.op === "bash"
+    ? await checkedUnitLocations(await realpath("/proc/self/fd/" + stage.handle.fd), dir.target, request.command, result.output, publicInputs) : undefined
+  signal.throwIfAborted()
+  return { ...result, ...saved, ...(observation && { publicObservation: observation }), ...(unitLocations && { unitLocations }), ...(cComparisons && { cComparisons }) }
 }
 
 type BashParams = { command: string; candidateCheck?:string; workdir?: string; timeout?: number; checkOnly?: boolean; sqliteSchema?: SqliteSchemaPlan; instrumentation?: "undefined-behavior" }
@@ -646,7 +650,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
             undefined,
             verification && dir.target === root ? sourceCheckpoint(ctx, root, params.command.trim()) : undefined,
             undefined,
-            verification && dir.target === root ? ctx.extra?.immutableInputs as ImmutableInputs | undefined : undefined,
+            (verification || sqliteModule(params.command)) && dir.target === root ? ctx.extra?.immutableInputs as ImmutableInputs | undefined : undefined,
             deadline,
           )
           cancelled.throwIfAborted()

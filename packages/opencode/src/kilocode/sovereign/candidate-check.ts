@@ -3,7 +3,8 @@ import { chmod, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/p
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { directory, openReadable, protectedName, relative } from "./filesystem"
-import { advancedPublicUnit, changedPublicStatements, rejectedRepairs, publicCheckText, publicRegression, publicUnitEvidence, publicUnitFailures, publicUnitLocations, type PublicUnitLocations } from "./edit-build"
+import { checkedUnitLocations } from "./unit-progress"
+import { advancedPublicUnit, changedPublicStatements, lostPublicAssertions, rejectedRepairs, publicCheckText, publicRegression, publicUnitEvidence, publicUnitFailures, publicUnitLocations, type PublicUnitLocations } from "./edit-build"
 import type { SqliteSchemaPlan } from "./sqlite-contract"
 import { workerFile } from "./worker-scope"
 
@@ -155,7 +156,7 @@ export function improvedPublicCandidate(root: string, immutable: Record<string, 
   for (const row of rows) {
     const next = row.original.unit?.failures ?? publicUnitFailures(row.original.output)
     const nextLocations = row.original.unit?.locations ?? publicUnitLocations(root, row.original.output, immutable)
-    if (next && (publicRegression(next, failures) || advancedPublicUnit(locations, nextLocations))) {
+    if (next && !lostPublicAssertions(locations, nextLocations).length && (publicRegression(next, failures) || advancedPublicUnit(locations, nextLocations))) {
       best = row
       failures = next
       locations = nextLocations
@@ -198,16 +199,19 @@ export function validationFeedback(last: EditValidation | undefined, tree: strin
 }
 
 export function checkedProposalMessage(root: string, input: string | Record<string, unknown>, feedback: string,
-  evidence: {tree?: string; file: string; sha: string; comparison?: CheckedComparison; trace?: CheckedTrace; exits?: ReadonlySet<number>},
+  evidence: {tree?: string; file: string; sha: string; comparison?: CheckedComparison; trace?: CheckedTrace; exits?: ReadonlySet<number>; drafts?: string},
   rejections = rejectedRepairs()) {
   const {tree, file, sha, comparison, trace, exits} = evidence
   const execution = trace && exits && matches(trace, tree, file, sha) ? {
     executedConditionalExits: [...exits].filter(line => trace.lines.has(line)),
     executionSource: {file: path.relative(root, file), sourceHash: sha, snapshot: tree, receipt: trace.receipt},
   } : undefined
-  const proposal = typeof input === "string" ? input : JSON.stringify({...input, ...execution})
-  const content = proposal + feedback + comparisonFeedback(comparison, tree, file, sha)
-  return rejections.messages(root, tree && checkedSourceKey(tree, file, sha), content)[0]
+  const proposal = typeof input === "string"
+    ? input + (execution ? "\n" + JSON.stringify(execution) : "")
+    : JSON.stringify({...input, ...execution})
+  return rejections.messages(root, tree && checkedSourceKey(tree, file, sha), proposal, feedback, {
+    comparison: comparisonFeedback(comparison, tree, file, sha), drafts: evidence.drafts,
+  })[0]
 }
 
 export function candidateDiagnostic(root: string, outcome: CandidateCheckOutcome) {
@@ -299,7 +303,9 @@ export async function evaluateCandidateCheck(
           await rename(next, leaf)
           const hash = sha(content)
           await checkpoint(hash)
-          const original = bounded(await run({ supplemental: false }), plan)
+          const raw = await run({ supplemental: false })
+          const original = bounded(raw, plan)
+          if (original.unit) original.unit.locations = await checkedUnitLocations(stage, root, plan.command, raw.output, plan.immutable) ?? original.unit.locations
           await checkpoint(hash)
           const row: CandidateCheckResult = { index, original }
           results.push(row)
