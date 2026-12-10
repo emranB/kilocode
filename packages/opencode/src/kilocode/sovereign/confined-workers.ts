@@ -1,5 +1,6 @@
 import { draftPage, type PrivateDraftRequest } from "./worker-scope"
-import { createHash } from "node:crypto"
+import { checkDescription, checkOutputSeal, RepeatedCheckPage, failureExcerpt, workerCheckPages, type WorkerCheckReceipt } from "./worker-check-evidence"
+import { createHash, randomUUID } from "node:crypto"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Cause, Effect, Schema } from "effect"
@@ -47,7 +48,7 @@ type Output = Record<string, string>
 type Acceptance = {
   criteria?: { source: string; line: number; observable: string; design: string; target: string; evidence: string }[]
 }
-type Receipt = { branch: string; model: string; files: Output; source: string }
+type Receipt = { branch: string; model: string; files: Output; source: string; checkReceipts?: WorkerCheckReceipt[] }
 type ApplicationCheck = {
   candidate: string
   command: string
@@ -59,11 +60,14 @@ type FailedCheck = {
   snapshot: string
   command: string
   diagnostic: string
+  excerpt?: string
+  receipt?: string
   previousApplicationCheck?: ApplicationCheck
   outputPath?: string
   contract?: Awaited<ReturnType<typeof checkCandidate>>["contract"]
 }
 type CheckObservation = {
+  receipt?: string
   candidate: string
   command: string
   failure: string
@@ -80,6 +84,8 @@ type Draft = Receipt & {
   checkedBy: string
   latestCheck: FailedCheck
   diagnostic: string
+  diagnosticCandidate?: string
+  diagnosticReceipt?: string
   rejectedEdit?: unknown
   rejectedStatement?: RejectedStatement
   observations?: CheckObservation[]
@@ -361,8 +367,8 @@ function independentEvidence(check: FailedCheck, editable: readonly string[], ob
       setup: check.contract.setup?.filter(publicSite),
     },
     passedRequirements: testNames(check.diagnostic, true),
-    observedChecks: observations.slice(-4).map(({ command, failure, sites, passedRequirements }) => ({
-      command,
+    observedChecks: observations.slice(-4).map(({ candidate, receipt, command, failure, sites, passedRequirements }) => ({
+      candidate, receipt, command,
       failure,
       sites: sites?.filter(publicSite),
       passedRequirements,
@@ -494,15 +500,18 @@ async function checkCandidate(
     undefined,
     observe,
   )
-  const exceptions = applicationWriteExceptions(result.output, files, writable)
+  const output = result.output.replace("\nFull output saved to: " + result.outputPath + " (read by lines or byteOffset/byteLimit)", "")
+  const exceptions = applicationWriteExceptions(output, files, writable)
   return {
     passed: result.exit === 0 && !exceptions.length,
     command: command.join(" "),
     exit: result.exit,
     outputPath: result.outputPath,
     outputBytes: result.byteLength,
+    [checkOutputSeal]: result[checkOutputSeal],
+    excerpt: result.exit || exceptions.length ? failureExcerpt(output, result.contract?.failure, result[checkOutputSeal]?.excerpt) : undefined,
     diagnostic: exceptions.length ? "Observed application write errors: " + JSON.stringify(exceptions).slice(0, 1100) +
-      "\n" + result.output.slice(0, 1200) : result.output.slice(0, 2400),
+      "\n" + output.slice(0, 1200) : output.slice(0, 2400),
     applicationExceptions: exceptions,
     contract: result.contract && exceptions.length ? { ...result.contract, writeErrors: exceptions } : result.contract,
   }
@@ -979,6 +988,19 @@ export function confinedWorkers(
             let draft = prior?.drafts?.find(saved => saved.branch === branch.name && saved.source === source &&
               (!fromOtherTier || (permitted.includes(saved.model) && permitted.includes(saved.checkedBy))))
             const commands = [plan.contracts?.[branch.name], plan.plans[branch.name]].filter((c) => c !== undefined)
+            const evidenceScope = hash([accessKey, turn, checkpoint, branch.name])
+            const checkReceipts = (draft?.checkReceipts ?? previous?.checkReceipts ?? [])
+              .filter(row => row.scope === evidenceScope).map(row => ({ ...row }))
+            function recordCheck(check: Awaited<ReturnType<typeof checkCandidate>>, snapshot: string) {
+              if (!check[checkOutputSeal]) return
+              const row: WorkerCheckReceipt = {
+                scope: evidenceScope, branch: branch.name, checkpoint, candidate: snapshot, command: check.command,
+                passed: check.passed, receipt: randomUUID(), outputPath: check.outputPath,
+                outputBytes: check.outputBytes, [checkOutputSeal]: check[checkOutputSeal],
+              }
+              checkReceipts.push(row)
+              return row.receipt
+            }
             async function recheck(saved: Receipt, phase: "retained-check" | "handoff-draft-check") {
               for (const command of commands) {
                 abort.throwIfAborted()
@@ -986,14 +1008,16 @@ export function confinedWorkers(
                 const check = await checkCandidate(
                   { ...original, ...saved.files }, command, ctx, abort, inputs, engine.observeFailedTest, branch.files,
                 )
-                await event(phase, { branch: branch.name, checkpoint, ...check })
-                if (!check.passed) return check
+                const candidate = hash({ ...original, ...saved.files })
+                const receipt = recordCheck(check, candidate)
+                await event(phase, { branch: branch.name, checkpoint, candidate, receipt, ...check })
+                if (!check.passed) return { ...check, receipt }
               }
             }
             if (previous && (!owner?.integrationFailed || (owner.integrationOwners && !integrationIssue))) {
               if (!await recheck(previous, "retained-check")) {
                 await event("reused", { branch: branch.name, model: previous.model, checkpoint, source })
-                return previous
+                return { ...previous, checkReceipts }
               }
             }
             // A fresh dispatch by the new parent has already run. On an explicit continuation,
@@ -1003,10 +1027,14 @@ export function confinedWorkers(
             if (alternate && draft && strongerCheck(draft.latestCheck, alternate.latestCheck, commands, branch.files) &&
                 hash({ ...original, ...alternate.files }) === alternate.latestCheck.snapshot) {
               const check = await recheck(alternate, "handoff-draft-check")
-              if (!check) return { branch: branch.name, model: alternate.checkedBy, files: alternate.files, source }
+              if (!check) return { branch: branch.name, model: alternate.checkedBy, files: alternate.files, source, checkReceipts }
               const latestCheck = { ...check, snapshot: alternate.latestCheck.snapshot }
-              if (strongerCheck(draft.latestCheck, latestCheck, commands, branch.files))
-                draft = { ...alternate, latestCheck, diagnostic: check.diagnostic }
+              if (strongerCheck(draft.latestCheck, latestCheck, commands, branch.files)) {
+                draft = { ...alternate, latestCheck, diagnostic: check.diagnostic, diagnosticCandidate: latestCheck.snapshot, diagnosticReceipt: check.receipt }
+                for (const row of alternate.checkReceipts ?? [])
+                  if (row.scope === evidenceScope && !checkReceipts.some(saved => saved.receipt === row.receipt))
+                    checkReceipts.push({ ...row })
+              }
             }
             const lastModel = draft?.model ?? (integrationIssue ? previous?.model : undefined)
             const route =
@@ -1019,6 +1047,8 @@ export function confinedWorkers(
               ? "The combined changes failed integration. Review your scoped implementation against its public contract."
               : (draft?.diagnostic ?? "")
             let edits: Output = previous?.files ?? draft?.files ?? Object.create(null)
+            let diagnosticReceipt = draft?.diagnosticReceipt
+            let diagnosticCandidate = draft?.diagnosticCandidate
             let checkedBy = draft?.checkedBy
             let latestCheck = draft?.latestCheck
             let rejectedEdit = draft?.rejectedEdit
@@ -1072,7 +1102,7 @@ export function confinedWorkers(
                   abort.throwIfAborted()
                   await verifyAuthority("dispatch")
                   const check = await checkCandidate(original, command, ctx, abort, inputs, engine.observeFailedTest, branch.files)
-                  await event("starter-check", { branch: branch.name, ...check })
+                  await event("starter-check", { branch: branch.name, checkpoint, candidate: starterHash, receipt: recordCheck(check, starterHash), ...check })
                   if (!check.passed) {
                     starterCheck = { ...check, snapshot: starterHash }
                     break
@@ -1097,6 +1127,8 @@ export function confinedWorkers(
                 think,
                 checkpoint,
               })
+              let attemptReceipt: string | undefined
+              let attemptCandidate = hash({ ...original, ...edits })
               try {
                 await Effect.runPromiseWith(runtime)(network)
                 const retainedFiles = { ...original, ...edits }
@@ -1104,7 +1136,8 @@ export function confinedWorkers(
                 const retainedRecovery = latestCheck?.snapshot === retainedHash
                   ? {
                       currentCandidate: retainedHash,
-                      latestCheck,
+                      latestCheck: { snapshot: latestCheck.snapshot, receipt: latestCheck.receipt, command: latestCheck.command, contract: latestCheck.contract,
+                        diagnostic: latestCheck.diagnostic, excerpt: latestCheck.excerpt, previousApplicationCheck: latestCheck.previousApplicationCheck },
                       rejectedEdit: repairRejection ? undefined : rejectedEdit,
                       focusPublicCheck: true,
                       passedRequirements: testNames(latestCheck.diagnostic, true).slice(0, 6),
@@ -1168,7 +1201,37 @@ export function confinedWorkers(
                   triedStatement = true
                   lastStatementScope = scope
                 }
+                attemptCandidate = currentCandidate
+                const pages = workerCheckPages(session, evidenceScope, checkReceipts)
                 const modelRequest = {
+                  currentCandidate,
+                  previousFailureCandidate: diagnosticCandidate,
+                  previousFailureReceipt: diagnosticReceipt,
+                  currentCheckReceipt: !independent ? retainedRecovery?.latestCheck.receipt : undefined,
+                  currentCheckFailure: !independent ? retainedRecovery?.latestCheck.excerpt : undefined,
+                  checkResults: pages.checks,
+                  readCheckPage: async (request: unknown) => {
+                    try {
+                      const page = await pages.read(request, abort, async (row, byteOffset) => {
+                        await Effect.runPromiseWith(runtime)(ctx.ask({
+                          permission: "read", always: [],
+                          patterns: [...new Set([worktree, instance.worktree].map(base => path.relative(base, row.outputPath)))],
+                          metadata: { operation: "read worker check output", ...checkDescription(row), byteOffset, disableAlways: true },
+                        }), { signal: abort })
+                        await verifyAuthority("provider")
+                        await applyCheckpoint(root, binding.handle.fd, inputs, {}, true, abort)
+                      })
+                      const positions = { receipt: page.receipt, branch: page.branch, checkpoint, candidate: page.candidate,
+                        command: page.command, byteOffset: page.byteOffset, endByteOffset: page.endByteOffset,
+                        totalBytes: page.totalBytes, nextByteOffset: page.nextByteOffset }
+                      await event("worker-check-page", positions)
+                      abort.throwIfAborted()
+                      return page
+                    } catch (cause) {
+                      abort.throwIfAborted()
+                      throw new WorkerAuthorityFailure(cause instanceof RepeatedCheckPage ? cause.message : "Worker check page unavailable.", { cause })
+                    }
+                  },
                   model: extra.workerCatalog![selected].id,
                   think,
                   thinkModeEnabled: () => policy.think,
@@ -1214,6 +1277,7 @@ export function confinedWorkers(
                       model: wireModel,
                       attempt: index + 1,
                       purpose,
+                      checkpoint, candidate: currentCandidate,
                       requestPath: request.file,
                       bytes: Buffer.byteLength(body),
                     })
@@ -1267,6 +1331,8 @@ export function confinedWorkers(
                     "That proposal already lost checked progress at this checkpoint. Edit the retained candidate differently.",
                   )
                 }
+                attemptCandidate = proposedHash
+                const firstCheck = checkReceipts.length
                 for (const command of commands) {
                   const check = await checkCandidate(
                     updated,
@@ -1277,12 +1343,15 @@ export function confinedWorkers(
                     engine.observeFailedTest,
                     branch.files,
                   )
-                  await event("branch-check", { branch: branch.name, model: selected, ...check })
+                  const receipt = recordCheck(check, proposedHash)
+                  await event("branch-check", { branch: branch.name, model: selected, checkpoint, candidate: proposedHash, receipt, ...check })
                   if (!check.passed) {
+                    attemptReceipt = receipt
                     const proposedCheck = {
-                      snapshot: proposedHash,
+                      snapshot: proposedHash, receipt,
                       command: check.command,
                       diagnostic: check.diagnostic,
+                      excerpt: check.excerpt,
                       contract: check.contract,
                       outputPath: check.outputPath,
                     }
@@ -1313,6 +1382,7 @@ export function confinedWorkers(
                     const progress = check.contract?.progress
                     const passed = testNames(check.diagnostic, true)
                     const observation = {
+                      receipt,
                       candidate: proposedHash,
                       command: check.command,
                       failure: check.contract?.failure ?? check.diagnostic.slice(0, 220),
@@ -1350,6 +1420,7 @@ export function confinedWorkers(
                     for (const issue of observation.clearedRuntime ?? [])
                       cleared.add(JSON.stringify([check.command, issue]))
                     if (regression && latestCheck) {
+                      for (const row of checkReceipts.slice(firstCheck)) row.rejected = true
                       if (statement && typeof value?.body === "string" && Array.isArray(value.imports)) {
                         const pageFailure = browserParserFailure(proposedCheck.contract?.page)?.detail
                         rejectedStatement = statementRejection(statement, currentCandidate, value, [pageFailure, observation.failure].filter(Boolean).join("\n"))
@@ -1357,7 +1428,7 @@ export function confinedWorkers(
                       await event("retained-progress", {
                         branch: branch.name,
                         retained: latestCheck.snapshot,
-                        rejected: proposedHash,
+                        rejected: proposedHash, checkpoint, receipt, command: check.command,
                         reason: regression,
                         outputPath: check.outputPath,
                       })
@@ -1439,6 +1510,7 @@ export function confinedWorkers(
                   if (Object.keys(changes).length) {
                     const previewFiles = { ...updated, ...changes }
                     const verdicts = []
+                    const firstReviewCheck = checkReceipts.length
                     for (const command of commands) {
                       abort.throwIfAborted()
                       try {
@@ -1456,6 +1528,7 @@ export function confinedWorkers(
                         branch.files,
                       )
                       verdicts.push({
+                        receipt: recordCheck(checked, hash(previewFiles)),
                         command: checked.command,
                         passed: checked.passed,
                         applicationExceptions: checked.applicationExceptions,
@@ -1472,6 +1545,7 @@ export function confinedWorkers(
                       verified,
                       verdicts,
                     })
+                    if (!verified) for (const row of checkReceipts.slice(firstReviewCheck)) row.rejected = true
                     if (verified) {
                       Object.assign(updated, changes)
                       Object.assign(proposedEdits, changes)
@@ -1483,16 +1557,20 @@ export function confinedWorkers(
                   branch: branch.name,
                   model: selected,
                   files: Object.keys(edits),
-                  candidate: hash(edits),
+                  candidate: hash(updated),
+                  editSet: hash(edits),
                 })
-                return { branch: branch.name, model: selected, files: edits, source }
+                return { branch: branch.name, model: selected, files: edits, source, checkReceipts }
               } catch (error) {
                 abort.throwIfAborted()
                 if (error instanceof WorkerAuthorityFailure) throw error
+                diagnosticReceipt = attemptReceipt
+                diagnosticCandidate = attemptCandidate
                 diagnostic = String(error).slice(-2400)
                 if (error instanceof engine.RejectedAnchor && error instanceof Error && "rejectedEdit" in error)
                   rejectedEdit = error.rejectedEdit
                 await event("attempt-failed", {
+                  checkpoint, candidate: attemptCandidate, receipt: attemptReceipt,
                   branch: branch.name,
                   model: selected,
                   attempt: index + 1,
@@ -1511,6 +1589,9 @@ export function confinedWorkers(
                 source,
                 latestCheck,
                 diagnostic,
+                diagnosticCandidate,
+                diagnosticReceipt,
+                checkReceipts,
                 rejectedEdit,
                 rejectedStatement,
                 observations,
@@ -1561,7 +1642,7 @@ export function confinedWorkers(
           }),
         { concurrency: 2 },
       )
-      const verified = results.filter((r): r is Receipt => r !== undefined)
+      const verified = results.filter(r => r !== undefined)
       const previousMarks = prior?.checkpoint === checkpoint ? (prior.milestones ?? []) : []
       const marks = new Set(previousMarks)
       for (const done of verified) marks.add(JSON.stringify([done.branch, "verified"]))

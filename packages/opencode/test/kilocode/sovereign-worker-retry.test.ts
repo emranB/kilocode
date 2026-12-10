@@ -50,6 +50,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
       think: boolean
       repair: boolean
       diagnostic: string
+      previousAttempt?: {candidate: string; feedback: string}
       input: string
       rejected?: unknown
       parserLine?: { original: string; caret: string; line: number }
@@ -119,6 +120,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
           think: body.think,
           repair,
           diagnostic: request.previousFailure,
+          previousAttempt: request.previousAttempt,
           input: request.files?.find((entry: { path: string }) => entry.path === file)?.text,
           rejected: request.recovery?.rejectedEdit,
           parserLine: request.parserLine,
@@ -627,7 +629,8 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
           expect(retained.metadata.parallel.status, retained.output).toBe("passed")
           const retry = requests.filter((r) => r.phase === 9 && r.branch === "quantity").at(-1)
           expect(retry?.input).toBe("export const value = 4;")
-          expect(retry?.diagnostic).toContain("lost checked progress")
+          expect(retry?.previousAttempt?.feedback).toContain("lost checked progress")
+          expect(retry?.previousAttempt?.candidate).not.toBe(retry?.checkedSourceRevision)
           expect(retry?.previous?.map((r) => r.failure).join(" ")).toContain("SyntaxError")
           expect(await readFile(retained.metadata.parallel.receipt, "utf8")).toContain('"phase":"retained-progress"')
           expect(await readFile(source, "utf8")).toBe("export const value = 5;")

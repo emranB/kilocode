@@ -25,6 +25,7 @@ import {
 import { InstanceState } from "@/effect/instance-state"
 import { changedInput, type ImmutableInputs } from "./immutable-inputs"
 import { captureFile } from "./worker-checkpoint"
+import { checkOutputSeal, sealCheckOutput } from "./worker-check-evidence"
 import { workerCheck } from "./worker-scope"
 import { checkContract, projectedSource } from "./check-contract"
 import { sourceCheckpoint } from "./checked-source"
@@ -188,7 +189,8 @@ export async function run(
       publisher.once("close", resolve)
     })
   }
-  const byteLength = (await handle.stat()).size
+  const outputStat = await handle.stat({ bigint: true })
+  const byteLength = Number(outputStat.size)
   const buffer = Buffer.alloc(Math.min(byteLength, MAX_BYTES))
   const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
   const text = buffer.toString("utf8", 0, bytesRead)
@@ -222,6 +224,7 @@ export async function run(
     truncated,
     outputPath: artifact.file,
     byteLength,
+    ...(observe && { [checkOutputSeal]: await sealCheckOutput(handle, outputStat, signal) }),
     returnedLines: text ? count : 0,
     contract,
   }
