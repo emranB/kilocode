@@ -140,6 +140,9 @@ export function relative(root: string, input: string) {
 const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
 const fd = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`
 const same = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino
+export function fileVersion(stat: BigIntStats) {
+  return { dev: String(stat.dev), ino: String(stat.ino), ctime: String(stat.ctimeNs), mode: Number(stat.mode & 0o777n) }
+}
 const changed = () => new Error("The filesystem target changed. Request authorization again.")
 
 async function mountID(handle: FileHandle) {
@@ -368,8 +371,18 @@ export async function bind(root: string, operation: Operation, input: string) {
         await file.writeFile(data)
         if (before) await file.chmod(Number(before.mode & 0o777n))
         await verify()
-        if (before) await rename(temp, entry)
-        else await link(temp, entry) // exclusive publication, including after an approval delay
+        if (before) {
+          await rename(temp, entry)
+          // Sample the installed inode through our open descriptor. A new lookup
+          // could attribute someone else's same-byte replacement to this commit.
+          const stats = await Promise.all([parent.handle.stat({ bigint: true }), file.stat({ bigint: true })]).catch(() => undefined)
+          if (stats && stats[1].mode === before.mode) {
+            const [directory, installed] = stats
+            return { parent: [String(directory.dev), String(directory.ino)], before: fileVersion(before), after: fileVersion(installed) }
+          }
+          return
+        }
+        await link(temp, entry) // exclusive publication, including after an approval delay
       } finally {
         await unlink(temp).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error
@@ -391,7 +404,7 @@ export async function bind(root: string, operation: Operation, input: string) {
         if (writing.has(target)) throw changed()
         writing.add(target)
         try {
-          await apply(data)
+          return await apply(data)
         } finally {
           writing.delete(target)
         }

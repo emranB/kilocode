@@ -17,6 +17,7 @@ import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { assertMutablePath } from "@/kilocode/agent-manager/protection"
 import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
 import { ObservedSelectorError, replaceSource } from "./source-edit"
+import { observedDraftRead } from "./confined-workers"
 import { checkedEditRevision, observedPage, replaceObservedLines } from "./observed-lines"
 import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
@@ -178,7 +179,7 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           metadata: { command, filepath: binding.target, operation, disableAlways: true },
         })
         ctx.abort.throwIfAborted()
-        yield* Effect.promise(() => binding.commit()).pipe(Effect.uninterruptible)
+        yield* Effect.promise(async () => { await binding.commit() }).pipe(Effect.uninterruptible)
         const title = id === "mkdir" ? "Created directory" : id === "rmdir" ? "Removed empty directory" : "Deleted file"
         return {
           title,
@@ -215,6 +216,12 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           : (selected?.after ?? replaceSource(before, params.oldString!, params.newString!, params.replaceAll,
               page && { filePath: binding.target, page }))
       } catch (error) {
+        if (!spec && id === "edit" && !params.replaceAll && params.oldString && params.oldString !== params.newString &&
+            !before.includes(params.oldString) && error instanceof Error && error.message.startsWith("Could not find oldString")) {
+          const read = observedDraftRead(ctx, root, name, params.oldString)
+          if (read) throw new Error("The submitted text was observed in a checked private draft. To inspect it, call background_process with " +
+            JSON.stringify(read) + ". Review the returned page before submitting a separate private correction.")
+        }
         if (error instanceof ObservedSelectorError)
           yield* ctx.metadata({ metadata: { observedSelector: error.selector } })
         throw error
@@ -300,10 +307,10 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
         ? yield* compareFirstEdit(ctx, root, path.relative(root, binding.target).split(path.sep).join("/"), bytes, encoded)
         : undefined
       ctx.abort.throwIfAborted()
-      yield* Effect.promise(() => binding.commit(encoded))
+      const versions = yield* Effect.promise(async () => await binding.commit(encoded))
       return {
         title: name,
-        metadata: { ...metadata, committedWrite, ...(restored?.reverted && { revertedPatch: restored.reverted }), ...(publicComparison && { publicComparison }) },
+        metadata: { ...metadata, committedWrite: { ...committedWrite, ...(versions && { versions }) }, ...(restored?.reverted && { revertedPatch: restored.reverted }), ...(publicComparison && { publicComparison }) },
         output: `Saved ${binding.target}`,
       }
     }),

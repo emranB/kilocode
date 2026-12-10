@@ -3,7 +3,7 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { existsSync } from "node:fs"
-import { open, readFile, writeFile } from "node:fs/promises"
+import { chmod, open, readFile, rename, symlink, writeFile } from "node:fs/promises"
 import * as http from "node:http"
 import path from "node:path"
 import { Readable } from "node:stream"
@@ -14,6 +14,7 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { checkContract, projectedSource } from "@/kilocode/sovereign/check-contract"
 import { type MessageV2 } from "@/session/message-v2"
+import { mutation } from "@/kilocode/sovereign/authorization"
 import { directory } from "@/kilocode/sovereign/filesystem"
 import { sourceCheckpoint } from "@/kilocode/sovereign/checked-source"
 import { confinedWorkers, preferredDraftRead } from "@/kilocode/sovereign/confined-workers"
@@ -47,6 +48,16 @@ const revision = (level: number) =>
     .update(JSON.stringify({ [checkedFile]: source(level), [checkFile]: publicCheck }))
     .digest("hex")
 
+const restoreCases = [
+  "checked restore", "unchecked return", "external intermediate", "external replacement",
+  "changed mode", "changed sibling", "rebound symlink", "changed check input", "changed extra pin",
+]
+
+async function replaceWithCopy(target: string) {
+  await writeFile(target + ".new", await readFile(target))
+  await rename(target + ".new", target)
+}
+
 test
   .skipIf(process.platform !== "linux" || !existsSync(plugin))
   .each([
@@ -61,6 +72,7 @@ test
     "parent draft selection",
     "more public assertions",
     "later workspace edit",
+    ...restoreCases,
     "Stop",
     "provider denial",
   ])("resumed scoped repair with %s", async (scenario) => {
@@ -73,7 +85,8 @@ test
     plans: { level: ["node", "--test", checkFile], ready: ["node", "ready-check.mjs"] },
     checks: { gate: ["node", "--test", checkFile], behavior: ["node", "ready-check.mjs"] },
   }
-  const privateRepair = ["parent draft selection", "more public assertions", "later workspace edit"].includes(scenario)
+  const restore = restoreCases.includes(scenario)
+  const privateRepair = restore || ["parent draft selection", "more public assertions", "later workspace edit"].includes(scenario)
   const starter = scenario === "equal starter progress" ? source(2) + "// original" :
     scenario === "more public assertions" ? source(0) : source(-1)
   for (const [name, text] of Object.entries({
@@ -81,6 +94,7 @@ test
     [checkedFile]: starter,
     [checkFile]: publicCheck,
     "ready.mjs": "export const ready = false",
+    "instructions.txt": "Implement the declared scopes.",
     "ready-check.mjs": "import { ready } from './ready.mjs'; if (!ready) throw Error('unready')",
     suite: JSON.stringify({
       suite: "custom",
@@ -92,6 +106,8 @@ test
     await writeFile(path.join(project.root, name), text)
 
   // Run only the two test-authored scripts against the controller's disposable candidate.
+  await using logs = await packageOutput()
+  let checksRun = 0
   using verifier = spyOn(processRunner, "run").mockImplementation(async (dir, request, signal) => {
     if (request.op !== "verify") throw Error("unexpected verification")
     const command = request.args.join(" ")
@@ -102,7 +118,7 @@ test
           ? ["ready-check.mjs"]
           : undefined
     if (!args) throw Error("unexpected check")
-    const outputPath = path.join(dir.target, "check.log")
+    const outputPath = path.join(logs.root, String(++checksRun))
     await using log = await open(outputPath, "wx")
     const child = Bun.spawn(["node", ...args], { cwd: dir.target, signal, stdout: log.fd, stderr: log.fd })
     const result = { exit: await child.exited, output: await readFile(outputPath, "utf8") }
@@ -255,6 +271,7 @@ test
             choose: () => Effect.succeed(""),
           },
           extra: {
+            immutableInputs: { "instructions.txt": createHash("sha256").update("Implement the declared scopes.").digest("hex") },
             model: { providerID: "ollama", id: "small" },
             sovereignOllama: { baseURL: "http://worker.invalid" },
             verifyWorkerAuthority: async (stage: string) => {
@@ -340,7 +357,82 @@ test
             const readPage = (actor: Tool.Context) => confinedWorkers(actor, undefined, undefined, false, read!.privateDraft)
             const denied = {...parent, filesystem: {...parent.filesystem!, packageWrite: () => false}}
             expect((await Effect.runPromiseExit(readPage(denied)))._tag).toBe("Failure")
-            const result = await Effect.runPromise(readPage(parent))
+            let result = await Effect.runPromise(readPage(parent))
+            if (restore) {
+              const target = path.join(project.root, checkedFile)
+              const saved = read!.privateDraft
+              const args = { ...saved, edits: [{ oldString: source(2), newString: source(3) }] }
+              const invoke = (actor: Tool.Context, request: PrivateDraftRequest) =>
+                Effect.runPromise(confinedWorkers(actor, undefined, undefined, false, request))
+              const history = parent.messages.at(-1)!.parts
+              function record(tool: string, input: Record<string, unknown>, output: { title: string; output: string; metadata: Record<string, unknown> }) {
+                const id = PartID.ascending()
+                history.push({ ...part, tool, id, callID: id, state: { ...output, status: "completed", time, input } })
+              }
+              history.push(check)
+              record("background_process", read!, result)
+              const native = { ...parent, filesystem: { ...parent.filesystem!, choose: () => Effect.succeed("Authorize this target") } }
+              const edit = { filePath: checkedFile, oldString: starter, newString: "import { unavailable } from 'node:fs'\n" + starter }
+              record("edit", edit, await Effect.runPromise(mutation("edit", edit, native)))
+              const outbound = history.at(-1)!
+              if (scenario === "external intermediate") await replaceWithCopy(target)
+              const broken = await processRunner.run(dir, { op: "verify", args: plan.plans.level.slice(1) }, ctx.abort, sessionID)
+              const offered = await sourceCheckpoint(parent, project.root, command)!(dir.handle.fd, broken)
+              expect(offered?.restoreChecked?.source).toBe(receipt?.checkedSource.files[checkedFile])
+              record("bash", { command }, { title: command, output: broken.output, metadata: { ...broken, ...offered } })
+              const write = scenario === "unchecked return" ? { filePath: checkedFile, content: starter } :
+                { filePath: checkedFile, restoreChecked: offered!.restoreChecked!.source }
+              record("write", write, await Effect.runPromise(mutation("write", write, native)))
+              expect(await readFile(target, "utf8")).toBe(starter)
+
+              if (scenario === "changed mode") await chmod(target, 0o700)
+              if (scenario === "changed sibling") await writeFile(path.join(project.root, "ready.mjs"), "// external change")
+              if (scenario === "external replacement") await replaceWithCopy(target)
+              if (scenario === "rebound symlink") {
+                await rename(target, target + ".saved")
+                await symlink(target + ".saved", target)
+              }
+              if (scenario === "changed check input") await replaceWithCopy(path.join(project.root, checkFile))
+              if (scenario === "changed extra pin") await replaceWithCopy(path.join(project.root, "instructions.txt"))
+              if (scenario !== "checked restore") {
+                await expect(invoke(parent, saved)).rejects.toThrow()
+                await expect(invoke(parent, args)).rejects.toThrow()
+                expect(await readFile(target, "utf8")).toBe(starter)
+                expect(await readFile(path.join(project.root, "ready.mjs"), "utf8")).toBe(
+                  scenario === "changed sibling" ? "// external change" : "export const ready = false")
+                return
+              }
+              await expect(invoke(parent, args)).rejects.toThrow("checkpoint")
+              await expect(invoke(denied, saved)).rejects.toThrow("grant")
+              await expect(invoke({ ...parent, sessionID: SessionID.descending() }, saved)).rejects.toThrow("checkpoint")
+              const laterTurn = { ...parent, messages: [...parent.messages, { ...ctx.messages[0], info: { ...ctx.messages[0].info, id: MessageID.ascending() } }] }
+              await expect(invoke(laterTurn, saved)).rejects.toThrow("checkpoint")
+              await expect(invoke({ ...parent, extra: { ...parent.extra, workerAuthority: "changed grants" } }, saved)).rejects.toThrow("checkpoint")
+              await expect(invoke(parent, { ...saved, candidate: revision(1) })).rejects.toThrow("checkpoint")
+              const missingEdit = { ...parent, messages: [...parent.messages.slice(0, -1), {
+                ...parent.messages.at(-1)!, parts: history.filter(p => p !== outbound),
+              }] }
+              await expect(invoke(missingEdit, saved)).rejects.toThrow("checkpoint")
+              await expect(invoke({ ...parent, abort: AbortSignal.abort() }, saved)).rejects.toThrow()
+              await expect(invoke({ ...parent, ask: () => Effect.die("declined read") }, saved)).rejects.toThrow("declined read")
+
+              const wrongScope = { filePath: checkedFile, oldString: source(2), newString: source(3) }
+              await expect(Effect.runPromise(mutation("edit", wrongScope, native))).rejects.toThrow(JSON.stringify(read))
+              const permissions: string[] = []
+              // The same parent session can change model after a rejected public edit.
+              parent.extra = { ...parent.extra, model: { providerID: "ollama", id: "large" } }
+              result = await invoke({ ...parent, ask: req => Effect.sync(() => { permissions.push(req.permission) }) }, saved)
+              expect(permissions).toEqual(["read"])
+              const page = JSON.parse(result.output)
+              expect(page.candidate).toBe(saved.candidate)
+              expect(page.checkpoint).not.toBe(saved.checkpoint)
+              expect(page.text).toBe(source(2))
+              await expect(invoke(parent, { ...args, checkpoint: page.checkpoint })).rejects.toThrow("checkpoint")
+              record("background_process", read!, result)
+              await expect(invoke(parent, args)).rejects.toThrow("checkpoint")
+              expect(await readFile(target, "utf8")).toBe(starter)
+              expect(await readFile(path.join(project.root, "ready.mjs"), "utf8")).toBe("export const ready = false")
+            }
             const reply = await ollamaChat(async (_url, init) => {
               const wire = JSON.parse(String(init.body)).messages
               expect(wire.at(-1).tool_name).toBe("background_process")
@@ -380,7 +472,13 @@ test
               await expect(retry()).rejects.toThrow("repeated or exhausted")
               expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
             }
-            const published = await Effect.runPromise(repair(parent))
+            const approvals: string[] = []
+            const published = await Effect.runPromise(repair({ ...parent, ask: req => Effect.sync(() => {
+              approvals.push(req.permission + " " + req.patterns.join(" "))
+              if (req.permission !== "bash") expect(req.metadata.checkpoint).toBe(correction.checkpoint)
+            }) }))
+            expect(approvals).toEqual(["background_process verify_parallel", "edit " + checkedFile, "edit ready.mjs",
+              ...Object.values(plan.plans).map(args => "bash " + args.join(" "))])
             expect(published.metadata.parallel.status).toBe("passed")
             const events = (await readFile(published.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
             const checks = events.slice(0, events.findIndex(e => e.phase === "merged"))

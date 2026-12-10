@@ -1,4 +1,5 @@
 import { InstanceState } from "@/effect/instance-state" // kilocode_change
+import { createHash } from "node:crypto" // kilocode_change
 import path from "node:path" // kilocode_change
 import type { Question } from "@/question" // kilocode_change
 import type { Intent } from "@/kilocode/sovereign/filesystem" // kilocode_change
@@ -126,6 +127,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     JSON.stringify([agent.name, agent.permission, agent.options, session.parentID, session.directory, session.permission,
       cfg.immutable_inputs, cfg.provider?.ollama, cfg.enabled_providers, cfg.disabled_providers, version])
   const initialAuthority = authority(input.agent, input.session, cfg, sandboxStatus.version)
+  const workerAuthority = createHash("sha256").update(initialAuthority).digest("hex")
   const verifyWorkerAuthority = () => run.promise(Effect.gen(function* () {
     const agent = yield* agents.get(input.agent.name)
     const session = yield* sessions.get(input.session.id)
@@ -148,6 +150,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       parallelModels: cfg.provider?.ollama?.models,
       parallelModelContexts: input.parallelModelContexts,
       workerCatalog: input.workerCatalog, // kilocode_change
+      workerAuthority, // kilocode_change
       verifyWorkerAuthority, // kilocode_change
       onWorkerPublication:input.onWorkerPublication, // kilocode_change
       canSeparateVerification: (command: string) => // kilocode_change

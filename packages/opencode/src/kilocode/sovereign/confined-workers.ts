@@ -9,6 +9,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 import { blockedInput } from "./immutable-inputs"
+import { restoredInputs, type InputIdentities } from "./restored-inputs"
 import { browserParserFailure } from "./check-contract"
 import { draftRepairScope } from "./edit-build"
 import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, newUnresolvedLine, privateStatement, samePublicFailure, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
@@ -31,6 +32,7 @@ type Extra = {
   model?: { id: string; providerID: string; api?: { url?: string }; limit?: { context: number } }
   sovereignOllama?: { baseURL?: string; apiKey?: string }
   workerCatalog?: Record<string, { id: string; context: number }>
+  workerAuthority?: string
   verifyWorkerAuthority?: (stage: "dispatch" | "provider" | "report" | "publish") => Promise<void>
   onWorkerPublication?: (receipt: WorkerPublication) => void
   parallelModels?: Record<
@@ -107,7 +109,10 @@ export type WorkerPublication = {
   report: string
   current: (signal: AbortSignal) => Promise<void>
 }
-type InputIdentities = Record<string, Pick<Checkpoint[string], "file" | "parent">>
+function branchSource(branch: Worker, inputs: InputIdentities) {
+  const names = [...new Set([...branch.files, ...branch.context])]
+  return hash(names.map(name => [name, inputs[name].file, inputs[name].parent]))
+}
 
 // A different model can resume after parent edits only when completed tool
 // receipts account for every changed input. An external write needs a fresh batch.
@@ -156,6 +161,37 @@ const retained = new Map<
   }
 >()
 const readDraftFiles = new WeakMap<Draft, Set<string>>()
+
+function draftPages(ctx: Tool.Context, root: string, turn: string, name: string) {
+  return ctx.messages.filter(m => m.info.role === "assistant" && m.info.parentID === turn && !m.info.error)
+    .flatMap(m => m.parts.filter(p => p.type === "tool")).flatMap(p => {
+      if (p.sessionID !== ctx.sessionID || p.tool !== "background_process" || p.state.status !== "completed" ||
+          p.state.time.compacted) return []
+      const report = p.state.metadata.parallel
+      return report?.directory === root && report.status === "draft-page" && report.page?.file === name
+        ? [{ input: p.state.input, checkpoint: report.checkpoint, page: report.page }] : []
+    })
+}
+
+export function observedDraftRead(ctx: Tool.Context, root: string, name: string, anchor: string) {
+  const turn = ctx.messages.findLast(m => m.info.role === "user")?.info.id
+  if (!turn || !ctx.filesystem?.packageWrite?.(path.join(root, name))) return
+  const matches = new Map<string, Record<string, unknown>>()
+  for (const { input, checkpoint, page } of draftPages(ctx, root, turn, name)) {
+    const batch = [...retained.values()].find(s => s.failure?.turn === turn && s.failure.receipt === page.batch &&
+      Date.now() - s.time <= 1800000)
+    const draft = batch?.drafts?.find(d => d.branch === page.branch && d.latestCheck.snapshot === page.candidate)
+    const text = draft?.files[name]
+    if (!text) continue
+    const at = text.indexOf(anchor)
+    if (at < page.offset || at !== text.lastIndexOf(anchor) || at + anchor.length > page.end) continue
+    matches.set(page.batch, { action: "verify_parallel", ...(input.plan && { plan: input.plan }),
+      ...(input.workers && { workers: input.workers }), privateDraft: { branch: page.branch, file: name, candidate: page.candidate,
+      checkpoint, offset: page.offset } })
+  }
+  if (matches.size === 1) return [...matches.values()][0]
+}
+
 const activeSessions = new Map<string, PromiseWithResolvers<void>>()
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 class WorkerAuthorityFailure extends Error {}
@@ -682,6 +718,20 @@ export function confinedWorkers(
         if (hash(declared) !== hash(source)) throw new Error("Worker plan changed during capture")
         inputs["sovereign.verify.json"] = declaration
       }
+      // Also bind readable pins outside the worker projection. An unverifiable
+      // extra pin disables restoration without broadening the worker's read scope.
+      const immutable = extra.immutableInputs ?? {}
+      const extraPins = Object.keys(immutable).map(name => path.relative(root, path.resolve(worktree, name)))
+        .filter(name => !Object.hasOwn(inputs, name))
+      // The merge helper accepts up to 110 entries with workspace-relative worker names.
+      const canBindPins = Object.keys(inputs).length + extraPins.length <= 110 &&
+        extraPins.every(name => name.split(path.sep).every(part => /^[\w-][\w.-]*$/.test(part)))
+      const pinInputs = canBindPins
+        ? yield* Effect.promise(() => authorizeReads(root, worktree, auth, extraPins, writes, immutable).catch(() => undefined))
+        : undefined
+      Object.assign(inputs, pinInputs)
+      const pinsMatch = pinInputs !== undefined && Object.entries(immutable).every(([name, sha]) =>
+        inputs[path.relative(root, path.resolve(worktree, name))]?.file?.sha === sha)
       const binding = yield* Effect.acquireRelease(
         Effect.promise(() => directory(root)),
         (d) => Effect.promise(() => d.handle.close()),
@@ -691,6 +741,7 @@ export function confinedWorkers(
       const rootIdentity = yield* Effect.promise(() => binding.handle.stat({ bigint: true }))
       const accessKey = hash([
         ctx.sessionID,
+        worktree, auth.scope, extra.workerAuthority, immutable,
         root,
         rootIdentity.dev.toString(),
         rootIdentity.ino.toString(),
@@ -703,9 +754,10 @@ export function confinedWorkers(
       const key = hash([accessKey, policy.parent])
       for (const [id, saved] of retained) if (Date.now() - saved.time > 1800000) retained.delete(id)
       const turn = ctx.messages.findLast((message) => message.info.role === "user")?.info.id
+      let originalCheckpoint: string | undefined
       function retireOtherDrafts() {
         for (const [entryKey, state] of retained) {
-          if (entryKey !== key && state.accessKey === accessKey && state.checkpoint === checkpoint && state.failure?.turn === turn)
+          if (entryKey !== key && state.accessKey === accessKey && (state.checkpoint === checkpoint || state.checkpoint === originalCheckpoint) && state.failure?.turn === turn)
             retained.delete(entryKey)
         }
       }
@@ -733,15 +785,38 @@ export function confinedWorkers(
       const recheckOnly = priorTier && { time: priorTier.time, receipts: priorTier.receipts }
       const continuationState: typeof recorded = local?.checkpoint === checkpoint ? local : handoff ?? recheckOnly ?? local
       const branch = privateDraft && branches.find(row => row.branch.name === privateDraft.branch)?.branch
-      const prior = privateDraft && turn
-        ? [...retained.values()].filter(saved => saved.accessKey === accessKey && saved.checkpoint === checkpoint &&
-            saved.failure?.turn === turn).sort((a, b) => b.time - a.time)[0]
-        : resume ? continuationState : undefined
-      const checked = branch && prior?.drafts?.find(draft => draft.branch === branch.name)
+      const matching = privateDraft && turn ? [...retained.values()].filter(saved =>
+        saved.accessKey === accessKey && saved.failure?.turn === turn).sort((a, b) => b.time - a.time) : []
+      let prior = privateDraft ? matching.find(saved => saved.checkpoint === checkpoint) : resume ? continuationState : undefined
       const editsRequested = privateDraft?.edits !== undefined
+      const batch = matching[0]
+      if (!prior && privateDraft?.candidate && privateDraft.checkpoint && branch && turn && pinsMatch && batch?.inputs && batch.failure) {
+        const saved = batch.drafts?.find(d => d.branch === branch.name && d.latestCheck.snapshot === privateDraft.candidate)
+        const oldRead = !editsRequested && privateDraft.checkpoint === batch.checkpoint
+        const freshPage = privateDraft.checkpoint === checkpoint && draftPages(ctx, root, turn, privateDraft.file)
+          .some(read => read.checkpoint === checkpoint && read.page.batch === batch.failure?.receipt &&
+            read.page.branch === branch.name && read.page.candidate === privateDraft.candidate)
+        if (saved && (oldRead || freshPage) && saved.source === branchSource(branch, batch.inputs) &&
+            restoredInputs(ctx, root, turn, batch.failure.receipt, batch.inputs, identities, writes)) {
+          originalCheckpoint = batch.checkpoint
+          prior = batch
+          // Only this explicit correction gets a view bound to the restored
+          // source. A page read never makes the batch eligible for auto-resume.
+          if (editsRequested) {
+            const previous = batch.inputs
+            function rebind<T extends Receipt>(row: T) {
+              const owner = plan.branches.find(b => b.name === row.branch)
+              if (!owner || branchSource(owner, previous) !== row.source) throw new Error("Private branch source changed")
+              return { ...row, source: branchSource(owner, identities) }
+            }
+            prior = { ...batch, checkpoint, receipts: batch.receipts.map(rebind), drafts: batch.drafts?.map(rebind) }
+          }
+        }
+      }
+      const checked = branch && prior?.drafts?.find(draft => draft.branch === branch.name)
       const parentEdits = [...(prior?.parentEdits ?? [])]
       if (privateDraft) {
-        if ((privateDraft.checkpoint !== undefined && privateDraft.checkpoint !== checkpoint) ||
+        if ((!originalCheckpoint && privateDraft.checkpoint !== undefined && privateDraft.checkpoint !== checkpoint) ||
             !branch || !checked || !branch.files.includes(privateDraft.file) || !Object.hasOwn(checked.files, privateDraft.file))
           throw new Error("No checked private draft for this file at the current project checkpoint.")
         const candidate = checked.latestCheck.snapshot
@@ -752,19 +827,24 @@ export function confinedWorkers(
           yield* ctx.ask({ permission: "read", patterns: [path.relative(worktree, path.join(root, privateDraft.file))],
             always: [], metadata: { operation: "read checked private draft", branch: branch.name, candidate, checkpoint } })
           yield* Effect.promise(() => verifyAuthority("report"))
+          if (hash(policy) !== hash(routing(extra))) throw new Error("Worker model policy changed during the private read")
           yield* Effect.promise(() => applyCheckpoint(root, binding.handle.fd, inputs, {}, true, ctx.abort))
           const page = draftPage(checked.files[privateDraft.file], privateDraft.offset ?? 0)
+          yield* Effect.promise(() => event("parent-draft-read", { file: privateDraft.file, candidate, checkpoint, offset: page.offset }))
+          ctx.abort.throwIfAborted()
           const seen = readDraftFiles.get(checked) ?? new Set<string>()
           seen.add(privateDraft.file)
           readDraftFiles.set(checked, seen)
-          yield* Effect.promise(() => event("parent-draft-read", { file: privateDraft.file, candidate, checkpoint, offset: page.offset }))
           return { title: "Checked private draft", output: JSON.stringify({ branch: branch.name, file: privateDraft.file, candidate, checkpoint,
             check: checked.latestCheck.command, failure: checked.latestCheck.contract?.failure ?? checked.diagnostic,
             passedSubtests: testNames(checked.latestCheck.diagnostic, true), ...page,
             repair: { action: "verify_parallel", privateDraft: { branch: branch.name, file: privateDraft.file, candidate, checkpoint },
               ...(preferences && { workers: preferences }), ...(proposal && { plan: proposal }) },
             instruction: "To correct this checked source, call background_process with repair and add privateDraft.edits containing exact oldString/newString pairs from this revision. For another page, add privateDraft.offset. The controller rechecks the branches and the combined changes before publishing." }),
-            metadata: { parallel: { status: "draft-page" as const, receipt: file.file, directory: root, checkpoint, editableFiles: [...writes],
+            metadata: { parallel: { status: "draft-page" as const,
+              page: { batch: prior?.failure?.receipt, branch: branch.name, file: privateDraft.file, candidate,
+                offset: page.offset, end: page.offset + page.text.length },
+              receipt: file.file, directory: root, checkpoint, editableFiles: [...writes],
               commands: Object.values(plan.checks).map(args => args.join(" ")), workers: [], resumable: false } } }
         }
         if (!privateDraft.edits?.length || privateDraft.edits.length > 8 || privateDraft.edits.some(edit => !edit.oldString))
@@ -889,7 +969,7 @@ export function confinedWorkers(
             const original = Object.fromEntries(
               [...branch.files, ...branch.context].map((name) => [name, inputs[name].content]),
             )
-            const source = hash(Object.keys(original).map((name) => [name, inputs[name].file, inputs[name].parent]))
+            const source = branchSource(branch, identities)
             const permitted = policy.retry ? policy.allowed.slice(policy.allowed.indexOf(model)) : [model]
             const owner = prior ?? handoff
             const fromOtherTier = !!owner && (owner === handoff || owner === recheckOnly)
@@ -1638,7 +1718,7 @@ export function confinedWorkers(
       const published = yield* Effect.tryPromise(async () => {
         ctx.abort.throwIfAborted()
         await verifyAuthority("report")
-        const live = await authorizeReads(root, worktree, auth, names, writes, extra.immutableInputs ?? {})
+        const live = await authorizeReads(root, worktree, auth, [...names, ...Object.keys(pinInputs ?? {})], writes, immutable)
         if (inputs["sovereign.verify.json"])
           live["sovereign.verify.json"] = await captureFile(root, "sovereign.verify.json", false)
         for (const name of Object.keys(inputs)) {

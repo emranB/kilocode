@@ -4,7 +4,7 @@ import { lstat, mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { Writable } from "node:stream"
 import { workspaceCommand } from "@kilocode/sandbox"
-import { directory, openReadable } from "./filesystem"
+import { directory, fileVersion, openReadable } from "./filesystem"
 import { packageOutput } from "./packages"
 
 type FileIdentity = { dev: string; ino: string; ctime: string; sha: string; mode: number }
@@ -37,10 +37,7 @@ export async function captureFile(root: string, relative: string, missing: boole
     parent: parentKey,
     content,
     file: {
-      dev: String(after.dev),
-      ino: String(after.ino),
-      ctime: String(after.ctimeNs),
-      mode: Number(after.mode & 0o777n),
+      ...fileVersion(after),
       sha: createHash("sha256").update(data).digest("hex"),
     },
   }
