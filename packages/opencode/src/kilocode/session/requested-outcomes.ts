@@ -226,8 +226,9 @@ export function outcomeSearch(item: Finding) {
   return item.kind === "display" ? escape(item.value) : "(?i)\\b" + escape(item.field) + "\\b"
 }
 
-// An empty search before a successful initializer cannot describe its output.
-export function outcomeProbeKey(pattern: string, parts: MessageV2.ToolPart[]) {
+// Search each saved workspace revision once. Without snapshots, a known initializer invalidates the old search.
+export function outcomeProbeKey(pattern: string, parts: MessageV2.ToolPart[], snapshot?: string) {
+  if (snapshot) return JSON.stringify([pattern, snapshot])
   const scaffold = parts.findLast(part => part.tool === "bash" && part.state.status === "completed" &&
     part.state.metadata?.exit === 0 && typeof part.state.input.command === "string" &&
     /(?:^|&&\s*)npm\s+(?:create|init)\s/.test(part.state.input.command))

@@ -61,6 +61,8 @@ test("a browser tab title requires reading the page head even when package and n
   const scaffold = {...built,id:"scaffold",state:{...built.state,input:{command:"cd ui && npm create generator ."}}} as unknown as MessageV2.ToolPart
   expect(outcomeProbeKey("title",[built])).toBe(outcomeProbeKey("title",[]))
   expect(outcomeProbeKey("title",[scaffold])).not.toBe(outcomeProbeKey("title",[]))
+  expect(outcomeProbeKey("title", [scaffold], "before")).toBe(outcomeProbeKey("title", [], "before"))
+  expect(outcomeProbeKey("title", [built], "after")).not.toBe(outcomeProbeKey("title", [built], "before"))
 })
 
 test("a declared package build is due only after an affected source edit and goes through its normal permission again after a later edit", () => {

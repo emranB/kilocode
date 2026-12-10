@@ -2779,8 +2779,10 @@ export const layer = Layer.effect(
             ctx.directory, firstCheckpoint, current, changedFiles, nextAction, Object.keys(tools), Math.min(11000, Math.floor(model.limit.context * (budgetStage > 1 ? 0.12 : budgetStage ? 0.2 : 0.4)))) : undefined
           const findings = findingsFor(msgs, lastUser.id)
           const unresolved = findings.filter(item => !item.passed)
-          const turnTools = msgs.filter(message => message.info.role === "assistant" && message.info.parentID === lastUser.id)
-            .flatMap(message => message.parts.filter((part): part is MessageV2.ToolPart => part.type === "tool"))
+          const turnParts = msgs.filter(message => message.info.role === "assistant" && message.info.parentID === lastUser.id)
+            .flatMap(message => message.parts)
+          const turnTools = turnParts.filter((part): part is MessageV2.ToolPart => part.type === "tool")
+          const outcomeSnapshot = criteria.length ? turnParts.findLast(part => part.type === "step-finish")?.snapshot ?? firstCheckpoint : undefined
           if (sovereign && process.platform === "linux" && tools.bash && criteria.length && !session.parentID &&
               confinedBuild === undefined && mutationFiles(turnTools).length && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json"))) {
             confinedBuild = yield* Effect.promise(() => captureFile(ctx.directory, "sovereign.verify.json", true)
@@ -2844,9 +2846,9 @@ export const layer = Layer.effect(
           const readback = tools.read && !localBuild && !reread && outcomeReadback(findings, turnTools, ctx.directory, requestedReads, immutableInputs)
           if (readback) requestedReads.add(readback.key)
           const toProbe = tools.grep && !localBuild && !readback && !reread && !search && unresolved.find(item => !item.observed &&
-            !probed.has(outcomeProbeKey(outcomeSearch(item), turnTools)) && Permission.evaluate("grep", outcomeSearch(item), agent.permission, session.permission ?? []).action === "allow")
+            !probed.has(outcomeProbeKey(outcomeSearch(item), turnTools, outcomeSnapshot)) && Permission.evaluate("grep", outcomeSearch(item), agent.permission, session.permission ?? []).action === "allow")
           const fieldSearch = toProbe ? { id: ulid(), input: { path: searchRoot, pattern: outcomeSearch(toProbe), limit: 24 } } : undefined
-          if (fieldSearch) probed.add(outcomeProbeKey(fieldSearch.input.pattern, turnTools))
+          if (fieldSearch) probed.add(outcomeProbeKey(fieldSearch.input.pattern, turnTools, outcomeSnapshot))
           const outcomeStatus = unresolved.length ? "Requested outcomes at this checkpoint:\n" + outcomeGuidance(findings) +
             "\nUse the source location or locate the responsible artifact, compare the whole requested value, and correct each pending outcome before finishing." : undefined
           let publicRead: { id: string; input: { filePath: string } } | undefined
@@ -4424,7 +4426,8 @@ export const layer = Layer.effect(
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const tools = parts.filter((part): part is MessageV2.ToolPart => part.type === "tool")
             if (artifact?.probe.observed(tools) || (findings.length && !unresolved.length)) artifact = undefined
-            if (canRecoverTactic && unresolved.length && handle.message.finish === "stop") {
+            const assessment = handle.message.finish === "stop" && !tools.length
+            if (canRecoverTactic && unresolved.length && handle.message.finish === "stop" && tools.length) {
               yield* observe({ info: handle.message, parts })
               const currentFindings = findingsFor([...msgs, { info: handle.message, parts }], lastUser.id)
               const remaining = currentFindings.filter(item => !item.passed)
@@ -4437,8 +4440,10 @@ export const layer = Layer.effect(
                   identity,
                 )
               }
-            } else if ((artifact || unresolved.length) && handle.message.finish === "stop" && !tools.length) {
-              const signature = JSON.stringify(unresolved.map(item => [item.kind, item.field, item.value, item.observed?.file, item.observed?.value, item.conflict?.file, item.conflict?.value]))
+            } else if ((artifact || unresolved.length) && assessment) {
+              const signature = JSON.stringify([outcomeSnapshot, selection.modelID, unresolved.map(item => [
+                item.kind, item.field, item.value, item.observed?.file, item.observed?.value, item.conflict?.file, item.conflict?.value,
+              ])])
               const challenged = unresolved.length ? challengedOutcomes.has(signature) : artifact?.challenged
               const report = unresolved.length
                 ? "These requested artifact outcomes remain unverified.\n" + outcomeGuidance(findings)
@@ -4452,7 +4457,22 @@ export const layer = Layer.effect(
                   text: report + " Full unverified assessment: " + outputPath })
               }
               if (!drafts.length) yield* sessions.updatePart({ id: PartID.ascending(), type: "text", sessionID, messageID: msg.id, text: report })
-              if (challenged) return "break" as const
+              // A shell can change generated files without a native edit receipt. Check
+              // that revision before using the retry budget for its artifact assessment.
+              if (!spec && recovery && !outcomeReviewOffered && unresolved.length && outcomeSnapshot && outcomeSnapshot !== candidate &&
+                  turnTools.some(part => part.tool === "bash" && part.state.status === "completed")) {
+                if (yield* verifyTurn(lastUser, handle.message.id)) return "continue" as const
+                if (terminal) return "break" as const
+              }
+              if (challenged) {
+                if (!unresolved.length || !canRecoverTactic) return "break" as const
+                if (!recovery?.advance()) {
+                  terminal = "repeated-failure"
+                  reason = report
+                  return "break" as const
+                }
+                compactionAttempts = 0
+              }
               if (unresolved.length) challengedOutcomes.add(signature)
               if (artifact) artifact.challenged = true
               actionRetry = unresolved.length
