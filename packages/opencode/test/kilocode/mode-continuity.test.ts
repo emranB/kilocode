@@ -12,17 +12,20 @@ import { lastParentFailure, pendingCheckRecovery, pendingWorkerChecks, simulated
 test("a reported parent failure gets a bounded repair turn after outstanding checks were requested", () => {
   const commands = ["check palette", "check layout"]
   const untested = pendingCheckRecovery(commands)
-  const failed = pendingCheckRecovery(commands, "check palette")
-  expect(pendingCheckRecovery(commands, "private branch check")).toEqual(untested)
+  const failed = pendingCheckRecovery(commands, { command: "check palette", snapshot: "source-A" })
+  expect(pendingCheckRecovery(commands, { command: "private branch check", snapshot: "source-A" })).toEqual(untested)
+  expect(failed.instruction).toContain("made no tool call and changed no files")
   expect(failed.instruction).toContain("before asking for this check again")
   expect(untested.signature).not.toBe(failed.signature)
-  expect(pendingCheckRecovery(commands, "check layout").signature).toBe(failed.signature)
+  expect(pendingCheckRecovery(commands, { command: "check layout", snapshot: "source-A" }).signature).toBe(failed.signature)
   const selection = {providerID: "ollama", modelID: "final"} as MessageV2.User["model"]
   const route = recovery([selection])
   expect(route.fail(untested.signature)).toBe("diagnostic")
   expect(route.fail(failed.signature)).toBe("requirements")
   expect(route.fail(failed.signature)).toBe("diagnostic")
   expect(route.fail(failed.signature)).toBe("stalled")
+  const changed = pendingCheckRecovery(commands, { command: "check palette", snapshot: "source-B" })
+  expect(route.fail(changed.signature)).not.toBe("stalled")
 })
 
 test("a parent check keeps its own failed receipt until the same source passes or the task moves on", () => {
