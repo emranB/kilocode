@@ -111,6 +111,20 @@ test("a new ambiguous anchor supersedes a stale read notice even when a later re
   expect(message.split("Session recovery record.")[0]).not.toContain("overlaps earlier inspection")
 })
 
+test("a compiler failure retains only repeated reads on its checked revision", () => {
+  const evidence = retryEvidence()
+  const root = process.cwd()
+  const check = {name: "build", command: "node --check runner.mjs", passed: false,
+    output: root + "/runner.mjs:2\n})\n ^\nSyntaxError: Unexpected token ')'"}
+  evidence.checks("saved", "local", [check], [], root)
+  evidence.notice("observation", "runner.mjs", "Repeated read.", "Choose a different source page.", "saved")
+  const guidance = (revision: string) =>
+    evidence.render("fix syntax", "plan", root, "base", revision, ["runner.mjs"], "fix syntax").split("Session recovery record.")[0]
+  expect(guidance("saved")).toContain("Choose a different source page.")
+  evidence.checks("changed", "local", [check], [], root)
+  expect(guidance("changed")).not.toContain("Choose a different source page.")
+})
+
 test("detects affected declared builds and gives exact nearby diff lines", () => {
   expect(affectedBuild("node --check core.mjs", ["docs.md"], "/project")).toBe(false)
   expect(affectedBuild("node --check core.mjs", ["/project/core.mjs"], "/project")).toBe(true)

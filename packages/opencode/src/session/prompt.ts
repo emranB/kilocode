@@ -2739,7 +2739,7 @@ export const layer = Layer.effect(
             ctx.directory, candidate, failedBuild.command) : undefined
           const compilerGuidance = compilerFault?.parser && "Current compiler failure in " + compilerFault.file + ":" +
             compilerFault.line + ". " + compilerFault.detail + "\n" + compilerFault.parser.source + "\n" + compilerFault.parser.caret +
-            "\nInspect the accepted edit around this line, correct the syntax, and rerun the build. Prior edit rejections are history."
+            "\nInspect the accepted edit around this line, correct the syntax, and rerun the build on the saved file."
           const checkedSiteRead = repairState?.needsInspection && pending?.path === path.resolve(ctx.directory, repairState.site.file)
           const reread = compilerGuidance ? undefined : candidateRead ?? (pending && !checkedSiteRead && !pending.missing && !pending.read && attempts === 1
             ? { id: ulid(), input: { filePath: pending.path, offset: pending.change.offset, limit: 60 } } : undefined)
@@ -4069,7 +4069,7 @@ export const layer = Layer.effect(
                 const target = [...new Set(paths)].sort().join(", ")
                 const detail = "The read of " + target + " added no new source lines at this checkpoint."
                 const direction = "Use the source already observed for one small permitted correction, or inspect a different implementation path implicated by the public caller."
-                evidence.notice("observation", target, detail, direction)
+                evidence.notice("observation", target, detail, direction, snapshot)
                 const next = yield* recoverTactic(detail, direction)
                 // This read added no evidence. Another automatic check would count a
                 // second retry for the same model action and hide its repeated signature.

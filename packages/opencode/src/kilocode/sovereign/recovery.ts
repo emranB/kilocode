@@ -159,7 +159,7 @@ export function retryEvidence() {
   const consumed = new Set<string>()
   const edits = editReceipts()
   const observations = new Map<string, string>()
-  type Repeat = { kind: "ambiguous" | "edit" | "denial" | "tool" | "check" | "retry" | "unchanged" | "observation"; target: string; detail: string; direction?: string }
+  type Repeat = { kind: "ambiguous" | "edit" | "denial" | "tool" | "check" | "retry" | "unchanged" | "observation"; target: string; detail: string; direction?: string; snapshot?: string }
   let repeat: Repeat | undefined
   let ambiguousEdit: { file: string; before: string; after: string; snapshot?: string } | undefined
   let repeatedEditReceipt: string | undefined
@@ -182,11 +182,11 @@ export function retryEvidence() {
     fullyRepeatedRead: focus.fullyRepeated,
     testedFailure: focus.tested,
     parserEdit(checkpoint?: string) { return focus.parserEdit(checkpoint, ambiguousEdit?.snapshot === checkpoint ? ambiguousEdit : undefined) },
-    notice(kind: Repeat["kind"], target: string, detail: string, direction?: string) {
+    notice(kind: Repeat["kind"], target: string, detail: string, direction?: string, snapshot?: string) {
       // A repeated verification at the same candidate can confirm the same
       // blocked edit. Keep its concrete file and tool error in the foreground.
       if ((kind === "check" || kind === "retry") && (repeat?.kind === "edit" || repeat?.kind === "ambiguous" || repeat?.kind === "denial" || repeat?.kind === "observation")) return
-      repeat = {kind, target, detail, direction}
+      repeat = {kind, target, detail, direction, snapshot}
     },
     interruption(checkpoint: string | undefined, model: string, detail: string) {
       const key = JSON.stringify([checkpoint, detail])
@@ -401,7 +401,10 @@ export function retryEvidence() {
       }
       const history = "Session recovery record. Earlier checks apply only to their tested snapshot. Recheck after changes.\n" + JSON.stringify(record)
       const context = [publicContext, workerGuidance(), history].filter(Boolean).join("\n\n")
-      if (!repeat || parser) return context
+      // A new rejection or repeated read on this checked revision still needs an actionable response.
+      const currentRetry = candidate && (repeat?.kind === "ambiguous" && ambiguousEdit?.snapshot === candidate ||
+        repeat?.kind === "observation" && repeat.snapshot === candidate)
+      if (!repeat || (parser && !currentRetry)) return context
       const failure = rows.findLast(row => !row.passed && row.snapshot === candidate)
       const file = JSON.stringify(repeat.target)
       let action = repeat.direction
