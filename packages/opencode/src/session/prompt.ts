@@ -11,7 +11,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { declaredWorkers, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
-import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, checkedRegionsSchema, checkedRuntimeLine, correctDraft, draftRepairScope, draftCorrectionSchema, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore } from "@/kilocode/sovereign/checked-source" // kilocode_change
@@ -23,7 +23,7 @@ import { workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
 import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
-import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, parentCheckResult, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
 import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -2800,7 +2800,8 @@ export const layer = Layer.effect(
           }
           const inspectParentChecks = sovereign && controlledMode === "code" && requestsWorkspaceWork(taskText) &&
             !!immutableInputs?.["sovereign.verify.json"] && canReadDeclaration(manifestPath)
-          if (inspectParentChecks && projectChecks === undefined && ((testAllowed && pending) || turnTools.some(part => part.state.status === "completed" && (
+          if (inspectParentChecks && projectChecks === undefined && ((testAllowed && (pending || turnTools.some(part =>
+              part.state.status === "completed" && part.state.metadata?.committedWrite))) || turnTools.some(part => part.state.status === "completed" && (
               (part.tool === "bash" && typeof part.state.metadata?.exit === "number" && part.state.metadata.exit !== 0) ||
               (part.tool === "background_process" && part.state.input.action === "verify_parallel"))))) {
             projectChecks = yield* Effect.promise(() => captureFile(ctx.directory, "sovereign.verify.json", false)
@@ -2840,12 +2841,12 @@ export const layer = Layer.effect(
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
           const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localComparison = privateCheck && allowedTest && {id:ulid(),input:{command:allowedTest,workdir:".",candidateCheck:privateCheck.token}}
-          const baseline = testAllowed && sovereign && !session.parentID && projectChecks &&
+          const parentChecks = testAllowed && sovereign && !session.parentID && projectChecks &&
             !pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.blocked
-            ? parentBaseline(turnTools, ctx.directory, availablePlan, projectChecks) : undefined
-          const reviewCommand = testAllowed && (editReview?.commands[0] ||
-            (baseline && Permission.evaluate("bash", baseline, agent.permission, session.permission ?? []).action !== "deny"
-              ? baseline : undefined))
+            ? [parentBaseline(turnTools, ctx.directory, availablePlan, projectChecks),
+                ...pendingParentChecks(turnTools, ctx.directory, availablePlan, projectChecks)] : []
+          const reviewCommand = testAllowed && (editReview?.commands[0] || parentChecks.find(command =>
+            command && Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action !== "deny"))
           const reviewCheck = reviewCommand ? { id: ulid(), input: { command: reviewCommand, workdir: "." } } : undefined
           const localBuild = reviewCheck || localComparison || localTest || (confinedBuild && tools.bash && canReadDeclaration(path.join(ctx.directory, "sovereign.verify.json")) &&
             pendingBuild(confinedBuild, ctx.directory, turnTools) ? {id: ulid(), input: confinedBuild} : undefined)
@@ -3435,7 +3436,7 @@ export const layer = Layer.effect(
             }
             return "continue" as const
           }
-          if (reviewCheck && editReview) {
+          if (reviewCheck && editReview && editReview.commands[0] === reviewCheck.input.command) {
             if (handle.message.error || KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const receipt = parts.find(part => part.type === "tool" && part.tool === "bash" && part.callID === reviewCheck.id)
@@ -4308,7 +4309,11 @@ export const layer = Layer.effect(
                       currentTools.some(part => part.tool === "bash" && part.state.input.command === command &&
                         part.state.status === "error" && (part.state.metadata?.permissionDecision || /user rejected|user dismissed|cancelled|aborted/i.test(part.state.error)))
                     if (denied) editReview.evidence.push(command + " was denied and remains unverified.")
-                    else editReview.commands.push(command)
+                    else {
+                      const prior = parentCheckResult([...msgs, {info: handle.message, parts}], lastUser, ctx.directory, command, tree)
+                      if (prior) editReview.evidence.push(command + " exited " + prior.exit + " (receipt " + prior.callID + ").")
+                      else editReview.commands.push(command)
+                    }
                   }
                   if (editReview.commands.length) {
                     actionRetry = "Verify the later edit against the registered project checks."

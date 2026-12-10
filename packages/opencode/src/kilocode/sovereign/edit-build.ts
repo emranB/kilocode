@@ -82,6 +82,48 @@ export function parentBaseline(
   }
 }
 
+// A committed parent write invalidates the owning branch's published check.
+// A later shell attempt consumes the offer even on failure. Only its normal
+// receipt can establish what actually ran and which revision it checked.
+export function pendingParentChecks(
+  parts: MessageV2.ToolPart[], root: string, plan: WorkerPlan | undefined, published: ReadonlySet<string>,
+) {
+  const pending = new Map<string, number>()
+  const denied = new Set<string>()
+  if (!plan) return []
+  for (const { tool, state } of parts) {
+    if (state.status === "pending" || state.status === "running") return []
+    if ((tool === "question" && state.status === "completed" && state.metadata?.dismissed) ||
+        (state.status === "error" &&
+          /user rejected|user dismissed|cancelled|canceled|aborted/i.test(state.error))) return []
+    if (tool === "background_process" && state.status === "completed" && state.input.action === "verify_parallel" &&
+        state.metadata?.parallel?.directory === root && state.metadata.parallel.publishedFiles?.length) pending.clear()
+    if ((tool === "edit" || tool === "write") && state.status === "completed") {
+      const write = state.metadata?.committedWrite
+      const target = state.metadata?.filepath
+      if (!write || typeof target !== "string" || !path.isAbsolute(target) ||
+          typeof write.after !== "string" || !/^[a-f0-9]{64}$/.test(write.after) || write.before === write.after) continue
+      const relative = path.relative(root, target).split(path.sep).join("/")
+      const owner = plan.branches.find(branch => branch.files.includes(relative))
+      const command = owner && plan.plans[owner.name]?.join(" ")
+      if (command && published.has(command)) pending.set(command, state.time.end)
+      continue
+    }
+    if (tool !== "bash") continue
+    const { command, workdir, candidateCheck, instrumentation, sqliteSchema } = state.input
+    if (typeof command !== "string" || path.resolve(root, String(workdir ?? ".")) !== root) continue
+    if (state.status === "error" && state.metadata?.permissionDecision) denied.add(command)
+    if (candidateCheck || instrumentation || sqliteSchema || state.input.checkOnly) continue
+    const checked = state.status === "completed" && Array.isArray(state.metadata?.checks)
+      ? state.metadata.checks.filter(row => Number.isSafeInteger(row?.exit)).map(row => row.command) : []
+    for (const name of [command, ...checked]) {
+      const committed = pending.get(name)
+      if (committed !== undefined && state.time.start >= committed) pending.delete(name)
+    }
+  }
+  return [...pending.keys()].filter(command => !denied.has(command))
+}
+
 export function registeredPublicTest(manifest: string) {
   const data = JSON.parse(manifest)
   const checks = data?.success

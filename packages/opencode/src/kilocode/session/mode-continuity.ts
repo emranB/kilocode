@@ -55,8 +55,12 @@ export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV
 }
 
 export function parentCheckPassed(history: MessageV2.WithParts[], user: MessageV2.User, root: string, command: string, snapshot: string) {
+  return parentCheckResult(history, user, root, command, snapshot)?.exit === 0
+}
+
+export function parentCheckResult(history: MessageV2.WithParts[], user: MessageV2.User, root: string, command: string, snapshot: string) {
   const result = lastParentResult(history, user, root, new Set([command]), false)
-  return result?.exit === 0 && result.snapshot === snapshot
+  return result?.snapshot === snapshot ? result : undefined
 }
 
 function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>, failedOnly: boolean) {
