@@ -3231,16 +3231,17 @@ export const layer = Layer.effect(
               const branchExits = missingException && diagnosis?.lines.length ? conditionalPythonExits(current.content!,diagnosis.lines,traced?.lines) : undefined
               const repeat = !!trace || !!rejectedSource || attempt>=3 || !!branchExits
               const diagnosisFocus = proof?.failures && diagnosis?.lines.length ? new Set(diagnosis.lines.flatMap(line=>[line-1,line,line+1])) : undefined
-              const canCompare = !!(!evidence && repeat && proof && immutableInputs && allowedTest && comparisons < 4 && (privateChecks.get(proof.tree) ?? 0)<2)
-              const restricted = !completeCandidate && !evidence && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus))
-              const proposedAnchors = restricted ? exactSourceAnchors(current.content!,trace ?? fault ?? (traced && branchExits ? branchExits : branchExits ? new Set([...branchExits,...(diagnosisFocus ?? [])]) : diagnosisFocus)) : undefined
-              const {anchors, suggested, chooseRegions} = completeCandidate || evidence || draft ? {anchors: undefined, suggested: undefined, chooseRegions: false} :
-                repairScope.next(rewrite, proposedAnchors, !!(canCompare && nativeScope), diagnosisKey)
-              const exactEdit = !!evidence || !!anchors || !!suggested || patchCurrent
-              const comparison = canCompare && !!(anchors?.length || suggested?.length)
-              const pythonScope = comparison && !nativeScope
+              const canCompare = !!(!completeCandidate && !draft && !evidence && proof && immutableInputs && allowedTest && comparisons < 4 && (privateChecks.get(proof.tree) ?? 0)<2)
+              // An observed call to a unique placeholder identifies the body even when the traceback ends in the caller.
+              const pythonScope = canCompare && !nativeScope
                 ? yield* Effect.promise(() => pythonBodyScope(path.relative(ctx.directory,rewrite), repairContext.original,
                     current.content!, repairContext.callers, proof?.locations)) : undefined
+              const restricted = !completeCandidate && !evidence && !draft && hasCandidate && (rejectedSource || fault || trace || (repeat && diagnosisFocus))
+              const proposedAnchors = restricted ? exactSourceAnchors(current.content!,trace ?? fault ?? (traced && branchExits ? branchExits : branchExits ? new Set([...branchExits,...(diagnosisFocus ?? [])]) : diagnosisFocus)) : undefined
+              const {anchors, suggested, chooseRegions} = completeCandidate || evidence || draft || pythonScope ? {anchors: undefined, suggested: undefined, chooseRegions: false} :
+                repairScope.next(rewrite, proposedAnchors, !!(canCompare && repeat && nativeScope), diagnosisKey)
+              const exactEdit = !!evidence || !!anchors || !!suggested || patchCurrent
+              const comparison = !!pythonScope || (canCompare && repeat && !!(anchors?.length || suggested?.length))
               const bodyComparison = comparison ? nativeScope : undefined
               const pythonInput = pythonScope && JSON.stringify({request:taskText, file:path.relative(ctx.directory,rewrite),
                 signature:pythonScope.signature, currentModule:current.content!, publicReferences:repairContext.context,
