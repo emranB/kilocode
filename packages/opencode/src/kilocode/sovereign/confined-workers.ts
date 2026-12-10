@@ -57,6 +57,7 @@ type CheckObservation = {
   passedRequirements: string[]
   regression?: string
   historicalCheck?: FailedCheck
+  baseCandidate?: string
   clearedRuntime?: string[]
 }
 type Draft = Receipt & {
@@ -876,6 +877,7 @@ export function confinedWorkers(
                       ...(regression && {
                         regression,
                         historicalCheck: proposedCheck,
+                        baseCandidate: currentCandidate,
                         rejectedChanges: proposal
                           .flatMap((row) => {
                             const before = (files[row.path] ?? "").split("\n"),
