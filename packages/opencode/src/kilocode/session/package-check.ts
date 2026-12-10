@@ -19,8 +19,16 @@ export function packageCommand(input: string, cwd: string) {
   return { kind, cwd, key: JSON.stringify([cwd, match[1].toLowerCase(), kind, scope]) }
 }
 
-export function pendingPackageChecks(messages: MessageV2.WithParts[], user: string, cwd: string) {
-  const pending = new Map<string, string>()
+export function packagePermissionBlocked(part: MessageV2.Part) {
+  return part.type === "tool" && part.state.status === "error" && (
+    !!part.state.metadata?.permissionDecision ||
+    /user (?:dismissed|rejected|denied)|permission[^\n]*denied|operator policy declined|tool execution aborted/i.test(part.state.error)
+  )
+}
+
+export function packageCheckReceipts(messages: MessageV2.WithParts[], user: string, cwd: string) {
+  const pending = new Map<string, { detail: string; executed: boolean }>()
+  const blocked = new Map<string, string>()
   for (const message of messages) {
     if (message.info.role !== "assistant" || message.info.parentID !== user) continue
     for (const part of message.parts) {
@@ -33,16 +41,30 @@ export function pendingPackageChecks(messages: MessageV2.WithParts[], user: stri
       if (!parsed) continue
       const { key, cwd: workdir } = parsed
       if (part.state.status === "error") {
-        if (parsed.kind === "build") pending.set(key, `${command} in ${workdir}: ${part.state.error.slice(0, 1200)}`)
+        if (packagePermissionBlocked(part)) {
+          blocked.set(key, command + " in " + workdir + " did not run: " + part.state.error.slice(0, 1200))
+        }
+        if (parsed.kind === "build" && !pending.get(key)?.executed) {
+          pending.set(key, { executed: false, detail: command + " in " + workdir + ": " + part.state.error.slice(0, 1200) })
+        }
         continue
       }
       const { metadata, output } = part.state
       const exit = part.tool === "bash" ? metadata.exit : metadata.exitCode
       if (exit === 0) pending.delete(key)
       else if (typeof exit === "number" || exit === null) {
-        pending.set(key, `${command} in ${workdir}: ${exit === null ? "no successful exit" : "exit code " + exit}.\n${output.slice(-1800)}`)
+        const relative = path.relative(cwd, workdir)
+        const contained = relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)
+        pending.set(key, { executed: typeof exit === "number" && contained, detail: `${command} in ${workdir}: ${exit === null ? "no successful exit" : "exit code " + exit}.\n${output.slice(-1800)}` })
       }
     }
   }
-  return [...pending.values()]
+  return [...pending].map(([key, check]) => ({
+    detail: check.executed && blocked.has(key) ? check.detail + "\n" + blocked.get(key) : check.detail,
+    eligible: check.executed && !blocked.has(key),
+  }))
+}
+
+export function pendingPackageChecks(messages: MessageV2.WithParts[], user: string, cwd: string) {
+  return packageCheckReceipts(messages, user, cwd).map(check => check.detail)
 }

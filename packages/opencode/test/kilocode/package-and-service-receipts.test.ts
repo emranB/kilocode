@@ -1,6 +1,7 @@
+import path from "node:path"
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { packageCommand, pendingPackageChecks } from "@/kilocode/session/package-check"
+import { packageCheckReceipts, packageCommand, pendingPackageChecks } from "@/kilocode/session/package-check"
 import { pendingServiceChanges, trackedStop } from "@/kilocode/session/tracked-stop"
 
 function turn(parts: unknown[], sessionID = "session") {
@@ -43,6 +44,25 @@ test("a later manifest install resolves ci in the same directory while the build
   receipts.push(turn([shell("cd demo && npm run build", 0)]))
   expect(pendingPackageChecks(receipts, "request", process.cwd())).toEqual([])
   expect(packageCommand("cd demo; npm install; npm run dev", process.cwd())).toBeUndefined()
+})
+
+test("only a failed package operation that ran in scope can advance a model route", () => {
+  const root = process.cwd()
+  const call = (workdir: string, status: "error" | "completed", exit?: number) => ({
+    type: "tool", tool: "bash", state: {
+      input: { command: "npm ci", workdir }, status, metadata: { exit }, output: "npm diagnostic",
+      error: "The user rejected permission to use this specific tool call.",
+    },
+  })
+  const history = [turn([call("studio", "completed", 1), call("../other", "completed", 1)])]
+  const failures = () => packageCheckReceipts(history, "request", root)
+  expect(failures().map(item => item.eligible)).toEqual([true, false])
+  expect(failures()[0].detail).toContain("npm ci in " + path.join(root, "studio") + ": exit code 1.")
+  history.push(turn([call("studio", "error")]))
+  expect(failures()[0].eligible).toBe(false)
+  expect(failures()[0].detail).toContain("did not run: The user rejected permission")
+  history.push(turn([call("studio", "completed", 0)]))
+  expect(failures().map(item => item.eligible)).toEqual([false])
 })
 
 test("only an affirmative request with one matching owned ready service can select its tracked ID", () => {
