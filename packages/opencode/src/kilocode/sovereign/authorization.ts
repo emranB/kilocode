@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { Parameters as write } from "@/tool/write"
 import { Parameters as glob } from "@/tool/glob"
 import { Parameters as grep } from "@/tool/grep"
@@ -278,7 +279,11 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
         : undefined
       ctx.abort.throwIfAborted()
       yield* Effect.promise(() => binding.commit(encoded))
-      return { title: name, metadata: { ...metadata, ...(publicComparison && { publicComparison }) }, output: `Saved ${binding.target}` }
+      const committedWrite = {
+        before: binding.exists ? createHash("sha256").update(bytes).digest("hex") : null,
+        after: createHash("sha256").update(encoded).digest("hex"),
+      }
+      return { title: name, metadata: { ...metadata, committedWrite, ...(publicComparison && { publicComparison }) }, output: `Saved ${binding.target}` }
     }),
   )
 }

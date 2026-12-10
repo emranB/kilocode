@@ -97,11 +97,42 @@ export type WorkerPublication = {
   report: string
   current: (signal: AbortSignal) => Promise<void>
 }
+type InputIdentities = Record<string, Pick<Checkpoint[string], "file" | "parent">>
+
+// A different model can resume after parent edits only when completed tool
+// receipts account for every changed input. An external write needs a fresh batch.
+function parentEditsMatch(ctx: Tool.Context, turn: string, root: string, since: number, before: InputIdentities, after: InputIdentities) {
+  const names = Object.keys(after)
+  if (Object.keys(before).length !== names.length) return false
+  return names.every(name => {
+    const previous = before[name]
+    const current = after[name]
+    if (!previous || hash(previous.parent) !== hash(current.parent)) return false
+    if (hash(previous.file) === hash(current.file)) return true
+    if (!current.file || (previous.file && current.file.mode !== previous.file.mode)) return false
+    let revision = previous.file?.sha ?? null
+    let edited = false
+    for (const message of ctx.messages) {
+      if (message.info.role !== "assistant" || message.info.parentID !== turn) continue
+      for (const part of message.parts) {
+        if (part.type !== "tool" || (part.tool !== "edit" && part.tool !== "write") || part.state.status !== "completed") continue
+        const meta = part.state.metadata
+        if (part.state.time.end < since || meta?.filepath !== path.join(root, name) || !meta.committedWrite) continue
+        if (meta.committedWrite.before !== revision) return false
+        revision = meta.committedWrite.after
+        edited = true
+      }
+    }
+    return edited && revision === current.file.sha
+  })
+}
+
 const retained = new Map<
   string,
   {
     time: number
     receipts: Receipt[]
+    inputs?: InputIdentities
     drafts?: Draft[]
     integrationFailed?: boolean
     integrationOwners?: Record<string, OwnerFailure>
@@ -542,9 +573,8 @@ export function confinedWorkers(
         Effect.promise(() => directory(root)),
         (d) => Effect.promise(() => d.handle.close()),
       )
-      const checkpoint = hash(
-        Object.fromEntries(Object.entries(inputs).map(([name, { file, parent }]) => [name, { file, parent }])),
-      )
+      const identities: InputIdentities = Object.fromEntries(Object.entries(inputs).map(([name, { file, parent }]) => [name, { file, parent }]))
+      const checkpoint = hash(identities)
       const rootIdentity = yield* Effect.promise(() => binding.handle.stat({ bigint: true }))
       const accessKey = hash([
         ctx.sessionID,
@@ -583,11 +613,12 @@ export function confinedWorkers(
       const eligibleParents = policy.retry ? policy.allowed.slice(0, policy.allowed.indexOf(policy.parent) + 1) : [policy.parent]
       const priorTier = resume && !privateDraft && turn && !handoff && local?.checkpoint !== checkpoint
         ? eligibleParents.map(id => retained.get(hash([accessKey, id])))
-            .filter((saved): saved is NonNullable<typeof saved> => !!saved && saved.failure?.turn === turn && saved.checkpoint !== checkpoint)
+            .filter((saved): saved is NonNullable<typeof saved> => !!saved && saved.failure?.turn === turn && saved.checkpoint !== checkpoint &&
+              !!saved.inputs && parentEditsMatch(ctx, turn, root, saved.time, saved.inputs, identities))
             .sort((a, b) => b.time - a.time)[0]
         : undefined
       const recheckOnly = priorTier && { time: priorTier.time, receipts: priorTier.receipts }
-      const continuationState: typeof recorded = local?.checkpoint === checkpoint ? local : handoff ?? recheckOnly
+      const continuationState: typeof recorded = local?.checkpoint === checkpoint ? local : handoff ?? recheckOnly ?? local
       const branch = privateDraft && branches.find(row => row.branch.name === privateDraft.branch)?.branch
       const prior = privateDraft && turn
         ? [...retained.values()].filter(saved => saved.accessKey === accessKey && saved.checkpoint === checkpoint &&
@@ -1360,7 +1391,7 @@ export function confinedWorkers(
       }
       const round = prior?.checkpoint === checkpoint ? (prior.round ?? 0) + 1 : 0
       const newlyPassed = [...marks].filter((mark) => !previousMarks.includes(mark))
-      const continuation = { checkpoint, round, milestones: [...marks], accessKey, parentEdits }
+      const continuation = { checkpoint, inputs: identities, round, milestones: [...marks], accessKey, parentEdits }
       const mayResume = !resume || (round < 3 && newlyPassed.length > 0)
       yield* Effect.promise(() => event("continuation-evidence", { checkpoint, round, newlyPassed, mayResume }))
       const metadata = {
