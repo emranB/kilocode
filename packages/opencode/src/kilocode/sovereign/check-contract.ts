@@ -83,15 +83,16 @@ export function reportedRoleMatch(output: string, controls: { role: string; name
     reportedNames: matches.map((control) => control.name).slice(0, 8),
   }
 }
-export function browserParserFailure(page?: BrowserPage) {
+export function browserParserFailure(page?: BrowserPage, matchesPath?: (pathname: string) => boolean) {
   return page?.events.find(
-    (event) =>
+    (event): event is typeof event & { path: string; line: number; detail: string } =>
       event.type === "exception" &&
       typeof event.path === "string" &&
       typeof event.line === "number" &&
       event.line > 0 &&
       typeof event.detail === "string" &&
-      /^SyntaxError:/.test(event.detail),
+      /^SyntaxError:/.test(event.detail) &&
+      (!matchesPath || matchesPath(event.path)),
   )
 }
 const browserFields = new Set([

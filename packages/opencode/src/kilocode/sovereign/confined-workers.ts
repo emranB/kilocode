@@ -344,8 +344,41 @@ function strongerCheck(before: FailedCheck, after: FailedCheck, commands: readon
     (advancedCheck(before, after, commands, writable) || !!lostCheckProgress(after, before, commands, writable))
 }
 
+function previousCheck(item: CheckObservation, writable: readonly string[]) {
+  const { historicalCheck, rejectionFact, rejectedExpression, ...observation } = item
+  if (!historicalCheck || historicalCheck.snapshot !== item.candidate || historicalCheck.receipt !== item.receipt)
+    return observation
+  const historicalRuntime = historicalCheck.contract?.runtime
+    ?.filter(row => writable.includes(row.site.file))
+    .map(({ failure, site }) => ({ failure, site }))
+  return historicalRuntime?.length ? { ...observation, historicalRuntime } : observation
+}
+
+function rejectedParserSite(contract: FailedCheck["contract"], files: Record<string, string | null>, file: string) {
+  if (!contract) return
+  const parseError = /^(?:SyntaxError|ParseError)(?:\s+\[[\w.-]+\])?:/
+  const primary = contract.endOfInput ?? ((contract.parser || parseError.test(contract.failure)) && contract.sites[0])
+  if (primary && primary.file === file)
+    return { rejectedLine: primary.line, failure: contract.failure.slice(0, 320) }
+
+  // Resolve the observed URL against checked names only. A root file and a
+  // public asset can have the same URL, so neither is evidence in that case.
+  const browser = browserParserFailure(contract.page, pathname => {
+    if (!pathname.startsWith("/")) return false
+    const asset = pathname.slice(1)
+    const matches = [asset, "public/" + asset].filter(name => Object.hasOwn(files, name))
+    return matches.length === 1 && matches[0] === file
+  })
+  if (browser) return {
+    rejectedLine: browser.line,
+    failure: browser.detail,
+    ...(typeof browser.column === "number" && browser.column > 0 && { column: browser.column }),
+  }
+  const runtime = contract.runtime?.find(row => row.site.file === file && parseError.test(row.failure))
+  if (runtime) return { rejectedLine: runtime.site.line, failure: runtime.failure }
+}
+
 function rejectedChanges(files: Record<string, string | null>, proposal: { path: string; content: string }[], check: FailedCheck) {
-  const parserSite = check.contract?.parser && check.contract.sites[0]
   return proposal.flatMap(row => {
     const before = (files[row.path] ?? "").split("\n")
     const after = row.content.split("\n")
@@ -353,17 +386,16 @@ function rejectedChanges(files: Record<string, string | null>, proposal: { path:
     while (first < before.length && first < after.length && before[first] === after[first]) first++
     if (first === before.length && first === after.length) return []
     // The parser can stop at a later edit or at the unchanged line following it.
-    const diff = parserSite?.file === row.path && parserSite.line > first + 4
-      ? draftRepairScope(files[row.path] ?? "", row.content, parserSite.line).changes
-      : undefined
+    const parser = rejectedParserSite(check.contract, files, row.path)
+    const diff = parser && draftRepairScope(files[row.path] ?? "", row.content, parser.rejectedLine).changes
     return [{
       path: row.path,
       line: first + 1,
       retained: before.slice(first, first + 4).join("\n").slice(0, 450),
       rejected: after.slice(first, first + 4).join("\n").slice(0, 450),
-      ...(diff && parserSite && { parserContext: { rejectedLine: parserSite.line, diff } }),
+      ...(diff && { parserContext: { ...parser, diff } }),
     }]
-  }).slice(0, 3)
+  })
 }
 
 function wholeFileProposal(check: FailedCheck, editable: readonly string[], observations: CheckObservation[], edits: Output) {
@@ -1165,7 +1197,7 @@ export function confinedWorkers(
                       passedRequirements: testNames(latestCheck.diagnostic, true).slice(0, 6),
                       previousChecks: observations
                         .filter((item) => item.candidate !== retainedHash)
-                        .map(({ historicalCheck, rejectionFact, rejectedExpression, ...observation }) => observation),
+                        .map(item => previousCheck(item, branch.files)),
                     }
                   : undefined
                 const target = engine.checkedRepairTarget(retainedRecovery, retainedFiles, branch.files)
@@ -1437,9 +1469,12 @@ export function confinedWorkers(
                           progress && !branch.files.includes(progress.file) &&
                             [progress.file, progress.scope, progress.steps.map(step => step.id)],
                           [...passed].sort(),
-                          changes.map(row => [row.path, row.line]).sort(),
+                          changes.slice(0, 3).map(row => [row.path, row.line]).sort(),
                         ]),
-                        rejectedChanges: changes,
+                        // Give the faulting file room in the preview without changing retry accounting.
+                        rejectedChanges: changes
+                          .toSorted((a, b) => Number(!!b.parserContext) - Number(!!a.parserContext))
+                          .slice(0, 3),
                       }),
                     }
                     // Repeated outcomes share a history slot. Different losses can have identical assertion text.
