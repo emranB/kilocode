@@ -26,15 +26,39 @@ export type PrivateStatement = Owner & {
   builtin?: BuiltinReceiver
 }
 
+// Observe balanced plain element tags. Attributes and character references need a full HTML parser.
+function literalElementText(expected: string) {
+  const stack: string[] = [], elements: string[] = [], text: string[] = []
+  for (const token of expected.split(/(<\/?[A-Za-z][A-Za-z0-9-]*>)/)) {
+    const tag = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)>$/.exec(token)
+    if (!tag) {
+      if (/[<>]|&(?:#x?[\da-f]+|[a-z][a-z0-9]*);/i.test(token)) return
+      text.push(token)
+      continue
+    }
+    const name = tag[2].toLowerCase()
+    if (tag[1]) {
+      if (stack.pop() !== name) return
+    } else {
+      if (!stack.length) elements.push(name)
+      stack.push(name)
+    }
+  }
+  if (!stack.length && elements.length) return { elements, text: text.join("") }
+}
+
 function observedHtmlText(target: PrivateStatement, source: string, facts: Facts) {
   const locator = facts.locator
   if (!locator || !locator.required.exact || locator.reportedWithRole !== 1 || locator.reportedWithExactName !== 0) return
-  const match = /^<([a-z][a-z0-9-]*)>([^<>]+)<\/\1>$/i.exec(locator.required.name)
-  if (!match) return
-  const names = facts.nameSources?.filter(item => item.role === locator.required.role && item.accessibleName === match[2])
-  if (names?.length !== 1 || names[0].hasAriaLabel || names[0].labelledBy.length) return
-  const labels = names[0].labels.filter(label => label.children.length === 1 && label.children[0] === match[1].toLowerCase())
-  if (labels.length !== 1) return
+  const fragment = literalElementText(locator.required.name)
+  if (!fragment) return
+  const names = facts.nameSources?.filter(item => item.role === locator.required.role && item.accessibleName === fragment.text)
+  if (names?.length !== 1 || names[0].hasAriaLabel) return
+  const name = names[0]
+  const origins: { tag: string; children: string[] }[] = name.labelledBy.length ? name.labelledBy : name.labels.length ? name.labels : [name.control]
+  if (origins.length !== 1 || origins[0].children.length !== fragment.elements.length ||
+    origins[0].children.some((tag, index) => tag !== fragment.elements[index])) return
+  const origin = origins[0]
   let statement: AnyNode
   try {
     const program = parse(target.previousStatement, { ecmaVersion: "latest", sourceType: "module" })
@@ -51,12 +75,12 @@ function observedHtmlText(target: PrivateStatement, source: string, facts: Facts
     const opening = /<([a-z][a-z0-9-]*)(?:\s+[^<>]*)?>\s*$/i.exec(prefix)
     const closing = /^\s*<\/([a-z][a-z0-9-]*)>/i.exec(template.quasis[index + 1].value.cooked ?? "")
     prefix += "value"
-    if (opening?.[1].toLowerCase() !== labels[0].tag || closing?.[1].toLowerCase() !== labels[0].tag) return []
+    if (opening?.[1].toLowerCase() !== origin.tag || closing?.[1].toLowerCase() !== origin.tag) return []
     return [{ start: target.start + expression.start, end: target.start + expression.end }]
   })
   if (values.length !== 1) return
   const [{ start, end }] = values
-  return { expected: locator.required.name, observed: match[2], child: match[1], value: source.slice(start, end),
+  return { expected: locator.required.name, observed: fragment.text, child: fragment.elements.join(", "), value: source.slice(start, end),
     start, end, revision: receiverRevision(source) }
 }
 
@@ -88,10 +112,10 @@ export function canWidenStatement(
 export function statementRejection(
   target: PrivateStatement,
   snapshot: string,
-  proposal: { body: string; imports: string[] } | { action: "bind_existing_builtin" } | { expression: string },
+  proposal: { body: string; imports: string[] } | { action: "bind_existing_builtin" } | { replacement: string },
   failure: string,
 ): RejectedStatement {
-  const edit = "action" in proposal ? target.builtin! : "expression" in proposal ? { body: proposal.expression, imports: [] } : proposal
+  const edit = "action" in proposal ? target.builtin! : "replacement" in proposal ? { body: proposal.replacement, imports: [] } : proposal
   return {
     snapshot, file: target.file, start: target.start, end: target.end,
     body: edit.body, imports: edit.imports, failure: failure.slice(0, 1600),
@@ -136,7 +160,8 @@ export function privateStatement(files: Files, writable: readonly string[], fact
   ]
     .filter((tag) => /^[a-z][a-z0-9-]{0,39}$/.test(tag))
     .slice(0, 8)
-  if (!runtime && tags.length < 2) return
+  const checkSingleTag = !runtime && tags.length === 1 && facts.locator && literalElementText(facts.locator.required.name)
+  if (!runtime && tags.length < 2 && !checkSingleTag) return
   const matches: PrivateStatement[] = []
   for (const file of writable) {
     const source = files[file]
@@ -200,6 +225,7 @@ export function privateStatement(files: Files, writable: readonly string[], fact
   const selected = matches.sort((a, b) => a.end - a.start - (b.end - b.start))[0]
   if (selected && runtime && command?.startsWith("node --test ")) selected.builtin = builtinReceiver(files[selected.file]!, selected, runtime)
   if (selected && !runtime) selected.textValue = observedHtmlText(selected, files[selected.file]!, facts)
+  if (checkSingleTag && !selected?.textValue) return
   return selected
 }
 
@@ -214,15 +240,15 @@ export function applyPrivateStatement(target: PrivateStatement, files: Files, va
     value = { body: choice.body, imports: choice.imports }
   }
   if (!value || typeof value !== "object") throw new Error("Missing private statement proposal.")
-  if ("expression" in value) {
+  if ("replacement" in value) {
     const field = target.textValue
-    if (!field || Object.keys(value).length !== 1 || typeof value.expression !== "string" || !value.expression.trim() ||
-      value.expression.length > 128000 || receiverRevision(original) !== field.revision || original.slice(field.start, field.end) !== field.value)
+    if (!field || Object.keys(value).length !== 1 || typeof value.replacement !== "string" || !value.replacement.trim() ||
+      value.replacement.length > 128000 || receiverRevision(original) !== field.revision || original.slice(field.start, field.end) !== field.value)
       throw new Error("The proposed expression does not match the observed private source.")
-    const expression = parse("(" + value.expression + "\n)", { ecmaVersion: "latest", sourceType: "module" })
+    const expression = parse("(" + value.replacement + "\n)", { ecmaVersion: "latest", sourceType: "module" })
     if (expression.body.length !== 1 || expression.body[0].type !== "ExpressionStatement")
       throw new Error("Supply one complete JavaScript expression.")
-    const content = original.slice(0, field.start) + value.expression + original.slice(field.end)
+    const content = original.slice(0, field.start) + value.replacement + original.slice(field.end)
     parse(content, { ecmaVersion: "latest", sourceType: "module", allowHashBang: true })
     if (Buffer.byteLength(content) > 256000) throw new Error("Private expression result exceeds the source size limit.")
     return [{ path: target.file, content }]

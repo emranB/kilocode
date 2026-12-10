@@ -283,10 +283,22 @@ test("a literal name observed as a nested element selects only its interpolated 
   }
   const selected = privateStatement(source, [file], facts)!
   expect(selected.textValue?.value).toBe("entry.caption")
-  const expression = { expression: "formatLabel(entry.caption)" }
-  expect(applyPrivateStatement(selected, source, expression)[0].content).toBe(code.replace("entry.caption", expression.expression))
+  const expression = { replacement: "formatLabel(entry.caption)" }
+  expect(applyPrivateStatement(selected, source, expression)[0].content).toBe(code.replace("entry.caption", expression.replacement))
   expect(() => applyPrivateStatement(selected, { [file]: code + "\n" }, expression)).toThrow("observed private source")
-  expect(() => applyPrivateStatement(selected, source, { expression: "let x=3;" })).toThrow()
+  expect(() => applyPrivateStatement(selected, source, { replacement: "let x=3;" })).toThrow()
+  const multi = {
+    ...facts,
+    locator: { ...facts.locator, required: { role: "button", name: "Press <kbd>Ctrl</kbd> + <kbd>K</kbd>", exact: true } },
+    nameSources: [{ role: "button", accessibleName: "Press Ctrl + K", control: { tag: "button", children: ["kbd", "kbd"] },
+      labels: [], labelledBy: [], hasAriaLabel: false }],
+  }
+  const other = "export function update(card, hint) { card.innerHTML = `<button>${hint.shortcut}</button>`; }"
+  const keyboard = privateStatement({ "help.js": other }, ["help.js"], multi)
+  expect(keyboard?.textValue?.value).toBe("hint.shortcut")
+  expect(keyboard?.textValue?.observed).toBe("Press Ctrl + K")
+  const uncertain = { ...multi, locator: { ...multi.locator, required: { ...multi.locator.required, name: "<small>A &amp; B</small>" } } }
+  expect(privateStatement({ "help.js": other }, ["help.js"], uncertain)?.textValue).toBeUndefined()
   expect(privateStatement(source, [file], { ...facts, locator: { ...facts.locator, required: { ...facts.locator.required, name: "A" } } })?.textValue).toBeUndefined()
   expect(privateStatement(source, [file], { ...facts, nameSources: [{ ...facts.nameSources[0], hasAriaLabel: true }] })?.textValue).toBeUndefined()
   expect(privateStatement({ [file]: code.replace("</label>", "</label><label>${entry.other}</label>") }, [file], facts)?.textValue).toBeUndefined()
