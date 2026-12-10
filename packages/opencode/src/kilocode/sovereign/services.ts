@@ -16,7 +16,7 @@ import { Worker, WorkerPlan } from "./worker-scope"
 
 const params = Schema.Struct({
   action: Schema.Literals(["start", "stop", "logs", "status", "list", "verify_parallel"]),
-  plan: Schema.optional(WorkerPlan),
+  plan: Schema.optional(WorkerPlan).annotate({ description: "For verify_parallel, an explicit worker plan. Defaults to the project declaration." }),
   workers: Schema.optional(
     Schema.Array(
       Worker.mapFields((fields) => ({
@@ -26,14 +26,14 @@ const params = Schema.Struct({
         reason: fields.reason,
       })),
     ),
-  ),
-  resumeParallel: Schema.optional(Schema.Boolean),
-  privateDraft: Schema.optional(PrivateDraftRequest),
-  command: Schema.optional(Schema.String),
-  workdir: Schema.optional(Schema.String),
-  description: Schema.optional(Schema.String),
-  ready: Schema.optional(Schema.Struct({ port: Schema.Number })),
-  id: Schema.optional(BackgroundProcess.ID),
+  ).annotate({ description: "For verify_parallel, optional model selections for the plan branches." }),
+  resumeParallel: Schema.optional(Schema.Boolean).annotate({ description: "For verify_parallel, continue a resumable checked batch." }),
+  privateDraft: Schema.optional(PrivateDraftRequest).annotate({ description: "For verify_parallel, inspect or correct a checked private draft." }),
+  command: Schema.optional(Schema.String).annotate({ description: "Required for start only. The npm service command." }),
+  workdir: Schema.optional(Schema.String).annotate({ description: "For start, the service working directory." }),
+  description: Schema.optional(Schema.String).annotate({ description: "For start, the service label." }),
+  ready: Schema.optional(Schema.Struct({ port: Schema.Number })).annotate({ description: "Required for start only. The service readiness port." }),
+  id: Schema.optional(BackgroundProcess.ID).annotate({ description: "Required for logs, status and stop. The tracked service ID." }),
 })
 
 async function released(port: number) {
