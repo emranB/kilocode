@@ -528,7 +528,7 @@ test
           }
         }
         const fresh = captures.findIndex((r) => r.kind === "independent")
-        const paired = (level: number, base = revision(2)) =>
+        const paired = (level: number) =>
           captures.findIndex(
             (r) =>
               r.kind === "proposal" &&
@@ -536,7 +536,7 @@ test
               r.candidate === revision(2) &&
               r.text === source(2) &&
               r.rejected.some(
-                (row) => row.baseCandidate === base && row.candidate === revision(level) && row.regression,
+                (row) => row.baseCandidate === revision(2) && row.candidate === revision(level) && row.regression,
               ),
           )
         if (scenario === "repeated rejected edit") {
@@ -573,7 +573,7 @@ test
           expect(events.filter((row) => row.phase === "retained-progress")).toHaveLength(4)
         } else if (scenario === "last scheduled rejection") {
           expect(fresh).toBe(1)
-          expect(paired(-2, revision(-1))).toBeGreaterThan(fresh)
+          expect(paired(-2)).toBeGreaterThan(fresh)
           expect(captures).toHaveLength(3)
         } else {
           expect(
@@ -586,8 +586,8 @@ test
           // Same assertion message, different public lines and rejected revisions.
           expect(paired(0)).toBeGreaterThan(paired(1))
           expect(fresh).toBeGreaterThan(paired(0))
-          expect(captures[fresh].text).toBe(starter)
-          expect(paired(-2, revision(-1))).toBeGreaterThan(fresh)
+          expect(captures[fresh].text).toBe(source(2))
+          expect(paired(-2)).toBeGreaterThan(fresh)
           expect(captures).toHaveLength(5)
         }
         const count = captures.length
