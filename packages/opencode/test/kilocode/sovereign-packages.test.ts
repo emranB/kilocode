@@ -172,6 +172,23 @@ test("a scoped check preserves bracketed native errors and only credits earlier 
   expect(result?.progress?.steps.map((s) => s.text)).toEqual(["await open()"])
 })
 
+test("repeated statements in a public check keep distinct, stable progress IDs", async () => {
+  const source = ["async function inspect() {", "  await sample()", "  assert.ok(first)",
+    "  await sample()", "  assert.ok(second)", "}"].join("\n")
+  const progressAt = async (line: number) => {
+    const output = "  error: 'Expected values to be strictly equal:'\n    at /app/check.mjs:" + line + ":3"
+    const check = await checkContract("node --test check.mjs", output, "/app",
+      async (file) => file === "check.mjs" ? source : undefined)
+    return check?.progress?.steps.filter(step => step.text === "await sample()").map(step => step.id) ?? []
+  }
+  const first = await progressAt(3)
+  const both = await progressAt(5)
+  expect(first).toHaveLength(1)
+  expect(both[0]).toBe(first[0])
+  expect(new Set(both).size).toBe(2)
+  expect(await progressAt(5)).toEqual(both)
+})
+
 test("a failed public assertion includes its setup helper and the matching scoped factory", async () => {
   const sources: Record<string, string> = {
     "check.mjs": [
