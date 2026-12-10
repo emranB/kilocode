@@ -28,6 +28,7 @@ import * as processRunner from "@/kilocode/sovereign/process"
 import { ollamaChat } from "@/kilocode/provider/ollama-chat"
 import { PrivateDraftRequest, type WorkerPlan } from "@/kilocode/sovereign/worker-scope"
 import type { Tool } from "@/tool/tool"
+import { MAX_BYTES } from "@/tool/truncate"
 import { provideTestInstance } from "../fixture/fixture"
 
 const plugin =
@@ -100,6 +101,8 @@ test
     "passing subtests from a direct Node script",
     "additional passing subtest with a duplicate label",
     "renamed duplicate passing subtest",
+    "shorter TAP comment with unchanged results",
+    "additional passing subtest after a long TAP comment",
     "last scheduled rejection",
     "promoted continuation",
     "different draft author",
@@ -115,8 +118,10 @@ test
   ])("resumed scoped repair with %s", async (scenario) => {
   await using project = await packageOutput()
   const renamed = scenario === "renamed duplicate passing subtest"
+  const shortened = scenario === "shorter TAP comment with unchanged results"
+  const longComment = scenario === "additional passing subtest after a long TAP comment"
   const duplicate = scenario === "additional passing subtest with a duplicate label"
-  const directScript = duplicate || renamed || scenario === "passing subtests from a direct Node script"
+  const directScript = duplicate || renamed || shortened || longComment || scenario === "passing subtests from a direct Node script"
   const expression = scenario === "whole-file repair after a rejected expression"
   const twoFiles = expression || scenario === "independent retry changes one of two files"
   const checkedFile = expression ? "caption.mjs" : "level.mjs"
@@ -125,7 +130,15 @@ test
   const draftLabel = 'export const label = "draft"\n'
   const checkFile = expression ? "caption-check.mjs" : directScript ? "checks.cjs" : "level-check.mjs"
   const levelCommand = directScript || expression ? ["node", checkFile] : ["node", "--test", checkFile]
-  const checkSource = expression ? captionCheck : renamed ? [
+  const checkSource = expression ? captionCheck : shortened || longComment ? [
+    'import("./level.mjs").then(({ level }) => {',
+    '  console.log("TAP version 13\\n1..3\\nok 1 - available")',
+    `  console.log("# " + "x".repeat(${shortened ? "level === 0 ? 65536 : 8" : "65536"}))`,
+    `  console.log((${shortened ? '"ok"' : 'level >= 1 ? "ok" : "not ok"'}) + " 2 - intermediate")`,
+    '  console.log("not ok 3 - complete")',
+    '  process.exitCode = 1',
+    '})',
+  ].join("\n") : renamed ? [
     'import("./level.mjs").then(({ level }) => {',
     '  console.log("TAP version 13\\n1..3\\nok 1 - available")',
     '  console.log("ok 2 - " + (level === 0 ? "available" : "present"))',
@@ -189,7 +202,9 @@ test
     const outputPath = artifact.file
     await using log = artifact.handle
     const child = Bun.spawn(["node", ...args], { cwd: dir.target, signal, stdout: log.fd, stderr: log.fd })
-    const result = { exit: await child.exited, output: await readFile(outputPath, "utf8") }
+    const exit = await child.exited
+    const bytes = await readFile(outputPath)
+    const result = { exit, output: bytes.subarray(0, MAX_BYTES).toString("utf8") }
     signal.throwIfAborted()
     const contract = result.exit
       ? await checkContract("node " + command, result.output, dir.target, projectedSource(dir.handle.fd))
@@ -198,9 +213,9 @@ test
       ...result,
       contract,
       outputPath,
-      byteLength: Buffer.byteLength(result.output),
+      byteLength: bytes.length,
       ...(observe && { [checkOutputSeal]: await sealCheckOutput(log, await log.stat({ bigint: true }), signal) }),
-      truncated: false,
+      truncated: bytes.length > MAX_BYTES,
       returnedLines: result.output.split("\n").length,
     }
   })
@@ -496,11 +511,18 @@ test
           expect(await readFile(path.join(project.root, sibling), "utf8")).toBe(draftLabel)
           return
         }
-        if (renamed) {
+        if (renamed || shortened) {
           const progress = events.find(row => row.phase === "continuation-evidence")
           expect(last.metadata.parallel.checkpoint).toBe(first.metadata.parallel.checkpoint)
           expect(events.some(row => row.phase === "branch-check" && row.candidate === revision(1))).toBe(true)
           const initial = (await readFile(first.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+          if (shortened) {
+            const before = initial.find(row => row.phase === "branch-check" && row.candidate === revision(0))
+            const after = events.find(row => row.phase === "branch-check" && row.candidate === revision(1))
+            expect(before.diagnostic).not.toContain("ok 2 - intermediate")
+            expect(after.diagnostic).toContain("ok 2 - intermediate")
+            expect(await readFile(before.outputPath, "utf8")).toContain("\nok 2 - intermediate\n")
+          }
           expect(initial.find(row => row.phase === "continuation-evidence").newlyPassed).toContain(
             JSON.stringify(["level", "node checks.cjs", "passing subtests", 2]))
           expect(progress.newlyPassed).toEqual([])

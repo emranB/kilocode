@@ -60,6 +60,7 @@ type ApplicationCheck = {
 type FailedCheck = {
   snapshot: string
   command: string
+  passingSubtests?: number
   diagnostic: string
   excerpt?: string
   receipt?: string
@@ -220,11 +221,6 @@ function testNames(diagnostic: string, passing: boolean) {
     .filter((name): name is string => name !== undefined && !/\s#\s*(?:skip|todo)\b/i.test(name))
 }
 
-// TAP labels may repeat or include candidate data. Only result records count toward continuation.
-function passingSubtests(diagnostic: string) {
-  return diagnostic.split(/\r?\n/).filter(line => /^ok \d+(?:\s|$)/.test(line) && !/\s#\s*(?:skip|todo)\b/i.test(line)).length
-}
-
 // A duplicated name, a skip, or a name observed with both outcomes cannot
 // establish that the same public subtest changed result between revisions.
 function lostSubtest(previous: string, next: string) {
@@ -336,9 +332,11 @@ function advancedCheck(
   if (previous.command !== next.command) return order.indexOf(next.command) > order.indexOf(previous.command)
   if (publicAdvance(previous, next, writable) > 0) return true
   if (clearedRuntime(previous, next, writable).length) return true
+  if (previous.passingSubtests === undefined || next.passingSubtests === undefined ||
+      next.passingSubtests <= previous.passingSubtests) return false
   const before = new Set(testNames(previous.diagnostic, true))
   const after = new Set(testNames(next.diagnostic, true))
-  return passingSubtests(next.diagnostic) > passingSubtests(previous.diagnostic) && [...before].every(name => after.has(name))
+  return [...before].every(name => after.has(name))
 }
 
 function strongerCheck(before: FailedCheck, after: FailedCheck, commands: readonly (readonly string[])[], writable: readonly string[]) {
@@ -532,6 +530,7 @@ async function checkCandidate(
     outputPath: result.outputPath,
     outputBytes: result.byteLength,
     [checkOutputSeal]: result[checkOutputSeal],
+    passingSubtests: result[checkOutputSeal]?.passingSubtests,
     excerpt: result.exit || exceptions.length ? failureExcerpt(output, result.contract?.failure, result[checkOutputSeal]?.excerpt) : undefined,
     diagnostic: exceptions.length ? "Observed application write errors: " + JSON.stringify(exceptions).slice(0, 1100) +
       "\n" + output.slice(0, 1200) : output.slice(0, 2400),
@@ -1085,7 +1084,7 @@ export function confinedWorkers(
             // Only progress present when this dispatch began can fund extra attempts.
             // A sequence of fresh model-authored exceptions must still terminate.
             const priorProgress = draft?.latestCheck.contract?.progress
-            let evidenceRepairsLeft = draft ? commands.length + passingSubtests(draft.latestCheck.diagnostic) +
+            let evidenceRepairsLeft = draft ? commands.length + (draft.latestCheck.passingSubtests ?? 0) +
               (priorProgress && !branch.files.includes(priorProgress.file) ? priorProgress.steps.length : 0) : 0
             const starterHash = hash(original)
             // An absent result is unchecked. A null result means the starter passed every branch check.
@@ -1379,6 +1378,7 @@ export function confinedWorkers(
                     const proposedCheck = {
                       snapshot: proposedHash, receipt,
                       command: check.command,
+                      passingSubtests: check.passingSubtests,
                       diagnostic: check.diagnostic,
                       excerpt: check.excerpt,
                       contract: check.contract,
@@ -1685,7 +1685,7 @@ export function confinedWorkers(
         const name = saved.branch
         const check = saved.latestCheck.command
         // Any registered check can emit TAP. Count passes even when labels depend on candidate data.
-        const passed = passingSubtests(saved.latestCheck.diagnostic)
+        const passed = saved.latestCheck.passingSubtests ?? 0
         for (let count = 1; count <= passed; count++)
           marks.add(JSON.stringify([name, check, "passing subtests", count]))
         // Runtime clearances are comparable at the same fixed public check site.

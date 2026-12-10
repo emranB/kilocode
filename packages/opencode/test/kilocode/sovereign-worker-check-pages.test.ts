@@ -17,6 +17,15 @@ async function artifact(content: string | Buffer) {
 const allow = async () => {}
 const signal = new AbortController().signal
 
+test("sealed TAP counts survive split records and exclude complete skip and todo directives", async () => {
+  // End successive blocks inside a result number, a directive, and a longer label word.
+  const first = "#".padEnd(8192 - "\nok 12".length, ".") + "\nok 12"
+  const skipped = "3 - repeated\r\nok 2 - deferred #".padEnd(8192 - 2, " ") + "sK"
+  const todo = "iP later\nok 3 - deferred # TODO\nok 4 - repeated".padEnd(8192 - 7, ".") + " # skip"
+  await using saved = await artifact(first + skipped + todo + "per\n  ok 5 - nested\nnot ok 6 - failed\nok 7")
+  expect(saved.row[checkOutputSeal].passingSubtests).toBe(3)
+})
+
 test("check pages reconstruct a long UTF-8 receipt through EOF with the rejected revision on every page", async () => {
   const content = "x".repeat(2047) + "🍃".repeat(6200) + "\nnot ok 2 - changed result\n"
   await using saved = await artifact(content)

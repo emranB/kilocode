@@ -40,6 +40,37 @@ export function failureExcerpt(output: string, failure?: string, savedExcerpt?: 
 const blockSize = 8192
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 
+// Count top-level numbered TAP passes while sealing the output. A block can
+// split the number, the directive, or the word boundary following SKIP / TODO.
+function tapCounter() {
+  let header = ""
+  let tail = ""
+  let excluded = false
+  return (chunk: string, eof: boolean) => {
+    let passed = 0
+    const lines = chunk.split("\n")
+    for (const [index, line] of lines.entries()) {
+      const end = index < lines.length - 1 || eof
+      // Only the prefix "ok N" and its delimiter matter, even for a long number.
+      if (header.length < 5) header = (header + line).replace(/^ok \d+/, "ok 0").slice(0, 5)
+      if (/^ok 0(?:\s|$)/.test(header) && !excluded) {
+        // Normalize spacing so even a directive split after arbitrary whitespace
+        // fits in the suffix " # skip". A block ending in "skip" may say "skipper".
+        const label = (tail + line + (end ? " " : "")).replace(/\s+/g, " ")
+        excluded = / # ?(?:skip|todo)(?=\W)/i.test(label)
+        tail = label.slice(-7)
+        if (end && !excluded) passed++
+      }
+      if (end) {
+        header = ""
+        tail = ""
+        excluded = false
+      }
+    }
+    return passed
+  }
+}
+
 // ctime may have coarser resolution than two consecutive same-length writes.
 // Capture block digests once, while the verifier still owns the output descriptor.
 export async function sealCheckOutput(handle: FileHandle, stat: BigIntStats, signal: AbortSignal) {
@@ -47,6 +78,8 @@ export async function sealCheckOutput(handle: FileHandle, stat: BigIntStats, sig
   const buffer = Buffer.alloc(blockSize)
   const size = Number(stat.size)
   const decoder = new TextDecoder()
+  const count = tapCounter()
+  let passingSubtests = 0
   let overlap = ""
   let excerpt: string | undefined
   for (let start = 0; start < size; start += blockSize) {
@@ -60,9 +93,11 @@ export async function sealCheckOutput(handle: FileHandle, stat: BigIntStats, sig
     }
     const bytes = buffer.subarray(0, length)
     blocks.push(digest(bytes))
+    const last = start + length === size
+    const chunk = decoder.decode(bytes, { stream: !last })
+    passingSubtests += count(chunk, last)
     if (!excerpt) {
-      const last = start + length === size
-      const window = overlap + decoder.decode(bytes, { stream: !last })
+      const window = overlap + chunk
       const row = failedTapRow.exec(window)
       if (row && (last || window.length - row.index >= excerptLength))
         excerpt = window.slice(row.index, row.index + excerptLength)
@@ -73,7 +108,7 @@ export async function sealCheckOutput(handle: FileHandle, stat: BigIntStats, sig
   }
   const after = await handle.stat({ bigint: true })
   if (after.ctimeNs !== stat.ctimeNs || after.size !== stat.size) throw new Error("Worker check output changed.")
-  return { version: fileVersion(stat), blocks, excerpt }
+  return { version: fileVersion(stat), blocks, excerpt, passingSubtests }
 }
 
 function validateOutput(row: WorkerCheckReceipt, stat: BigIntStats) {
