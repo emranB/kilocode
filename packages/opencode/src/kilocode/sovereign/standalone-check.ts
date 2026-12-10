@@ -31,7 +31,7 @@ function directInputs(source: string, driver: string) {
 }
 
 export async function standaloneCheck(root: string, parts: MessageV2.ToolPart[], pins: Record<string, string>,
-  readable: (absolute: string) => boolean) {
+  readable: (absolute: string) => boolean, explicitlyRequested = false) {
   const writes = parts.flatMap(part => committedParentFile(root, part) ?? [])
   if (!writes.length) return
   const pinned = async (file: string) => {
@@ -50,9 +50,10 @@ export async function standaloneCheck(root: string, parts: MessageV2.ToolPart[],
     if (args[1] === "--check") return
     const source = await pinned(driver)
     if (!source) return
-    const inputs = directInputs(source, driver)
-    if (!writes.some(file => inputs.has(file))) return
-    const pending = pendingWriteChecks(parts, root, file => inputs.has(file) ? command : undefined)
+    const inputs = explicitlyRequested ? undefined : directInputs(source, driver)
+    const covers = (file: string) => !inputs || inputs.has(file)
+    if (!writes.some(covers)) return
+    const pending = pendingWriteChecks(parts, root, file => covers(file) ? command : undefined)
     return { command, pending: pending.includes(command) }
   } catch {
     // A missing or invalid declaration or driver cannot select a shell action.

@@ -2857,7 +2857,7 @@ export const layer = Layer.effect(
           const standalone = inspectParentChecks && process.platform === "linux" && !availablePlan && !allowedTest && !ownedStop &&
             !GoalState.active(sessionID) && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
             permitsPublicTest(taskText) && immutableInputs
-            ? yield* Effect.promise(() => standaloneCheck(ctx.directory, turnTools, immutableInputs, canReadDeclaration)) : undefined
+            ? yield* Effect.promise(() => standaloneCheck(ctx.directory, turnTools, immutableInputs, canReadDeclaration, requestedTest)) : undefined
           if (standalone) requiredStandalone = { user: lastUser.id, command: standalone.command }
           const reviewCommand = testAllowed && (editReview?.commands[0] || parentChecks.find(command =>
             command && Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action !== "deny"))
@@ -3692,9 +3692,19 @@ export const layer = Layer.effect(
               const check = requiredStandalone.command
               const receipt = tree && parentCheckResult([...msgs, { info: handle.message, parts }], lastUser, ctx.directory, check, tree)
               if (!receipt || receipt.exit !== 0) {
-                terminal = "check-blocked"
-                reason = receipt ? check + " exited " + receipt.exit + " on the current revision." :
-                  "There is no completed public check on the current revision for " + check + "."
+                if (receipt && receipt.exit !== 0) {
+                  const repair = pendingCheckRecovery([check], receipt)
+                  const route = yield* parentRepairRoute(lastUser.model)
+                  if (route.fail(repair.signature) !== "stalled") {
+                    actionRetry = repair.instruction + "\n" + candidateDiagnostic(ctx.directory, receipt)
+                    return "continue" as const
+                  }
+                  terminal = "repeated-failure"
+                  reason = check + " still failed on the same revision after the available repairs."
+                } else {
+                  terminal = "check-blocked"
+                  reason = "There is no completed public check on the current revision for " + check + "."
+                }
                 return "break" as const
               }
             }

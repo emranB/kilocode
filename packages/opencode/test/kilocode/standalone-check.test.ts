@@ -29,6 +29,11 @@ test.skipIf(process.platform !== "linux")("a pinned behavioral test follows only
     await pin(manifest, JSON.stringify({ success: { build: "node --check " + driver, test: command } }))
     await pin(driver, 'import "../src/price.mjs";\nfs.readFileSync("./data/amount.txt"); fs.readFileSync("prefix.txt" + suffix); // readFile("scratch.txt")')
     expect(await select()).toBeUndefined()
+    // The public driver can invoke an executable without importing its source.
+    expect(await standaloneCheck(root, [write("src/engine.cpp", 1)], pins, () => true, true))
+      .toEqual({ command, pending: true })
+    expect(await standaloneCheck(root, [write("src/engine.cpp", 1)], pins, () => false, true))
+      .toBeUndefined()
     expect(await select(write("prefix.txt", 1))).toBeUndefined()
     expect(await select(write("scratch.txt", 1), part("read", {filePath:"data/amount.txt"}, {}, 2))).toBeUndefined()
     expect(await select(write("data/amount.txt", 1, "b", "b"), part("edit", {}, {}, 2, "error"))).toBeUndefined()
