@@ -2847,11 +2847,11 @@ export const layer = Layer.effect(
           const testTree = shouldTest ? yield* snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }) : undefined
           const localTest = shouldTest && testTree ? { id: ulid(), input: { command: allowedTest!, workdir: ".", ...(instrument && {instrumentation: "undefined-behavior" as const}), ...(sqlCheck && {sqliteSchema:sqlCheck}) } } : undefined
           const localComparison = privateCheck && allowedTest && {id:ulid(),input:{command:allowedTest,workdir:".",candidateCheck:privateCheck.token}}
-          const parentChecksAllowed = testAllowed && sovereign && !session.parentID && projectChecks &&
-            !pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.blocked
-          const parentChecks = parentChecksAllowed && projectChecks
-            ? [parentBaseline(turnTools, ctx.directory, availablePlan, projectChecks),
-                ...pendingParentChecks(turnTools, ctx.directory, availablePlan, projectChecks)] : []
+          const allowedParentChecks = testAllowed && sovereign && !session.parentID &&
+            !pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.blocked && projectChecks
+          const parentChecks = allowedParentChecks
+            ? [parentBaseline(turnTools, ctx.directory, availablePlan, allowedParentChecks),
+                ...pendingParentChecks(turnTools, ctx.directory, availablePlan, allowedParentChecks)] : []
           const reviewCommand = testAllowed && (editReview?.commands[0] || parentChecks.find(command =>
             command && Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action !== "deny"))
           const reviewCheck = reviewCommand ? { id: ulid(), input: { command: reviewCommand, workdir: "." } } : undefined
@@ -2977,7 +2977,7 @@ export const layer = Layer.effect(
             !resumedParallelReceipts.has(resumableReceipt) && resumedParallelReceipts.size < 3 && tools.background_process &&
             !KiloSessionPromptQueue.hasFollowup(sessionID) && availablePlan && requestedParallelPlan(taskText, availablePlan) &&
             !!resumableReceipt
-          const draftRead = parentChecksAllowed && directFailure && declaration && immutableInputs && !ownedStop && !request && !localBuild &&
+          const draftRead = allowedParentChecks && directFailure && declaration && immutableInputs && !ownedStop && !request && !localBuild &&
             tools.background_process && declaration.sha === immutableInputs["sovereign.verify.json"] &&
             preferredDraftRead(turnTools, lastUser.id, ctx.directory, declaration.plan, immutableInputs, directFailure, (tool, name) => {
               const file = path.join(ctx.directory, name)
