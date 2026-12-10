@@ -59,6 +59,8 @@ type CheckObservation = {
   regression?: string
   historicalCheck?: FailedCheck
   baseCandidate?: string
+  retainedCandidate?: string
+  rejectionFact?: string
   clearedRuntime?: string[]
 }
 type Draft = Receipt & {
@@ -68,6 +70,7 @@ type Draft = Receipt & {
   rejectedStatement?: RejectedStatement
   observations?: CheckObservation[]
   diagnoses?: Record<string, unknown>
+  shownRejections?: string[]
   triedIndependent?: boolean
   triedStatement?: boolean
   lastStatementScope?: string
@@ -211,6 +214,22 @@ function advancedCheck(
   const before = new Set(testNames(previous.diagnostic, true))
   const after = new Set(testNames(next.diagnostic, true))
   return after.size > before.size && [...before].every((name) => after.has(name))
+}
+
+function rejectedChanges(files: Record<string, string | null>, proposal: { path: string; content: string }[]) {
+  return proposal.flatMap(row => {
+    const before = (files[row.path] ?? "").split("\n")
+    const after = row.content.split("\n")
+    let first = 0
+    while (first < before.length && first < after.length && before[first] === after[first]) first++
+    if (first === before.length && first === after.length) return []
+    return [{
+      path: row.path,
+      line: first + 1,
+      retained: before.slice(first, first + 4).join("\n").slice(0, 450),
+      rejected: after.slice(first, first + 4).join("\n").slice(0, 450),
+    }]
+  }).slice(0, 3)
 }
 
 function independentEvidence(check: FailedCheck, editable: readonly string[], observations: CheckObservation[]) {
@@ -734,6 +753,11 @@ export function confinedWorkers(
             const cleared = new Set(draft?.cleared ?? [])
             const diagnoses = { ...draft?.diagnoses }
             const acceptance = { ...draft?.acceptance }
+            const shownRejections = new Set(prior?.checkpoint === checkpoint ? draft?.shownRejections : [])
+            const attemptedRepairs = new Set<string>()
+            const starterHash = hash(original)
+            // An absent result is unchecked. A null result means the starter passed every branch check.
+            let starterCheck: FailedCheck | null | undefined
             let triedIndependent = draft?.triedIndependent ?? false
             let triedStatement = draft?.triedStatement ?? false
             let lastStatementScope = draft?.lastStatementScope
@@ -747,14 +771,50 @@ export function confinedWorkers(
                 source,
                 candidate: latestCheck?.snapshot,
               })
-            for (const [index, selected] of attempts.entries()) {
+            function rejectionFacts(snapshot: string) {
+              return observations.flatMap(row =>
+                row.retainedCandidate === snapshot && row.rejectionFact ? [row.rejectionFact] : [],
+              )
+            }
+            for (let index = 0; ; index++) {
+              const scheduled = index < attempts.length
+              const selected = attempts[index] ?? finalModel
+              const lastResumedTier = resume && !privateDraft && policy.retry && selected === route.at(-1)
+              const pending = lastResumedTier && latestCheck && latestCheck.snapshot !== starterHash
+                ? rejectionFacts(latestCheck.snapshot).filter(fact => !shownRejections.has(fact) && !attemptedRepairs.has(fact))
+                : []
+              if (!scheduled && !pending.length) break
               abort.throwIfAborted()
               if (hash(policy) !== hash(routing(extra))) throw new Error("Worker model policy changed")
+              if (pending.length && starterCheck === undefined) {
+                // Compare the same registered checks before spending a request on this private revision.
+                starterCheck = null
+                for (const command of commands) {
+                  abort.throwIfAborted()
+                  await verifyAuthority("dispatch")
+                  const check = await checkCandidate(original, command, ctx, abort, inputs, engine.observeFailedTest, branch.files)
+                  await event("starter-check", { branch: branch.name, ...check })
+                  if (!check.passed) {
+                    starterCheck = { ...check, snapshot: starterHash }
+                    break
+                  }
+                }
+              }
+              const repairRejection = pending.length > 0 && !!starterCheck && !!latestCheck &&
+                !lostCheckProgress(starterCheck, latestCheck, commands, branch.files) &&
+                (advancedCheck(starterCheck, latestCheck, commands, branch.files) ||
+                  !!lostCheckProgress(latestCheck, starterCheck, commands, branch.files))
+              if (!scheduled && !repairRejection) break
+              // Failed construction and empty replies use up this opportunity too.
+              if (repairRejection) {
+                for (const fact of pending) attemptedRepairs.add(fact)
+              }
               const think = workerThink(extra, selected, policy.think)
               await event("worker-request", {
                 branch: branch.name,
                 model: selected,
-                reason: index ? "previous attempt failed" : draft ? "resume private checked candidate" : reason,
+                reason: repairRejection ? "repair retained source with new checked rejection"
+                  : index ? "previous attempt failed" : draft ? "resume private checked candidate" : reason,
                 attempt: index + 1,
                 think,
                 checkpoint,
@@ -767,13 +827,12 @@ export function confinedWorkers(
                   ? {
                       currentCandidate: retainedHash,
                       latestCheck,
-                      rejectedEdit,
+                      rejectedEdit: repairRejection ? undefined : rejectedEdit,
                       focusPublicCheck: true,
-                      passedRequirements: observations.findLast((item) => item.candidate === retainedHash)
-                        ?.passedRequirements,
+                      passedRequirements: testNames(latestCheck.diagnostic, true).slice(0, 6),
                       previousChecks: observations
                         .filter((item) => item.candidate !== retainedHash)
-                        .map(({ historicalCheck, ...observation }) => observation),
+                        .map(({ historicalCheck, rejectionFact, ...observation }) => observation),
                     }
                   : undefined
                 const target = engine.checkedRepairTarget(retainedRecovery, retainedFiles, branch.files)
@@ -784,7 +843,7 @@ export function confinedWorkers(
                 const textKey = narrow?.textValue && hash([retainedHash, selected, narrow.file, narrow.textValue.start])
                 const textOpportunity = !!textKey && !triedTextValues.has(textKey)
                 const widen = !textOpportunity && canWidenStatement(target?.kind, scope, lastStatementScope, widenedSnapshots.has(retainedHash))
-                const independent =
+                const independentOption =
                   !manual && draft &&
                   !textOpportunity && !triedIndependent &&
                   !widen &&
@@ -797,16 +856,28 @@ export function confinedWorkers(
                   !browserParserFailure(latestCheck.contract.page)
                     ? independentEvidence(latestCheck, branch.files, observations)
                     : undefined
+                // Keep a different eligible approach available after the scoped response is checked.
+                const localizedTarget = target && target.kind !== "public source selection"
+                if (repairRejection && index === attempts.length - 1 && (independentOption || narrow || localizedTarget))
+                  attempts.push(selected)
+                const independent = !repairRejection && independentOption
                 if (independent) triedIndependent = true
                 const files = independent ? original : retainedFiles
                 const currentCandidate = independent ? hash(original) : retainedHash
-                const recovery = independent ? undefined : retainedRecovery
+                // Line- and tail-only prompts omit part of the checked source. For the evidence
+                // retry, carry their check separately so the provider uses its ordinary edit schema.
+                const fullSource = repairRejection && localizedTarget
+                const recovery = independent ? undefined : fullSource && retainedRecovery ? {
+                  ...retainedRecovery,
+                  latestCheck: { ...retainedRecovery.latestCheck, contract: undefined },
+                  checkedContract: retainedRecovery.latestCheck.contract,
+                } : retainedRecovery
                 const repair = !!recovery
-                const parserLine = independent ? undefined : target
-                const statement = manual || independent || widen ? undefined :
+                const parserLine = independent || fullSource ? undefined : target
+                const statement = manual || independent || widen || repairRejection ? undefined :
                   narrow?.textValue && !textOpportunity ? { ...narrow, textValue: undefined } : narrow
                 if (statement?.textValue && textKey) triedTextValues.add(textKey)
-                if (widen) widenedSnapshots.add(retainedHash)
+                if (widen && !repairRejection) widenedSnapshots.add(retainedHash)
                 const previousStatement =
                   statement &&
                   rejectedStatement?.snapshot === currentCandidate &&
@@ -850,12 +921,15 @@ export function confinedWorkers(
                       if (hash(policy) !== hash(routing(extra))) throw new Error("Worker model policy changed")
                       await Effect.runPromiseWith(runtime)(network)
                       await verifyAuthority("provider")
+                      abort.throwIfAborted()
                     } catch (cause) {
                       throw new WorkerAuthorityFailure(String(cause), { cause })
                     }
                     const request = await createOutput(session)
                     await using handle = request.handle
                     await handle.writeFile(body)
+                    if (purpose === "proposal" && repair && !statement && (!parserLine || parserLine.kind === "public source selection"))
+                      for (const fact of rejectionFacts(currentCandidate)) shownRejections.add(fact)
                     await event("provider-request", {
                       branch: branch.name,
                       model: wireModel,
@@ -878,7 +952,7 @@ export function confinedWorkers(
                 if (manual) await event("parent-draft-edit", { branch: branch.name, file: manual.file, candidate: currentCandidate })
                 const proposal: { path: string; content: string }[] = statement
                   ? applyPrivateStatement(statement, files, value)
-                  : engine.validateProposal(value, branch.files, files, repair, manual ? undefined : rejectedEdit, manual ? undefined : parserLine, true)
+                  : engine.validateProposal(value, branch.files, files, repair, manual ? undefined : recovery?.rejectedEdit, manual ? undefined : parserLine, true)
                 if ((repair || integrationIssue) && proposal.every((row) => files[row.path] === row.content)) {
                   const reason = "The proposal repeated the checked failing code. Change the candidate before verifying again."
                   if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, reason)
@@ -951,46 +1025,40 @@ export function confinedWorkers(
                         (independent && !advancedCheck(latestCheck, proposedCheck, commands, branch.files)
                           ? "the independent proposal earned no additional passing checks"
                           : undefined))
+                    const changes = regression ? rejectedChanges(files, proposal) : []
+                    const progress = check.contract?.progress
+                    const passed = testNames(check.diagnostic, true)
                     const observation = {
                       candidate: proposedHash,
                       command: check.command,
                       failure: check.contract?.failure ?? check.diagnostic.slice(0, 220),
                       sites: check.contract?.sites.slice(0, 3),
-                      passedRequirements: testNames(check.diagnostic, true).slice(0, 6),
+                      passedRequirements: passed.slice(0, 6),
                       ...(!regression &&
                         latestCheck && { clearedRuntime: clearedRuntime(latestCheck, proposedCheck, branch.files) }),
-                      ...(regression && {
+                      ...(regression && latestCheck && {
                         regression,
                         historicalCheck: proposedCheck,
                         baseCandidate: currentCandidate,
-                        rejectedChanges: proposal
-                          .flatMap((row) => {
-                            const before = (files[row.path] ?? "").split("\n"),
-                              after = row.content.split("\n")
-                            const first = after.findIndex((line, i) => line !== before[i])
-                            if (first < 0) return []
-                            return [
-                              {
-                                path: row.path,
-                                line: first + 1,
-                                retained: before
-                                  .slice(first, first + 4)
-                                  .join("\n")
-                                  .slice(0, 450),
-                                rejected: after
-                                  .slice(first, first + 4)
-                                  .join("\n")
-                                  .slice(0, 450),
-                              },
-                            ]
-                          })
-                          .slice(0, 3),
+                        retainedCandidate: latestCheck.snapshot,
+                        // Distinct rejected implementations still get checked. Another spelling of an
+                        // edit with the same public outcome does not buy unbounded extra requests.
+                        rejectionFact: hash([
+                          checkpoint, latestCheck.snapshot, currentCandidate,
+                          check.command, regression, check.contract?.failure,
+                          check.contract?.sites.filter(site => !branch.files.includes(site.file)),
+                          progress && !branch.files.includes(progress.file) &&
+                            [progress.file, progress.scope, progress.steps.map(step => step.id)],
+                          [...passed].sort(),
+                          changes.map(row => [row.path, row.line]).sort(),
+                        ]),
+                        rejectedChanges: changes,
                       }),
                     }
-                    // One copy per distinct observed failure preserves earlier
-                    // behavior evidence when a later edit introduces a syntax error.
-                    const same = observations.findIndex(
-                      (item) => item.command === observation.command && item.failure === observation.failure,
+                    // Repeated outcomes share a history slot. Different losses can have identical assertion text.
+                    const same = observations.findIndex(item =>
+                      item.command === observation.command && item.failure === observation.failure &&
+                      item.rejectionFact === observation.rejectionFact && hash(item.sites ?? []) === hash(observation.sites ?? []),
                     )
                     if (same >= 0) observations.splice(same, 1)
                     observations.push(observation)
@@ -1158,6 +1226,7 @@ export function confinedWorkers(
                 rejectedStatement,
                 observations,
                 diagnoses,
+                shownRejections: [...shownRejections],
                 triedIndependent,
                 triedStatement,
                 lastStatementScope,
@@ -1210,8 +1279,7 @@ export function confinedWorkers(
       for (const saved of drafts) {
         const name = saved.branch
         const check = saved.latestCheck.command
-        const passed =
-          saved.observations?.findLast((row) => row.candidate === saved.latestCheck.snapshot)?.passedRequirements ?? []
+        const passed = testNames(saved.latestCheck.diagnostic, true).slice(0, 6)
         for (const issue of saved.cleared ?? [])
           marks.add(JSON.stringify([name, "previous error no longer observed", issue]))
         for (const requirement of passed) marks.add(JSON.stringify([name, check, requirement]))
