@@ -321,6 +321,15 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
   },
 )
 
+// Without a verifier service, launch only the named test driver on the production projection.
+function projectedVerifier(root: string, file: string) {
+  if (process.env.SOVEREIGN_WORKSPACE_SOCKET) return
+  return spyOn(workspace, "workspaceCommand").mockImplementation(request => {
+    expect(request).toEqual({ op: "verify", args: [file], projectedCwd: root })
+    return { executable: process.execPath, args: ["/proc/self/fd/3/" + file] }
+  })
+}
+
 test.skipIf(process.platform !== "linux")("public check observations distinguish equal-length failures beyond the preview", async () => {
   await using project = await packageOutput()
   const command = "node check.cjs"
@@ -337,12 +346,7 @@ test.skipIf(process.platform !== "linux")("public check observations distinguish
   for (const [name, content] of Object.entries(sources)) await writeFile(path.join(project.root, name), content)
   const immutableInputs = Object.fromEntries(Object.entries(sources).map(([name, content]) =>
     [name, createHash("sha256").update(content).digest("hex")]))
-  // Without a verifier service, launch only this test's pinned driver on the production projection.
-  using transport = process.env.SOVEREIGN_WORKSPACE_SOCKET ? undefined :
-    spyOn(workspace, "workspaceCommand").mockImplementation(request => {
-      expect(request).toEqual({ op: "verify", args: ["check.cjs"], projectedCwd: project.root })
-      return { executable: process.execPath, args: ["/proc/self/fd/3/check.cjs"] }
-    })
+  using transport = projectedVerifier(project.root, "check.cjs")
   await provideTestInstance({ directory: project.root, fn: async () => {
     const ctx: Tool.Context = {
       agent: "code", sessionID: SessionID.descending(), messageID: MessageID.ascending(), messages: [],
@@ -370,11 +374,18 @@ test.skipIf(process.platform !== "linux")("public check observations distinguish
   } })
 })
 
-test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)("an approved check deadline retains output while a caller abort cancels", async () => {
+test.skipIf(process.platform !== "linux").each([0, 128 * 1024])("an approved check deadline retains output while a caller abort cancels (%i padding bytes)", async (padding) => {
   await using project = await packageOutput()
   const command = "node pending.cjs"
-  await writeFile(path.join(project.root, "pending.cjs"), 'console.error("public palette comparison failed"); setInterval(() => {}, 1000)')
+  const diagnostic = "public palette comparison failed\n"
+  const receipt = diagnostic + ".".repeat(padding) + "end of readings\n"
+  await writeFile(path.join(project.root, "pending.cjs"), [
+    'const fs = require("node:fs")',
+    `fs.writeFileSync(2, ${JSON.stringify(diagnostic)} + ".".repeat(${padding}) + "end of readings\\n")`,
+    "setInterval(() => {}, 1000)",
+  ].join("\n"))
   await writeFile(path.join(project.root, "sovereign.verify.json"), JSON.stringify({success: {test: command}}))
+  using transport = projectedVerifier(project.root, "pending.cjs")
   await provideTestInstance({directory: project.root, fn: async () => {
     const approved: string[] = []
     const ctx: Tool.Context = {
@@ -389,7 +400,8 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)("an approved check deadline re
     expect(result.output).toContain("public palette comparison failed")
     expect(result.output).toContain("1500 ms")
     expect(result.output).toContain(result.metadata.outputPath)
-    expect(await readFile(result.metadata.outputPath, "utf8")).toContain("public palette comparison failed")
+    expect(result.metadata).toMatchObject({ byteLength: Buffer.byteLength(receipt), truncated: padding > 0 })
+    expect(await readFile(result.metadata.outputPath, "utf8")).toBe(receipt)
     const cancelled = new AbortController()
     const timer = setTimeout(() => cancelled.abort(), 350)
     try {

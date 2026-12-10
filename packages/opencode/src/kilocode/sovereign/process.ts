@@ -101,7 +101,7 @@ export async function run(
   checkpoint?: ReturnType<typeof sourceCheckpoint>,
   privateStage?: Stage,
   publicInputs?: ImmutableInputs,
-  deadline?: { milliseconds: number; expired: () => boolean },
+  deadline?: { milliseconds: number; expired: () => boolean; cancelled: AbortSignal },
 ) {
   const launch = workspaceCommand(
     request.op === "bash" || request.op === "package" || request.op === "verify"
@@ -135,12 +135,10 @@ export async function run(
     signal,
     killSignal: "SIGKILL",
   })
-  let timeoutMs: number | undefined
   const closed = new Promise<number | null>((resolve, reject) => {
     proc.once("error", error => {
       // A deadline kills the child. Wait for close so its output is complete.
-      if (error.name === "AbortError" && deadline?.expired()) timeoutMs = deadline.milliseconds
-      else reject(error)
+      if (error.name !== "AbortError" || !deadline?.expired()) reject(error)
     })
     proc.once("close", resolve)
   })
@@ -152,8 +150,11 @@ export async function run(
         })
       : undefined
   let exit = await closed.finally(() => endObservation?.())
-  if (timeoutMs !== undefined && deadline?.expired()) exit = 124
-  else signal.throwIfAborted()
+  // The command deadline ends execution. Caller cancellation also interrupts receipt collection.
+  const receiptSignal = deadline?.cancelled ?? signal
+  receiptSignal.throwIfAborted()
+  const timeoutMs = deadline?.expired() ? deadline.milliseconds : undefined
+  if (timeoutMs !== undefined) exit = 124
   if (stalled && timeoutMs === undefined) {
     await handle.write("\n" + stalled + "\n")
     exit = 124
@@ -220,7 +221,7 @@ export async function run(
     diagnostic +
     (truncated || timeoutMs !== undefined ? `\nFull output saved to: ${artifact.file} (read by lines or byteOffset/byteLimit)` : "")
   const seal: WorkerCheckReceipt[typeof checkOutputSeal] | undefined =
-    observe ? await sealCheckOutput(handle, outputStat, signal) : undefined
+    observe ? await sealCheckOutput(handle, outputStat, receiptSignal) : undefined
   if (owned && seal && exit === 1 && request.op === "verify" && request.args.length === 2 && request.args[0] === "--test" &&
       seal.subtests.size >= 2 && seal.subtests.size <= 128 && ![...seal.subtests.values()].includes(null)) {
     // TAP omits the registration location on passes. Corroborate both sides
@@ -235,7 +236,7 @@ export async function run(
       if (observed.exit === 0 && !observed.truncated)
         seal.runnerTests = confirmedRunnerTests(observed.output, seal.subtests)
     } catch {
-      signal.throwIfAborted()
+      receiptSignal.throwIfAborted()
     }
   }
   const result = {
@@ -264,7 +265,7 @@ export async function run(
       result.output += "\n" + trace.text
       cComparisons = trace.comparisons
     }
-    signal.throwIfAborted()
+    receiptSignal.throwIfAborted()
   }
   if (saved?.restoreChecked)
     result.output +=
@@ -276,7 +277,7 @@ export async function run(
     const outputHash = createHash("sha256").update(buffer.subarray(0, bytesRead))
     let offset = bytesRead
     while (offset < byteLength) {
-      signal.throwIfAborted()
+      receiptSignal.throwIfAborted()
       const chunk = await handle.read(buffer, 0, Math.min(buffer.length, byteLength - offset), offset)
       if (!chunk.bytesRead) throw new Error("Incomplete command output")
       outputHash.update(buffer.subarray(0, chunk.bytesRead))
@@ -289,7 +290,7 @@ export async function run(
   }
   const unitLocations = timeoutMs === undefined && exit && publicInputs && unitModule && request.op === "bash"
     ? await checkedUnitLocations(await realpath("/proc/self/fd/" + stage.handle.fd), dir.target, request.command, result.output, publicInputs) : undefined
-  signal.throwIfAborted()
+  receiptSignal.throwIfAborted()
   return { ...result, ...saved, ...(observation && { publicObservation: observation }), ...(unitLocations && { unitLocations }), ...(cComparisons && { cComparisons }) }
 }
 
@@ -649,7 +650,7 @@ function singleCommand(root: string, params: BashParams, ctx: Tool.Context) {
         const timer = AbortSignal.timeout(timeout)
         const active = AbortSignal.any([cancelled, timer])
         const deadline = !development || grant?.checkOnly
-          ? {milliseconds: timeout, expired: () => timer.aborted && !cancelled.aborted}
+          ? {milliseconds: timeout, expired: () => timer.aborted && !cancelled.aborted, cancelled}
           : undefined
         try {
           const completed = await run(
