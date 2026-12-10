@@ -3,8 +3,9 @@ import path from "node:path"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import type { MessageV2 } from "../../src/session/message-v2"
 import { checkedEditRevision, editSelectorGuidance, observedPage, projectEditReplays, rejectedEditRevision, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
-import { sourceDigest } from "../../src/kilocode/sovereign/source-edit"
+import { ObservedSelectorError, replaceSource, sourceDigest } from "../../src/kilocode/sovereign/source-edit"
 import { editGuidance, pendingEdits } from "../../src/kilocode/session/edit-recovery"
+import { retryEvidence } from "../../src/kilocode/sovereign/recovery"
 
 const root = process.cwd()
 const target = path.join(root, "service.txt")
@@ -34,6 +35,81 @@ const read = {
   },
 }
 const messages = (...rows: unknown[]) => rows as MessageV2.WithParts[]
+
+test("a rejected block offers one revision-bound exact edit from the observed page", () => {
+  const old = "label = `first\n  literal ${unit}\nlast`\n\nreturn label"
+  const replacement = "label = `permission denied\n    literal ${unit}\nlast`\nreturn label"
+  for (const ending of ["\n", "\r\n"]) {
+    const block = old.split("\n").map(line => line && "\t" + line)
+    const source = ["header", ...block, "footer"].join(ending)
+    const file = Buffer.from(source)
+    const sourceHash = sourceDigest(file)
+    const page = { start: 2, end: 6, text: block.join("\n"), sourceHash }
+    const display = { ...read.state.metadata.display, text: page.text, lineStart: 2, lineEnd: 6, sourceHash }
+    const receipt = { ...read, state: { ...read.state, metadata: { display } } }
+    const input = { filePath: target, oldString: old, newString: replacement }
+    try {
+      replaceSource(source, old, replacement, false, { filePath: target, page })
+      throw new Error("Expected the original proposal to fail")
+    } catch (error) {
+      if (!(error instanceof ObservedSelectorError)) throw error
+      expect(error.message).toContain("lines 2-6")
+      const args = JSON.parse(error.message.split("\n").at(-1)!)
+      expect(args).toEqual({ ...input, oldString: block.join(ending), expectedSourceHash: sourceHash })
+      const rejected = { type: "tool", tool: "edit", id: "reject", state: {
+        status: "error", input, error: error.message, metadata: { observedSelector: error.selector },
+      } }
+      const pending = (...more: unknown[]) => pendingEdits(messages(user, turn(receipt, rejected, ...more)), "u", root).pending
+      const item = pending()[0]
+      expect(item.read).toBe(true)
+      expect(item.retry).toBeUndefined()
+      expect(editGuidance(item)).toContain("lines 2-6")
+      const evidence = retryEvidence()
+      for (const id of ["rejected-once", "rejected-again"]) {
+        const row = messages(turn({ ...rejected, id }, { type: "step-finish", snapshot: "tree" }))[0]
+        evidence.observe(row, root, {})
+      }
+      const direction = (tree: string, tools: string[]) =>
+        evidence.render("repair", "v1", root, "tree", tree, [], editGuidance(item), tools).split("\n")[1]
+      expect(direction("tree", ["edit"])).toContain("lines 2-6")
+      expect(direction("tree", ["read"])).not.toContain("edit receipt")
+      expect(direction("different", ["edit"])).not.toContain("edit receipt")
+      expect(() => checkedEditRevision({ ...page, receipt: "page" }, Buffer.concat([file, Buffer.from("!")]), args.expectedSourceHash)).toThrow("file changed")
+      expect(replaceSource(source, args.oldString, args.newString)).toBe(["header", ...replacement.split("\n"), "footer"].join(ending))
+      const accepted = (before: string) => ({ type: "tool", tool: "edit", id: "accept", state: {
+        status: "completed", input: args, metadata: { committedWrite: { before } },
+      } })
+      expect(pending(accepted("another revision"))).toHaveLength(1)
+      expect(pending(accepted(sourceHash))).toHaveLength(0)
+    }
+  }
+})
+
+test("indentation guidance requires a unique whole block, visible in full, with every relative indent intact", () => {
+  const old = "begin\n  body\nend"
+  const block = "  begin\n    body\n  end"
+  const page = { start: 1, end: 3, text: block, sourceHash: hash }
+  const context = { filePath: target, page }
+  for (const attempt of [
+    () => replaceSource(block, old, "next"),
+    () => replaceSource(block, old, "next", true, context),
+    () => replaceSource(block + "\n\tbegin\n\t  body\n\tend", old, "next", false, context),
+    () => replaceSource(block + "\nembedded" + block + "ing", old, "next", false, context),
+    () => replaceSource(block, old, "next", false, { ...context, page: { ...page, end: 2 } }),
+    () => replaceSource(block, old, "next", false, { ...context, page: { ...page, text: block + "?" } }),
+    () => replaceSource(block, old.replace("  body", " body"), "next", false, context),
+    () => replaceSource(block, old.replace("body", "body "), "next", false, context),
+    () => replaceSource(block.replace("\n", "\r\n"), old, "next", false, context),
+    () => replaceSource(block, old, "body", false, context),
+  ]) {
+    expect(attempt).toThrow("Could not find oldString")
+    expect(attempt).not.toThrow(ObservedSelectorError)
+  }
+  const huge = "many bytes ".repeat(1000)
+  const attempt = () => replaceSource(block, old, huge, false, context)
+  expect(attempt).toThrow("add your reviewed newString")
+  expect(attempt).not.toThrow(huge)
+})
 
 test("a partial read binds an explicit line occurrence and preserves untouched bytes", () => {
   const page = observedPage(messages(user, turn(read)), root, target)

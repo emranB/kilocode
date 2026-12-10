@@ -171,11 +171,22 @@ test.if(process.platform === "linux")(
         newString: replacement,
       })
     await rejects(edit(3), /would break JSX.*Expected corresponding JSX closing tag/)
+    const proposal = { oldString: "<p>\n  Details\n</p>", newString: "<p>Changed</p>" }
+    const mismatch = () => invoke(box.root, "Edit file View.jsx", target, options, "edit", proposal)
+    await rejects(mismatch(), (error: Error) => {
+      expect(error.message).toContain("lines 3-5")
+      expect(JSON.parse(error.message.split("\n").at(-1)!)).toEqual({
+        filePath: target, oldString: "  <p>\n    Details\n  </p>", newString: proposal.newString,
+        expectedSourceHash: sourceDigest(Buffer.from(source)),
+      })
+      return true
+    })
     expect(approvals).toEqual([])
     expect(await readFile(target, "utf8")).toBe(source)
     await edit(2)
     expect(approvals).toEqual(["edit"])
     expect(await readFile(target, "utf8")).toBe(source.replace("Original", "Revised"))
+    await rejects(mismatch(), /file changed after the authorized read/)
   },
 )
 

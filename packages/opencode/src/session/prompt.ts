@@ -4173,7 +4173,7 @@ export const layer = Layer.effect(
           if (canRecoverTactic && recovery) {
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const ambiguous = parts.findLast(part => part.type === "tool" && part.tool === "edit" &&
-              part.state.status === "error" && /Found multiple matches for oldString/i.test(part.state.error))
+              part.state.status === "error" && !part.state.metadata?.observedSelector && /Found multiple matches for oldString/i.test(part.state.error)) // kilocode_change
             if (ambiguous?.type === "tool" && ambiguous.state.status === "error" &&
                 typeof ambiguous.state.input.filePath === "string" && typeof ambiguous.state.input.oldString === "string" &&
                 !parts.some(part => part.type === "tool" && part.state.status === "completed" &&

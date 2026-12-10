@@ -16,7 +16,7 @@ import { InvalidArgumentsError, Tool } from "@/tool/tool"
 import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { assertMutablePath } from "@/kilocode/agent-manager/protection"
 import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
-import { replaceSource } from "./source-edit"
+import { ObservedSelectorError, replaceSource } from "./source-edit"
 import { checkedEditRevision, observedPage, replaceObservedLines } from "./observed-lines"
 import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
@@ -207,10 +207,17 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
               params.newString!,
             )
           : undefined
-      const after =
-        id === "write"
+      let after: string
+      try {
+        after = id === "write"
           ? (restored?.text ?? params.content!)
-          : (selected?.after ?? replaceSource(before, params.oldString!, params.newString!, params.replaceAll))
+          : (selected?.after ?? replaceSource(before, params.oldString!, params.newString!, params.replaceAll,
+              page && { filePath: binding.target, page }))
+      } catch (error) {
+        if (error instanceof ObservedSelectorError)
+          yield* ctx.metadata({ metadata: { observedSelector: error.selector } })
+        throw error
+      }
       if (!restored && binding.exists && inputs?.["sovereign.verify.json"] &&
           binding.target.endsWith(".c") && ctx.messages.findLast(m => m.info.role === "user")?.parts.some(p =>
             p.type === "text" && !p.synthetic && requestsPublicTest(p.text) &&

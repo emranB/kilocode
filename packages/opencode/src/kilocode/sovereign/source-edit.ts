@@ -62,10 +62,74 @@ export function modelReadOutput(output: string, display?: {type?: string; path?:
   )
 }
 
-export function replaceSource(source: string, oldString: string, newString: string, replaceAll = false) {
+type Observation = {
+  filePath: string
+  page: { start: number; end: number; text: string; sourceHash: string }
+}
+
+export class ObservedSelectorError extends Error {
+  constructor(message: string, readonly selector: { filePath: string; start: number; end: number; oldString: string; sourceHash: string }) {
+    super(message)
+  }
+}
+
+// Search whole lines across the file, including occurrences outside the displayed page.
+// One literal prefix must account for the shift on every line, including nested content.
+function indentationMismatch(source: string, before: string, replacement: string, observation: Observation) {
+  if (source.length > 1_000_000 || before.length > 2048) return
+  const newline = source.includes("\r\n") ? "\r\n" : "\n"
+  if (newline === "\r\n" && /(?<!\r)\n/.test(source)) return
+  const rows = source.split(newline, 6001)
+  const terminated = before.endsWith(newline)
+  const lines = (terminated ? before.slice(0, -newline.length) : before).split(newline)
+  if (rows.length > 6000 || lines.length < 2 || lines.length > 48) return
+  const pivot = lines.findIndex(line => /[^ \t]/.test(line))
+  if (pivot < 0) return
+  let indent = /^[ \t]*/.exec(lines[pivot])![0]
+  for (const line of lines) {
+    if (!line) continue
+    while (!line.startsWith(indent)) indent = indent.slice(0, -1)
+  }
+  const relative = lines.map(line => line.slice(indent.length))
+  const key = relative[pivot]
+  let start: number | undefined
+  for (let i = 0; i <= rows.length - lines.length; i++) {
+    if (terminated && i + lines.length === rows.length) break
+    const row = rows[i + pivot]
+    if (!row.endsWith(key)) continue
+    const prefix = row.slice(0, row.length - key.length)
+    if (/[^ \t]/.test(prefix)) continue
+    if (!relative.every((line, j) => rows[i + j] === prefix + line || (!lines[j] && !rows[i + j]))) continue
+    if (start !== undefined) return
+    start = i + 1
+  }
+  if (start === undefined) return
+  const { page, filePath } = observation
+  const end = start + lines.length - 1
+  if (start < page.start || end > page.end) return
+  const block = rows.slice(start - 1, end)
+  const oldString = block.join(newline) + (terminated ? newline : "")
+  if (oldString === replacement || source.indexOf(oldString) !== source.lastIndexOf(oldString) ||
+      block.join("\n") !== page.text.split("\n").slice(start - page.start, end - page.start + 1).join("\n")) return
+  const selector = { filePath, oldString, expectedSourceHash: page.sourceHash }
+  const fields = JSON.stringify(selector)
+  if (Buffer.byteLength(fields) > 2048) return
+  const args = replacement.length <= 2048 && JSON.stringify({ ...selector, newString: replacement })
+  const retry = args && Buffer.byteLength(args) <= 2048
+    ? "If intended, submit edit with these arguments:\n" + args
+    : "For edit, add your reviewed newString to these selector fields:\n" + fields
+  return new ObservedSelectorError(
+    `Could not find oldString. The authorized read matches at lines ${start}-${end} with different common indentation. ` +
+    "Review newString, including indentation and literal whitespace. " + retry,
+    { filePath, start, end, oldString, sourceHash: page.sourceHash },
+  )
+}
+
+export function replaceSource(source: string, oldString: string, newString: string, replaceAll = false, observation?: Observation) {
   if (!oldString) throw new Error("oldString cannot be empty. Supply the exact source to replace.")
   // Native reads present line breaks as LF. Preserve the convention of uniform
   // CRLF files, and require exact line endings in files with mixed conventions.
+  const submitted = newString
   if (source.includes("\r\n") && !/(?<!\r)\n/.test(source)) {
     oldString = oldString.replace(/\r?\n/g, "\r\n")
     newString = newString.replace(/\r?\n/g, "\r\n")
@@ -77,13 +141,17 @@ export function replaceSource(source: string, oldString: string, newString: stri
       ? " The submitted anchor contains a possible read display prefix. Read the current file and copy a unique contiguous span of source lines, including blank lines and any numeric prefixes in the source itself."
       : ""
     const replacement = !replaceAll && newString ? source.indexOf(newString) : -1
-    const observation =
+    const present =
       replacement >= 0 && replacement === source.lastIndexOf(newString) ? " " + exactReplacementPresent : ""
+    if (observation && !present && !replaceAll) {
+      const error = indentationMismatch(source, oldString, submitted, observation)
+      if (error) throw error
+    }
     throw new Error(
       "Could not find oldString in the file. It must match exactly, including whitespace, indentation, and line endings." +
         hint +
-        observation +
-        (observation ? "" : matchingLines(source, oldString)),
+        present +
+        (present ? "" : matchingLines(source, oldString)),
     )
   }
   if (!replaceAll && at !== source.lastIndexOf(oldString)) {

@@ -27,7 +27,8 @@ function findPage(messages: MessageV2.WithParts[], root: string, target: string,
       if (part.tool !== "read") {
         if (s.status === "completed") {
           if (!beforeEdit) return
-        } else if (/denied|rejected permission|policy declined|user dismissed/i.test(s.error)) return
+        } else if (s.metadata?.permissionDecision ||
+          (!s.metadata?.observedSelector && /denied|rejected permission|policy declined|user dismissed/i.test(s.error))) return
         continue
       }
       if (s.status !== "completed") return

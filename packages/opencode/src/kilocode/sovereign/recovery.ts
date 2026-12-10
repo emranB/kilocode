@@ -282,7 +282,7 @@ export function retryEvidence() {
             lastFailedTarget = undefined
             repeat = undefined
           } else {
-            if (file && state.status === "error" && /Found multiple matches for oldString/i.test(state.error)) {
+            if (file && state.status === "error" && !state.metadata?.observedSelector && /Found multiple matches for oldString/i.test(state.error)) {
               const { oldString, newString, replaceAll } = state.input
               ambiguousEdit = typeof oldString === "string" && typeof newString === "string" && !replaceAll
                 ? { file: file.replaceAll("\\", "/"), before: oldString, after: newString, snapshot } : undefined
@@ -293,7 +293,11 @@ export function retryEvidence() {
               const denied = immutable || state.metadata?.permissionDecision === "rule-denied" || detail.startsWith("The user has specified a rule")
               repeat = outcome === "unchanged"
                 ? {kind: "unchanged", target: file, detail: "The tool completed without changing this file."}
-                : {kind: denied ? "denial" : "edit", target: file, detail}
+                : {kind: denied ? "denial" : "edit", target: file, detail, snapshot,
+                  direction: !denied && state.metadata?.observedSelector
+                    ? "Review the exact selector and replacement in edit receipt " + part.id +
+                      ` for lines ${state.metadata.observedSelector.start}-${state.metadata.observedSelector.end}.`
+                    : undefined}
             }
             repeatedEditReceipt = part.id
             lastFailedTarget = file
@@ -426,7 +430,7 @@ export function retryEvidence() {
       } else if (repeat.kind === "denial") {
         action = "Leave " + file + " unchanged. Locate the permitted implementation behind " +
           (failure ? "the failing " + JSON.stringify(failure.check) + " check" : "the unmet requirement") + " and correct it there."
-      } else if (repeat.kind === "edit") {
+      } else if (repeat.kind === "edit" && !(action && tools.includes("edit") && candidate && repeat.snapshot === candidate)) {
         const diagnostic = failure?.details.replaceAll("\\", "/") ?? ""
         const where = [...diagnostic.matchAll(/([^\s():]+):(\d+)(?::\d+)?/g)].find(match =>
           match[1] === repeat!.target || match[1].endsWith("/" + repeat!.target))

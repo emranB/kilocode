@@ -4,6 +4,7 @@ import { exactReplacementPresent } from "@/kilocode/session/exact-replacement"
 import { mutationFiles } from "@/kilocode/sovereign/verification-progress"
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint"
 import { observedPage } from "@/kilocode/sovereign/observed-lines"
+import type { ObservedSelectorError } from "@/kilocode/sovereign/source-edit"
 import type { MessageV2 } from "@/session/message-v2"
 
 type ReadWindow = { text: string; lineStart: number; complete: boolean; sourceHash?: string }
@@ -50,6 +51,7 @@ type PendingEdit = {
   replacement: string
   originalText: string
   failureReceipt: string
+  selector?: ObservedSelectorError["selector"]
   retry?: { oldString: string; newString: string }
   repeated?: boolean
   expectedSourceHash?: string
@@ -154,11 +156,13 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
   const accepted = new Map<string, { input: Record<string, unknown>; receipt: string; snapshot: string }>()
   const replays: { failureReceipt: string; replacementReceipt: string; snapshot: string }[] = []
   const reads = new Map<string, ReadWindow>()
+  let latest: string | undefined
   const superseded: { path: string; failureReceipt: string; replacementReceipt: string; verificationReceipt: string; snapshot: string }[] = []
   for (const message of messages) {
     if (message.info.role !== "assistant" || message.info.parentID !== user) continue
     for (const [index, part] of message.parts.entries()) {
       if (part.type !== "tool") continue
+      latest = part.id
       // A submitted replacement can come from another checkout. Only a workspace read locates its lines.
       if (part.state.status === "completed" && !["read", "glob", "grep", "ls"].includes(part.tool)) reads.clear()
       if (part.tool === "background_process" && part.state.status === "completed" &&
@@ -192,7 +196,10 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
       if (!["glob", "read", "edit"].includes(part.tool)) continue
       const state = part.state
       if (state.status !== "error" && state.status !== "completed") continue
-      const denied = state.status === "error" && /permission|user (?:rejected|denied)|operator policy declined|filesystem operation denied/i.test(state.error)
+      // A selector rejection quotes arbitrary source and replacement text below its diagnostic.
+      const selector = state.status === "error" && !state.metadata?.permissionDecision ? state.metadata?.observedSelector : undefined
+      const reason = state.status === "error" ? (selector ? state.error.split("\n", 1)[0] : state.error) : ""
+      const denied = state.status === "error" && (state.metadata?.permissionDecision || /permission|user (?:rejected|denied)|operator policy declined|filesystem operation denied/i.test(reason))
       if (part.tool === "glob") {
         for (const item of pending) {
           if (!item.search || item.search.path !== state.input.path || item.search.pattern !== state.input.pattern) continue
@@ -209,7 +216,7 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
         continue
       }
       if (typeof state.input.filePath !== "string") continue
-      const target = path.resolve(cwd, state.input.filePath)
+      const target = path.resolve(cwd, selector?.filePath ?? state.input.filePath)
       if (denied && state.status === "error") {
         for (const item of pending) if (item.path === target || item.candidates.includes(target)) item.blocked = state.error
       }
@@ -233,7 +240,7 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
         }
         continue
       }
-      const missing = state.status === "error" && /(?:File .* not found|File not found:)/i.test(state.error)
+      const missing = /(?:File .* not found|File not found:)/i.test(reason)
       if (state.status === "completed") {
         applied.add(target)
         const finish = message.parts.slice(index + 1).find(p => p.type === "step-finish" || p.type === "step-start")
@@ -265,7 +272,10 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
           const relocated = item.missing && item.candidates.length === 1 && item.candidates[0] === target && item.confirmed.has(target) &&
             item.replacement.length > 0 && state.input.newString.includes(item.replacement) &&
             !String(state.input.oldString).includes(item.replacement)
-          if (item.all === all && (exact || relocated)) pending.splice(n, 1)
+          const reviewed = item.selector && item.path === target && !all &&
+            state.metadata?.committedWrite?.before === item.selector.sourceHash &&
+            (actualOld ?? state.input.oldString) === item.selector.oldString && state.input.newString === item.replacement
+          if (item.all === all && (exact || relocated || reviewed)) pending.splice(n, 1)
           else if (item.path === target) {
             recordAlternative(item, state.metadata?.filediff?.patch, part.id, message.parts.slice(index + 1))
           }
@@ -276,17 +286,25 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
         if (previous >= 0) {
           const [item] = pending.splice(previous, 1)
           const repeated = item.originalText === state.input.oldString && item.replacement === state.input.newString
-          pending.push({ ...item, originalText: String(state.input.oldString), replacement: state.input.newString, failureReceipt: part.id, repeated })
+          pending.push({ ...item, selector, originalText: String(state.input.oldString), replacement: state.input.newString, failureReceipt: part.id, repeated })
           continue
         }
-        pending.push({ path: target, change: desired, replacement: state.input.newString, originalText: String(state.input.oldString), failureReceipt: part.id, all, read: false,
-          missing, ambiguous: state.status === "error" && /Found multiple matches for oldString/i.test(state.error), search: missing ? locationSearch(cwd, target) : undefined, searched: false, candidates: [],
+        pending.push({ path: target, change: desired, replacement: state.input.newString, originalText: String(state.input.oldString), failureReceipt: part.id, selector, all, read: false,
+          missing, ambiguous: /Found multiple matches for oldString/i.test(reason), search: missing ? locationSearch(cwd, target) : undefined, searched: false, candidates: [],
           inspected: new Set(), confirmed: new Set() })
       }
     }
   }
   for (const item of pending) {
     const window = reads.get(item.path)
+    if (item.selector && !item.blocked && item.failureReceipt === latest) {
+      const page = observedPage(messages, cwd, item.path)
+      if (page?.sourceHash === item.selector.sourceHash && page.start <= item.selector.start && page.end >= item.selector.end) {
+        item.read = true
+        item.rangeGuidance = `Review the exact selector for lines ${item.selector.start}-${item.selector.end} of ${JSON.stringify(item.path)} in edit receipt ${item.failureReceipt}. If its arguments are outside context, inspect that range again. Check the replacement's indentation before submitting it.`
+        continue
+      }
+    }
     item.retry = observedRetry(item, window)
     if (item.retry && item.repeated && item.read) item.expectedSourceHash = window?.sourceHash
     if (item.retry || item.blocked || item.missing ||
