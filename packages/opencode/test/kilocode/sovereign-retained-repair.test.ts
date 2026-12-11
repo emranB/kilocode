@@ -489,6 +489,27 @@ test
             execute: ({ privateDraft }: { privateDraft: PrivateDraftRequest }) => run(privateDraft) }
           const initial = privateDraftContinuation(page, project.root, identity, native)!
           const noOp = { ...pageInput, privateDraft: unchanged }
+          const mixed = { ...noOp, privateDraft: { ...unchanged, offset: 2 } }
+          const wire = await asSchema(initial.tools.background_process.inputSchema).jsonSchema
+          expect(wire.properties?.privateDraft).toMatchObject({ anyOf: [
+            { required: expect.arrayContaining(["offset"]), additionalProperties: false },
+            { required: expect.arrayContaining(["edits"]), additionalProperties: false },
+          ] })
+          expect(() => initial.tools.background_process.execute(mixed, { toolCallId: "mixed", messages: [] })).toThrow()
+          const invalid = { ...page, state: { status: "error" as const, input: mixed, time: { start: 3, end: 4 },
+            error: "Invalid input for tool background_process: Type validation failed" } }
+          const corrected = privateDraftContinuation(invalid, project.root, identity, native, page)
+          expect(corrected?.instruction).toBe(initial.instruction)
+          const schema = asSchema(corrected!.tools.background_process.inputSchema)
+          expect((await schema.validate!(mixed)).success).toBe(false)
+          expect((await schema.validate!(noOp)).success).toBe(false)
+          expect((await schema.validate!({ ...noOp, privateDraft: { ...identity, edits: [{ oldString, newString: "row.textContent = caption;" }] } })).success).toBe(true)
+          expect(privateDraftContinuation(invalid, project.root, identity, native, invalid)).toBeUndefined()
+          const other = { ...mixed, privateDraft: { ...mixed.privateDraft, candidate: "other revision" } }
+          expect(privateDraftContinuation({ ...invalid, state: { ...invalid.state, input: other } },
+            project.root, identity, native, page)).toBeUndefined()
+          expect(privateDraftContinuation({ ...invalid, state: { ...invalid.state, metadata: { permissionDecision: "policy-denied" } } },
+            project.root, identity, native, page)).toBeUndefined()
           const noChange = record(noOp, await initial.tools.background_process.execute(noOp, { toolCallId: "first", messages: [] }))
           const retry = privateDraftContinuation(noChange, project.root, identity, native, page)
           expect(retry?.instruction).toContain("copied the source unchanged")

@@ -95,11 +95,14 @@ export function privateDraftContinuation(
   previousPage?: MessageV2.ToolPart,
 ) {
   const execute = verifier?.execute
-  if (!selected || !execute || part?.tool !== "background_process" || part.state.status !== "completed" ||
-      part.state.time.compacted || part.state.input.action !== "verify_parallel") return
+  if (!selected || !execute || part?.tool !== "background_process" || part.state.input.action !== "verify_parallel") return
   const edits = part.state.input.privateDraft?.edits
-  // A completed no-op can use its immediately preceding page for one more proposal.
-  // A different edit, a second failed repair or a denied call needs new evidence.
+  if (part.state.status === "error") {
+    // Mixing a read with an edit failed validation before the verifier ran.
+    if (part.state.metadata?.permissionDecision || !part.state.error.startsWith("Invalid input for tool background_process:") ||
+        !Number.isSafeInteger(part.state.input.privateDraft?.offset) || !Array.isArray(edits)) return
+  } else if (part.state.status !== "completed" || part.state.time.compacted) return
+  // Only the immediately preceding authorized page may supply a retry.
   const read = edits === undefined ? part : previousPage
   if (read?.tool !== "background_process" || read.sessionID !== part.sessionID || read.state.status !== "completed" ||
       read.state.time.compacted || read.state.input.action !== "verify_parallel") return
@@ -112,7 +115,10 @@ export function privateDraftContinuation(
   const identity = { branch: page.branch, file: page.file, candidate: page.candidate, checkpoint }
   const route = { action: "verify_parallel", privateDraft: identity, ...(plan && { plan }), ...(workers && { workers }) }
   const focus = page.textRepair
-  if (edits !== undefined) {
+  if (part.state.status === "error") {
+    const { offset } = part.state.input.privateDraft
+    if (!isDeepStrictEqual(part.state.input, { ...route, privateDraft: { ...identity, offset, edits } })) return
+  } else if (edits !== undefined) {
     const report = part.state.metadata?.parallel
     if (!focus || report?.status !== "branch-failed" || report.reused || report.directory !== path.resolve(root) ||
         report.checkpoint !== checkpoint || !Array.isArray(edits) || !edits.length ||
@@ -124,24 +130,26 @@ export function privateDraftContinuation(
         .refine(edit => edit.newString !== edit.oldString, "Supply a changed rendering statement for the private check.")
     : undefined
   const same = (value: unknown) => z.unknown().refine(input => isDeepStrictEqual(input, value))
+  const target = {
+    branch: z.literal(identity.branch), file: z.literal(identity.file),
+    candidate: z.literal(identity.candidate), checkpoint: z.literal(checkpoint),
+  }
   const inputSchema = z.strictObject({
     action: z.literal("verify_parallel"),
     ...(plan && { plan: same(plan) }),
     ...(workers && { workers: same(workers) }),
-    privateDraft: z.strictObject({
-      branch: z.literal(identity.branch), file: z.literal(identity.file),
-      candidate: z.literal(identity.candidate), checkpoint: z.literal(checkpoint),
-      offset: z.number().int().nonnegative().optional(),
-      edits: z.array(localEdit ?? z.strictObject({ oldString: z.string().min(1), newString: z.string() }))
-        .min(1).max(localEdit ? 1 : 8).optional(),
-    }).refine(draft => (draft.edits === undefined) !== (draft.offset === undefined)),
+    privateDraft: z.union([
+      z.strictObject({ ...target, offset: z.number().int().nonnegative() }),
+      z.strictObject({ ...target, edits: z.array(localEdit ?? z.strictObject({ oldString: z.string().min(1), newString: z.string() }))
+        .min(1).max(localEdit ? 1 : 8) }),
+    ]),
   })
   return {
     tools: { background_process: {
       ...verifier, inputSchema,
       execute: (args: unknown, options: Parameters<typeof execute>[1]) => execute(inputSchema.parse(args), options),
     } },
-    instruction: (focus ? (edits ? "The approved edit copied the source unchanged. " : "") +
+    instruction: (focus ? (edits && part.state.status === "completed" ? "The approved edit copied the source unchanged. " : "") +
       "Replace the checked rendering statement with a different implementation. Create the surrounding elements and assign the complete field value to their text for every input. Preserve the control, its associations and its event wiring. " +
       "This candidate produced the following accessible name and parsed children for the required literal text. " +
       JSON.stringify(focus) + ". " :
