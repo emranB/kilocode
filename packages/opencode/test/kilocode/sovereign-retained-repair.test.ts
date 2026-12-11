@@ -52,6 +52,7 @@ const captionCheck = [
   'const name = row.textContent ?? inner.replace(/<[^>]+>/g, "")',
   'if (name !== expected) {',
   '  const control = {role: "status", name}',
+  '  console.error("[sovereign browser page]", JSON.stringify({location: {path: "/", query: false}, events: []}))',
   '  const shape = {control: {tag: "output", children}, labels: [], labelledBy: [], hasAriaLabel: false}',
   '  console.error("[sovereign browser controls]", JSON.stringify([control]))',
   '  console.error("[sovereign accessible name sources]", JSON.stringify([{...control, shapes: [shape]}]))',
@@ -574,6 +575,12 @@ test
           const loss = initial.find(row => row.phase === "retained-progress" && row.retained === checked.candidate)
           expect(loss.receipt).not.toBe(checked.receipt)
           const retry = initial.findLast(row => row.purpose === "checked-text-expression")
+          const statement = initial.slice(initial.indexOf(retry) + 1)
+            .find(row => row.phase === "provider-request" && row.branch === retry.branch)
+          expect(statement).toMatchObject({ purpose: "checked-statement", candidate: checked.candidate, model: retry.model })
+          const statementPacket = JSON.parse(await readFile(statement.requestPath, "utf8"))
+          expect(JSON.parse(statementPacket.messages[1].content).selectedFunction.previousStatement)
+            .toBe('row.innerHTML = `<output>${caption}</output>`;')
           const retryPacket = JSON.parse(await readFile(retry.requestPath, "utf8"))
           const retryRequest = JSON.parse(retryPacket.messages[1].content)
           expect(retryRequest).toMatchObject({

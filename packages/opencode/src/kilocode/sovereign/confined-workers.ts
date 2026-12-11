@@ -1293,7 +1293,8 @@ export function confinedWorkers(
                     : undefined
                 if (statement) {
                   triedStatement = true
-                  lastStatementScope = scope
+                  // An expression-only request leaves the enclosing statement available for repair.
+                  lastStatementScope = statement.textValue ? undefined : scope
                 }
                 const pages = workerCheckPages(session, evidenceScope, checkReceipts)
                 const modelRequest = {
