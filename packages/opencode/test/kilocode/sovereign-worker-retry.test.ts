@@ -484,6 +484,7 @@ test.if(!!process.env.SOVEREIGN_WORKSPACE_SOCKET)(
           const partial = await Effect.runPromise(confinedWorkers(inspector, plan, undefined, false, patch))
           expect(partial.metadata.parallel.status).toBe("branch-failed")
           expect(partial.metadata.parallel.workers.map(worker => worker.branch)).toContain("left")
+          expect(partial.output).toContain('Retained private branch left passed its branch checks. Files: ["left.txt"]')
           const second = { branch: "right", file: "right.txt" }
           const secondPage = await Effect.runPromise(confinedWorkers(inspector, plan, undefined, false, second))
           const complete = await Effect.runPromise(confinedWorkers(inspector, plan, undefined, false, {

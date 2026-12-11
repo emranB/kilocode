@@ -135,6 +135,19 @@ export const PrivateDraftRequest = Schema.Struct({
 })
 export type PrivateDraftRequest = Schema.Schema.Type<typeof PrivateDraftRequest>
 
+export function privateBatchStatus(report: {
+  checkpoint: string
+  editableFiles: string[]
+  workers: { branch: string; files: string[] }[]
+}) {
+  return [
+    "Worker verification failed before publication at checkpoint " + report.checkpoint + ".",
+    "Declared editable project files: " + report.editableFiles.join(", ") + ". The unverified worker changes are private.",
+    ...report.workers.map(worker => "Retained private branch " + worker.branch + " passed its branch checks. " +
+      "Files: " + JSON.stringify(worker.files) + ". Changing its inputs invalidates this receipt."),
+  ].join("\n")
+}
+
 export function draftPage(text: string, offset: number, size = 3200) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length)
     throw new Error("The private page offset is outside the retained file.")

@@ -1,4 +1,4 @@
-import { draftPage, type PrivateDraftRequest } from "./worker-scope"
+import { draftPage, privateBatchStatus, type PrivateDraftRequest } from "./worker-scope"
 import { checkDescription, checkOutputSeal, RepeatedCheckPage, failureExcerpt, reportedSubtests, workerCheckPages, type WorkerCheckReceipt } from "./worker-check-evidence"
 import { createHash, randomUUID } from "node:crypto"
 import path from "node:path"
@@ -1826,8 +1826,7 @@ export function confinedWorkers(
         const fileCount = drafts.reduce((count, draft) => count + Object.keys(draft.files).length, 0)
         const previewUnits = Math.max(1, Math.floor(parentContext / Math.max(1, fileCount)))
         const output = [
-          "Worker verification failed before publication at checkpoint " + checkpoint + ".",
-          "Declared editable project files: " + [...writes].join(", ") + ". The unverified worker changes are private.",
+          privateBatchStatus(metadata),
           ...drafts.flatMap(draft => Object.keys(draft.files).map(name => {
             const read = { action: "verify_parallel", privateDraft: {
               branch: draft.branch, file: name, checkpoint, candidate: draft.latestCheck.snapshot, offset: 0 } }

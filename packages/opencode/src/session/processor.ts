@@ -77,6 +77,7 @@ type Input = {
   model: Provider.Model
   // kilocode_change start
   telemetry?: ReviewTelemetry
+  protectedOllamaTurn?: boolean
   snapshotInitialization?: "wait"
   // kilocode_change end
 }
@@ -796,6 +797,7 @@ const layer = Layer.effect(
             if (
               !ctx.assistantMessage.summary &&
               // kilocode_change start
+              !(input.protectedOllamaTurn && ctx.step.tool && value.reason === "tool-calls") &&
               isOverflow({
                 cfg: yield* config.get(),
                 tokens: usage.tokens,

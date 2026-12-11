@@ -2317,6 +2317,9 @@ export const layer = Layer.effect(
         }
         const recoveryThinking = thinkModeEnabled() && !exhaustedThinking.has(tierTurn) && (!!recovery?.recovering || failedTierTurns.has(tierTurn))
         const model = yield* getModel(selection.providerID, selection.modelID, sessionID)
+        // kilocode_change - only the native runner can reject the actual next tool request.
+        const protectedOllamaTurn = model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" &&
+          KiloSessionMessageOrder.latestInstructionIndex(msgs) === 0
         const task = tasks.pop()
 
         if (task?.type === "subtask") {
@@ -2358,6 +2361,7 @@ export const layer = Layer.effect(
         if (
           lastFinished &&
           !strategy && lastFinished.summary !== true && // kilocode_change
+          !(protectedOllamaTurn && lastFinished.id === lastAssistant?.id && hasToolCalls && lastFinished.finish === "tool-calls") && // kilocode_change
           (yield* compaction.isOverflow({ tokens: lastFinished.tokens, model }))
         ) {
           // kilocode_change start
@@ -2458,6 +2462,7 @@ export const layer = Layer.effect(
             sessionID,
             model,
             telemetry, // kilocode_change
+            protectedOllamaTurn, // kilocode_change
             snapshotInitialization: input.snapshotInitialization, // kilocode_change
           })
           .pipe(Effect.onInterrupt(() => finalize))
