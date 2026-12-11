@@ -634,6 +634,7 @@ export function preferredDraftRead(
     const script = workerCheck(args)
     if (!pins[script] || inputs[script]?.file?.sha !== pins[script]) continue
     const next = draft.latestCheck
+    let locatorRecovered = false
     if (next.command === parent.command) {
       if (lostCheckProgress(parent, next, commands, branch.files)) continue
       const passes = testNames(next.diagnostic, true)
@@ -641,7 +642,10 @@ export function preferredDraftRead(
       const progress = next.contract?.progress
       const advanced = progress && pins[progress.file] && inputs[progress.file]?.file?.sha === pins[progress.file] &&
         publicAdvance(parent, next, branch.files) > 0
-      if (!advanced && !recoveredSubtest(parent, next, args) && !recoveredLocator(parent.contract, next.contract, script)) continue
+      if (!advanced && !recoveredSubtest(parent, next, args)) {
+        if (!recoveredLocator(parent.contract, next.contract, script)) continue
+        locatorRecovered = true
+      }
     } else if (!advancedCheck(parent, next, commands, branch.files)) {
       // The verifier stops at the first failed command on each exact candidate.
       continue
@@ -652,11 +656,14 @@ export function preferredDraftRead(
     if (!file) continue
     const offered = parts.some(p => p.tool === "background_process" && p.state.input.privateDraft?.candidate === next.snapshot &&
       p.state.input.privateDraft?.file === file && p.state.input.privateDraft?.checkpoint === saved.checkpoint)
-    if (!offered) return {
+    if (offered) continue
+    const input = {
       action: "verify_parallel" as const,
       privateDraft: { branch: branch.name, file, candidate: next.snapshot, checkpoint: saved.checkpoint, offset: 0 },
       ...(batch.state.input.workers && { workers: batch.state.input.workers }),
     }
+    // Ordinary check progress offers a page while leaving the workspace repair available.
+    return { input, privateRepair: locatorRecovered ? input.privateDraft : undefined }
   }
 }
 

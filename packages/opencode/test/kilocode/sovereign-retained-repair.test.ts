@@ -703,10 +703,12 @@ test
           const select = (allowed: (tool: string, name: string) => boolean) =>
             preferredDraftRead([worker, check], user, project.root, plan, pins, failure, allowed)
           expect(select((tool, name) => tool !== "edit" || name !== checkedFile)).toBeUndefined()
-          const read = select(() => true)
+          const selection = select(() => true)
+          const read = selection?.input
           if (scenario === "equal starter progress") {
             expect(read).toBeUndefined()
           } else {
+            expect(selection?.privateRepair).toBeUndefined()
             expect(read?.privateDraft.candidate).toBe(revision(2))
             const readPage = (actor: Tool.Context) => confinedWorkers(actor, undefined, undefined, false, read!.privateDraft)
             const denied = {...parent, filesystem: {...parent.filesystem!, packageWrite: () => false}}
