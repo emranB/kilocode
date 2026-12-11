@@ -165,7 +165,7 @@ function completedOperations(file: string, source: string, line: number) {
   return { file, scope: hash(source.slice(block.start, block.end)), steps }
 }
 
-function namedProducer(source: string, symbol: string) {
+export function namedProducer(source: string, symbol: string) {
   let producer: FunctionDeclaration | FunctionExpression | ArrowFunctionExpression | undefined
   try {
     for (const statement of parse(source, { ecmaVersion: "latest", sourceType: "module", locations: true }).body) {

@@ -19,6 +19,7 @@ import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup, onlyJavaScriptIndentation } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
 import { localCallReferences } from "./local-call-references"
+import { checkedAsyncRepair } from "./async-repair"
 import { applicationWriteExceptions, type WriteObservation } from "./application-observations"
 import type { MessageV2 } from "@/session/message-v2"
 import type { Tool } from "@/tool/tool"
@@ -58,6 +59,7 @@ type ApplicationCheck = {
   writeErrors: Pick<WriteObservation, "site" | "code" | "operation">[]
 }
 type FailedCheck = {
+  applicationExceptions?: WriteObservation[]
   snapshot: string
   command: string
   [checkOutputSeal]?: WorkerCheckReceipt[typeof checkOutputSeal]
@@ -1075,18 +1077,28 @@ export function confinedWorkers(
               checkReceipts.push(row)
               return row.receipt
             }
-            async function recheck(saved: Receipt, phase: "retained-check" | "handoff-draft-check") {
+            async function privateChecks(
+              files: Record<string, string | null>, phase: "retained-check" | "handoff-draft-check" | "private-repair-check", kind?: string,
+            ) {
+              const candidate = hash(files)
+              const checks = []
               for (const command of commands) {
                 abort.throwIfAborted()
-                await verifyAuthority!("dispatch")
-                const check = await checkCandidate(
-                  { ...original, ...saved.files }, command, ctx, abort, inputs, engine.observeFailedTest, branch.files,
-                )
-                const candidate = hash({ ...original, ...saved.files })
+                try {
+                  await verifyAuthority!("dispatch")
+                } catch (cause) {
+                  throw new WorkerAuthorityFailure(String(cause), { cause })
+                }
+                const check = await checkCandidate(files, command, ctx, abort, inputs, engine.observeFailedTest, branch.files)
                 const receipt = recordCheck(check, candidate)
-                await event(phase, { branch: branch.name, checkpoint, candidate, receipt, ...check })
-                if (!check.passed) return { ...check, receipt }
+                await event(phase, { branch: branch.name, checkpoint, candidate, kind, receipt, ...check })
+                checks.push({ ...check, candidate, kind, receipt })
+                if (!check.passed) break
               }
+              return checks
+            }
+            async function recheck(saved: Receipt, phase: "retained-check" | "handoff-draft-check") {
+              return (await privateChecks({ ...original, ...saved.files }, phase)).find(check => !check.passed)
             }
             if (previous && (!owner?.integrationFailed || (owner.integrationOwners && !integrationIssue))) {
               if (!await recheck(previous, "retained-check")) {
@@ -1132,6 +1144,7 @@ export function confinedWorkers(
             const diagnoses = { ...draft?.diagnoses }
             const acceptance = { ...draft?.acceptance }
             const shownRejections = new Set(prior?.checkpoint === checkpoint ? draft?.shownRejections : [])
+            const previewed = new Set<string>()
             const attemptedRepairs = new Set<string>()
             // Only progress present when this dispatch began can fund extra attempts.
             // A sequence of fresh model-authored exceptions must still terminate.
@@ -1367,13 +1380,37 @@ export function confinedWorkers(
                     void event("timing", { branch: branch.name, model: selected, timing })
                   },
                 }
-                const value = manual
+                let accepted: Output | undefined
+                if (!manual && !wholeFileRetry && !statement && latestCheck?.snapshot === currentCandidate &&
+                    !previewed.has(currentCandidate)) {
+                  previewed.add(currentCandidate)
+                  const option = await checkedAsyncRepair(files, branch.files, latestCheck.contract,
+                    latestCheck.applicationExceptions ?? [], async (preview, kind) => {
+                      const checks = await privateChecks(preview, "private-repair-check", kind)
+                      return checks.map(({ candidate, command, passed, applicationExceptions, receipt }) =>
+                        ({ candidate, kind, command, passed, applicationExceptions, receipt }))
+                    })
+                  if (option) {
+                    const candidate = hash({ ...files, ...option.edits })
+                    const keep = await engine.reviewCheckedRepair(modelRequest, {
+                      request: branch.request, source: currentCandidate, candidate,
+                      failure: latestCheck.contract?.failure ?? latestCheck.excerpt,
+                      ignoredCalls: latestCheck.contract?.ignoredLocalPromises,
+                      overlappingCalls: latestCheck.contract?.loopback?.filter(call => call.otherPending > 0).length,
+                      observedWrites: latestCheck.applicationExceptions,
+                      changes: option.changes, checks: option.checks,
+                    })
+                    await event("private-repair-decision", { branch: branch.name, model: selected, candidate, keep })
+                    if (keep) accepted = option.edits
+                  }
+                }
+                const value = accepted ? { files: Object.entries(accepted).map(([path, content]) => ({ path, content })) } : manual
                   ? { files: [{ path: manual.file, edits: manual.edits }] }
                   : await engine.ollamaProposal(modelRequest)
                 if (manual) await event("parent-draft-edit", { branch: branch.name, file: manual.file, candidate: currentCandidate })
                 const proposal: { path: string; content: string }[] = statement
                   ? applyPrivateStatement(statement, files, value)
-                  : engine.validateProposal(value, branch.files, files, repair, manual ? undefined : recovery?.rejectedEdit, manual ? undefined : parserLine, true)
+                  : engine.validateProposal(value, branch.files, files, repair, manual || accepted ? undefined : recovery?.rejectedEdit, manual || accepted ? undefined : parserLine, true)
                 if ((repair || integrationIssue) && proposal.every((row) => files[row.path] === row.content)) {
                   const reason = "The proposal repeated the checked failing code. Change the candidate before verifying again."
                   if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, reason)
@@ -1428,7 +1465,7 @@ export function confinedWorkers(
                   if (!check.passed) {
                     attemptReceipt = receipt
                     const proposedCheck = {
-                      snapshot: proposedHash, receipt,
+                      snapshot: proposedHash, receipt, applicationExceptions: check.applicationExceptions,
                       command: check.command,
                       [checkOutputSeal]: check[checkOutputSeal],
                       diagnostic: check.diagnostic,
