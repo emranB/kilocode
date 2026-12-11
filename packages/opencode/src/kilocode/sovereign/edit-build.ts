@@ -804,11 +804,18 @@ export function lostPublicAssertions(previous?: PublicUnitLocations, current?: P
   return interruptedPublicAssertions(previous, current).map(step => step.location)
 }
 
-export function publicAssertionProgress(previous?: PublicUnitLocations, current?: PublicUnitLocations) {
+export function publicAssertionProgress(previous?: PublicUnitLocations, current?: PublicUnitLocations, source: "workspace" | "candidate" = "workspace") {
   const steps = interruptedPublicAssertions(current, previous)
   if (!steps.length) return
   const failed = steps.filter(step => step.failed).map(step => step.location)
   const additional = steps.filter(step => !step.failed).map(step => step.location)
+  if (source === "candidate") {
+    const completed = [
+      failed.length && "the previously failing public " + (failed.length === 1 ? "assertion" : "assertions") + " at " + failed.join(", "),
+      additional.length && "additional public assertions at " + additional.join(", "),
+    ].filter(Boolean)
+    return "This disposable candidate completed " + completed.join(" and ")
+  }
   return [
     failed.length && "On this checked source the previously failing public " +
       (failed.length === 1 ? "assertion" : "assertions") + " completed at " + failed.join(", "),

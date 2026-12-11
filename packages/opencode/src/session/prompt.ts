@@ -3575,10 +3575,10 @@ export const layer = Layer.effect(
             }
             if (best) {
               const content = offer.contents[best.index]
-              const advanced = lostPublicAssertions(best.original.unit?.locations, offer.proof.locations)
+              const progress = publicAssertionProgress(offer.proof.locations, best.original.unit?.locations, "candidate")
               const result = best.original.exit === 0 && best.supplemental ? best.supplemental : best.original
-              const diagnostic = (advanced.length ? "This disposable candidate completed additional public assertions at " + advanced.join(", ") :
-                "This disposable candidate improved the checked outcomes") + ". Its verification still failed: " + candidateDiagnostic(ctx.directory, result)
+              const diagnostic = (progress ?? "This disposable candidate improved the checked outcomes") +
+                ". Its verification still failed: " + candidateDiagnostic(ctx.directory, result)
               drafts.remember(draftScope(offer.file, offer.sha, offer.tree), receipt.id, diagnostic,
                 [{label: "checked candidate " + (best.index + 1), text: content, postimage: content}])
               rejectedSources.set(key, diagnostic)
