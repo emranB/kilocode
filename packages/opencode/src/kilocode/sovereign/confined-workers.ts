@@ -1250,6 +1250,19 @@ export function confinedWorkers(
                 const narrow = retainedRecovery && latestCheck?.contract
                   ? privateStatement(retainedFiles, branch.files, latestCheck.contract, latestCheck.command)
                   : undefined
+                const previousStatement =
+                  narrow &&
+                  rejectedStatement?.snapshot === retainedHash &&
+                  rejectedStatement.file === narrow.file &&
+                  rejectedStatement.start === narrow.start &&
+                  rejectedStatement.end === narrow.end
+                    ? rejectedStatement
+                    : undefined
+                // Use the first evidence-funded repair to correct a statement the worker just copied.
+                // Widening here would discard its exact rejection on the retained revision.
+                const retryStatement = repairRejection && index === 0 && diagnosticCandidate === retainedHash &&
+                  narrow && previousStatement?.body === narrow.previousStatement && !previousStatement.imports.length
+                    ? { ...narrow, textValue: undefined } : undefined
                 const scope = narrow && latestCheck ? statementScope(latestCheck.command, narrow) : undefined
                 const textKey = narrow?.textValue && hash([retainedHash, selected, narrow.file, narrow.textValue.start])
                 const textOpportunity = !!textKey && !triedTextValues.has(textKey)
@@ -1280,7 +1293,7 @@ export function confinedWorkers(
                 attemptCandidate = currentCandidate
                 // Line- and tail-only prompts omit part of the checked source. For the evidence
                 // retry, carry their check separately so the provider uses its ordinary edit schema.
-                const fullSource = repairRejection && localizedTarget
+                const fullSource = repairRejection && !retryStatement && localizedTarget
                 const recovery = wholeFileRetry ? undefined : fullSource && retainedRecovery ? {
                   ...retainedRecovery,
                   latestCheck: { ...retainedRecovery.latestCheck, contract: undefined },
@@ -1288,18 +1301,10 @@ export function confinedWorkers(
                 } : retainedRecovery
                 const repair = !!recovery
                 const parserLine = wholeFileRetry || fullSource ? undefined : target
-                const statement = manual || wholeFileRetry || widen || repairRejection ? undefined :
-                  narrow?.textValue && !textOpportunity ? { ...narrow, textValue: undefined } : narrow
+                const statement = retryStatement ?? (manual || wholeFileRetry || widen || repairRejection ? undefined :
+                  narrow?.textValue && !textOpportunity ? { ...narrow, textValue: undefined } : narrow)
                 if (statement?.textValue && textKey) triedTextValues.add(textKey)
                 if (widen && !repairRejection) widenedSnapshots.add(currentCandidate)
-                const previousStatement =
-                  statement &&
-                  rejectedStatement?.snapshot === currentCandidate &&
-                  rejectedStatement.file === statement.file &&
-                  rejectedStatement.start === statement.start &&
-                  rejectedStatement.end === statement.end
-                    ? rejectedStatement
-                    : undefined
                 if (statement) {
                   triedStatement = true
                   // An expression-only request leaves the enclosing statement available for repair.
@@ -1354,7 +1359,7 @@ export function confinedWorkers(
                   acceptance,
                   wholeFileRetry,
                   statement,
-                  previousStatement,
+                  previousStatement: statement && previousStatement,
                   integrationIssue: previous && !draft && !latestCheck ? integrationIssue : undefined,
                   signal: abort,
                   beforeRequest: async (body: string, purpose = "proposal", wireModel = selected) => {

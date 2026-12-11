@@ -42,11 +42,12 @@ const captionDraft = [
   "}",
 ].join("\n")
 const captionFix = captionDraft.replace('row.innerHTML = `<output>${caption}</output>`', 'row.textContent = caption')
-const captionCheck = [
+const captionCheck = (checkLabelSeparately: boolean) => [
   'import { paint } from "./caption.mjs"',
   'import { label } from "./label.mjs"',
   'import assert from "node:assert/strict"',
   'assert.equal(label, "draft")',
+  ...(checkLabelSeparately ? ['if (process.argv.includes("--label")) process.exit(0)'] : []),
   'const expected = "<em>North</em>", row = {}',
   'paint(row, expected)',
   'const inner = row.innerHTML?.slice("<output>".length, -"</output>".length) ?? ""',
@@ -98,6 +99,7 @@ test
     "distinct rejected edits",
     "independent retry changes one of two files",
     "whole-file repair after a rejected expression",
+    "resumed correction of an unchanged checked statement",
     "local text repair after unchanged parent edits",
     "repeated rejected edit",
     "equivalent edit outcomes",
@@ -144,7 +146,8 @@ test
   const stalledAssertion = scenario === "more reported passes at the same protected assertion"
   const directScript = stalledAssertion || fabricated || stages || !!extraRecord || duplicate || renamed || shortened || longComment || scenario === "passing subtests from a direct Node script"
   const unchangedParent = scenario === "local text repair after unchanged parent edits"
-  const expression = unchangedParent || scenario === "whole-file repair after a rejected expression"
+  const resumedStatement = scenario === "resumed correction of an unchanged checked statement"
+  const expression = resumedStatement || unchangedParent || scenario === "whole-file repair after a rejected expression"
   const twoFiles = expression || scenario === "independent retry changes one of two files"
   const checkedFile = expression ? "caption.mjs" : "level.mjs"
   const sibling = "label.mjs"
@@ -172,7 +175,7 @@ test
       publicCheck,
       'test("retained reading", () => assert.ok(level <= 2))',
       'test("extended reading", () => assert.ok(level >= 4))',
-    ].join("\n") : expression ? captionCheck : shortened || longComment ? [
+    ].join("\n") : expression ? captionCheck(resumedStatement) : shortened || longComment ? [
     'import("./level.mjs").then(({ level }) => {',
     ...assertions,
     '  console.log("TAP version 13\\n1..3\\nok 1 - available")',
@@ -225,6 +228,7 @@ test
       { name: "level", request: expression ? "Display the literal caption with the draft label" : "Implement level", files: twoFiles ? [checkedFile, sibling] : [checkedFile], context: [checkFile] },
       { name: "ready", request: "Implement ready", files: ["ready.mjs"], context: ["ready-check.mjs"] },
     ],
+    ...(resumedStatement && { contracts: { level: [...levelCommand, "--label"] } }),
     plans: { level: levelCommand, ready: ["node", "ready-check.mjs"] },
     checks: { gate: scenario === "parent draft selection" ? ["node", checkFile] : levelCommand, behavior: ["node", "ready-check.mjs"] },
   }
@@ -254,6 +258,7 @@ test
     if (request.op !== "verify") throw Error("unexpected verification")
     const command = request.args.join(" ")
     const args =
+      resumedStatement && command === checkFile + " --label" ? [checkFile, "--label"] :
       command === "--test " + checkFile
         ? ["--test-reporter=tap", checkFile]
         : command === "ready-check.mjs" || ((directScript || expression || scenario === "parent draft selection") && command === checkFile)
@@ -351,7 +356,8 @@ test
         else if (req.selectedExpression) {
           reply = { replacement: req.rejectedProposal ? req.selectedExpression : "caption.toUpperCase()" }
         } else if (req.selectedFunction) {
-          reply = { body: req.selectedFunction.previousStatement, imports: [] }
+          const correct = resumedStatement && resumed && req.rejectedProposal?.body === req.selectedFunction.previousStatement
+          reply = { body: correct ? "row.textContent = caption;" : req.selectedFunction.previousStatement, imports: [] }
         } else {
           const [file] = req.allowedPaths
           const kind = req.operation === "retained-file-repair" ? "retained-file-repair" : req.priorAttempt ? "independent" : "proposal"
@@ -374,7 +380,7 @@ test
             else next = (payload.model === "large") === (scenario !== "different draft author") ? 2 : -1
           }
           let content = file === checkedFile ? implementation(next) : "export const ready = true"
-          if (expression && file === checkedFile) content = req.operation === "retained-file-repair" ? captionFix : captionDraft
+          if (expression && file === checkedFile) content = !resumedStatement && req.operation === "retained-file-repair" ? captionFix : captionDraft
           // A fresh spelling at the same anchor still gets verified. It produces the same public loss.
           if (resumed && scenario === "equivalent edit outcomes" && kind === "proposal")
             content = source(1).trimEnd() + " // variant " + captures.length + "\n"
@@ -588,6 +594,26 @@ test
             .toBe(revision(3, originalLabel))
           expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(source(3))
           expect(await readFile(path.join(project.root, sibling), "utf8")).toBe(originalLabel)
+          return
+        }
+        if (resumedStatement) {
+          const dispatch = events.find(row => row.branch === "level" && row.phase === "provider-request")
+          expect(dispatch).toMatchObject({ purpose: "checked-statement", attempt: 1, model: "large",
+            candidate: revision(captionDraft, draftLabel) })
+          const packet = JSON.parse(await readFile(dispatch.requestPath, "utf8"))
+          const request = JSON.parse(packet.messages[1].content)
+          expect(request.rejectedProposal.body).toBe(request.selectedFunction.previousStatement)
+          const initial = (await readFile(first.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+          const checked = initial.find(row => row.phase === "branch-check" && row.command === levelCommand.join(" ") &&
+            row.candidate === dispatch.candidate && !row.passed)
+          expect(checked.receipt).toEqual(expect.any(String))
+          expect(request.currentCheckReceipt).toBe(checked.receipt)
+          expect(events).toContainEqual(expect.objectContaining({ phase: "branch-verified", branch: "level",
+            candidate: revision(captionFix, draftLabel) }))
+          expect(last.metadata.parallel.status).toBe("passed")
+          expect(events.filter(row => row.phase === "integration-check" && row.passed).map(row => row.command))
+            .toEqual(Object.values(plan.checks).map(args => args.join(" ")))
+          expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(captionFix)
           return
         }
         if (expression) {
