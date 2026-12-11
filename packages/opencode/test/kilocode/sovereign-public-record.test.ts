@@ -103,3 +103,25 @@ test("a malformed review gets one source-bound retry before the public check", a
     return "null"
   })).rejects.toThrow(denied.message)
 })
+
+test("a review can repeat the checked serializer around its complete record expression", async () => {
+  const [, direct] = review()
+  const serialized = { ...files, "field.mjs": code.replace("return " + direct.before, "return JSON.stringify(" + direct.before + ")") }
+  const [, record] = review(serialized)
+  const object = "{ station: reading.station, sample, utc: reading.utc }"
+  const proposal = "JSON.stringify(" + object + ")"
+  const incomplete = "JSON.stringify(" + record.before + ")"
+  const choice = await reviewedRecordChoice(record, true, async (previous) => {
+    if (!previous) return incomplete
+    expect(previous.replacement).toBe(incomplete)
+    return proposal
+  })
+  const expected = serialized["field.mjs"].replace(record.before, object)
+  expect(applyRecordReviews(serialized, [record], [choice])).toEqual({ "field.mjs": expected })
+  expect(applyRecordReviews(files, [direct], [proposal])).toEqual({})
+  for (const invalid of [
+    incomplete, "serialize(" + object + ")", "JSON.stringify(" + object + ", filter)",
+    "JSON.stringify(" + proposal + ")", proposal + "; send()", "JSON.stringify({ ...reading })",
+  ]) expect(applyRecordReviews(serialized, [record], [invalid])).toEqual({})
+  expect(() => applyRecordReviews(files, [record], [proposal])).toThrow("source changed")
+})

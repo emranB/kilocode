@@ -13,6 +13,7 @@ export type RecordReview = {
   fields: string[]
   requirements: string
   relatedReturns: string[]
+  serialized?: true
   missingFields?: string[]
   collection?: { record: string; insertion: string; otherResults: string[] }
 }
@@ -42,6 +43,15 @@ function plainFields(node: ObjectExpression) {
     keys.push(prop.key.name)
   }
   return keys
+}
+
+function jsonArgument(call?: AnyNode) {
+  if (
+    call?.type === "CallExpression" && !call.optional && call.arguments.length === 1 &&
+    call.callee.type === "MemberExpression" && !call.callee.computed && !call.callee.optional &&
+    call.callee.object.type === "Identifier" && call.callee.object.name === "JSON" &&
+    call.callee.property.type === "Identifier" && call.callee.property.name === "stringify"
+  ) return call.arguments[0]
 }
 
 // Review only public shape declarations from granted prose and the worker request.
@@ -172,16 +182,7 @@ export function publicRecordReviews(
         emit("input-type", [field])
         return
       }
-      const serialized =
-        parent?.type === "CallExpression" &&
-        parent.arguments.length === 1 &&
-        parent.arguments[0] === node &&
-        parent.callee.type === "MemberExpression" &&
-        !parent.callee.computed &&
-        parent.callee.object.type === "Identifier" &&
-        parent.callee.object.name === "JSON" &&
-        parent.callee.property.type === "Identifier" &&
-        parent.callee.property.name === "stringify"
+      const serialized = !!parent && jsonArgument(parent) === node
       const envelope = parents.at(-2)
       const output =
         serialized &&
@@ -245,6 +246,7 @@ export function publicRecordReviews(
       emit("returned-record", matching)
       const review = proposals.at(-1)
       if (!review || review.start !== node.start) return
+      if (serialized) review.serialized = true
       review.missingFields = matching.filter((key) => !keys.includes(key))
       for (const statement of scope.body) {
         if (statement.start <= def[0].end || statement.end >= node.start || statement.type !== "ExpressionStatement")
@@ -284,24 +286,32 @@ export function publicRecordReviews(
   return results.slice(0, 4)
 }
 
-function expressionIssue(review: RecordReview, replacement: string) {
+function recordReplacement(review: RecordReview, replacement: string): { expression: string } | { issue: string } {
   const expected = review.kind === "returned-record"
     ? "Supply one object expression with all declared public fields: " + review.fields.join(", ")
     : "Supply one expression that preserves valid string inputs and the surrounding validation."
-  if (replacement.length > 2000) return expected
+  if (replacement.length > 2000) return { issue: expected }
   try {
-    const { body } = parse("(" + replacement + "\n)", { ecmaVersion: "latest", sourceType: "module" })
-    if (body.length !== 1 || body[0].type !== "ExpressionStatement") return expected
-    const expression = body[0].expression
+    const wrapped = "(" + replacement + "\n)"
+    const { body } = parse(wrapped, { ecmaVersion: "latest", sourceType: "module" })
+    if (body.length !== 1 || body[0].type !== "ExpressionStatement") return { issue: expected }
+    let expression = body[0].expression
     if (review.kind === "returned-record") {
-      if (expression.type !== "ObjectExpression") return expected
+      // A reviewer may repeat the serializer that already encloses this span.
+      const argument = review.serialized && jsonArgument(expression)
+      if (argument && argument.type === "ObjectExpression") {
+        expression = argument
+        replacement = wrapped.slice(argument.start, argument.end)
+      }
+      if (expression.type !== "ObjectExpression") return { issue: expected }
       const keys = plainFields(expression)
-      if (keys.length !== review.fields.length || !review.fields.every((key) => keys.includes(key))) return expected
+      if (keys.length !== review.fields.length || !review.fields.every((key) => keys.includes(key))) return { issue: expected }
     } else if (expression.type === "Literal" && expression.value === null) {
-      return "The JavaScript expression null discards every input. " + expected
+      return { issue: "The JavaScript expression null discards every input. " + expected }
     }
+    return { expression: replacement }
   } catch {
-    return expected
+    return { issue: expected }
   }
 }
 
@@ -315,8 +325,8 @@ export async function reviewedRecordChoice(
 ) {
   const first = await ask()
   if (!first || !retry) return first
-  const issue = expressionIssue(review, first)
-  return issue ? ask({ replacement: first, issue }) : first
+  const result = recordReplacement(review, first)
+  return "issue" in result ? ask({ replacement: first, issue: result.issue }) : first
 }
 
 // Only apply an expression authored for this observed source and its declared public fields.
@@ -324,13 +334,15 @@ export function applyRecordReviews(files: Files, reviews: RecordReview[], choice
   const changed: Record<string, string> = Object.create(null)
   for (const r of [...reviews].sort((a, b) => b.start - a.start)) {
     const replacement = choices[reviews.indexOf(r)]?.trim()
-    if (!replacement || replacement === r.before || expressionIssue(r, replacement)) continue
+    if (!replacement) continue
+    const result = recordReplacement(r, replacement)
+    if ("issue" in result || result.expression === r.before) continue
     if (typeof files[r.file] !== "string" || createHash("sha256").update(files[r.file]!).digest("hex") !== r.snapshot)
       throw new Error("The reviewed private source changed")
     const source = changed[r.file] ?? files[r.file]
     if (typeof source !== "string" || source.slice(r.start, r.end) !== r.before)
       throw new Error("The reviewed private source changed")
-    changed[r.file] = source.slice(0, r.start) + replacement + source.slice(r.end)
+    changed[r.file] = source.slice(0, r.start) + result.expression + source.slice(r.end)
   }
   return changed
 }
