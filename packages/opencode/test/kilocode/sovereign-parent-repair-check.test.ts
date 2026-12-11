@@ -46,7 +46,7 @@ test("an exhausted branch can request its separately granted parent baseline", (
   const published = new Set(["node colors.mjs", "node layout.mjs"])
   const report = { directory: root, status: "branch-failed", resumable: false, failures: [{ branch: "colors" }],
     commands: [...published] }
-  const part = (parallel: object) => ({ tool: "background_process", state: { status: "completed",
+  const part = (parallel: object) => ({ type: "tool", tool: "background_process", state: { status: "completed",
     input: { action: "verify_parallel", resumeParallel: true }, metadata: { parallel } } }) as MessageV2.ToolPart
   const grant = { permission: "bash", pattern: command, action: "allow" as const }
   const direct = directBranchChecks(declaration, pins, () => grant)
@@ -61,6 +61,6 @@ test("an exhausted branch can request its separately granted parent baseline", (
   }
   expect(select(directBranchChecks({ ...declaration, sha: "stale" }, pins, () => grant))).toBeUndefined()
   expect(select(directBranchChecks(declaration, { "sovereign.verify.json": declaration.sha }, () => grant))).toBeUndefined()
-  const denied = { tool: "bash", state: { status: "error", input: { command }, error: "User rejected" } } as MessageV2.ToolPart
+  const denied = { type: "tool", tool: "bash", state: { status: "error", input: { command }, error: "User rejected" } } as MessageV2.ToolPart
   expect(parentBaseline([denied, part(report)], root, plan, published, direct)).toBeUndefined()
 })
