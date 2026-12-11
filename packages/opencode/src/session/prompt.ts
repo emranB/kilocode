@@ -2996,7 +2996,7 @@ export const layer = Layer.effect(
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
             repairState?.needsInspection && repairDirection(repairState.site),
-            selectedPage && "The checked private revision passed more of the registered public check than the parent. Correct the remaining failure on that revision using the repair arguments and source in the last background_process page."].filter(Boolean).join("\n")
+            selectedPage && "Use the checked private source and its public check observations in the last background_process page. Submit exact edits using its repair arguments. The verifier rechecks the retained branches together before publication."].filter(Boolean).join("\n")
           guidance = undefined
           if (!fieldSearch) actionRetry = undefined
           // kilocode_change end

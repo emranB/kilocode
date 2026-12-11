@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { checkContract } from "@/kilocode/sovereign/check-contract"
-import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, newUnresolvedLine, privateStatement, statementRejection, statementScope } from "@/kilocode/sovereign/private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, recoveredLocator, newUnresolvedLine, privateStatement, statementRejection, statementScope } from "@/kilocode/sovereign/private-statement"
 import { ownedIntegrationFailure } from "@/kilocode/sovereign/integration-observation"
 
 test("a checked unresolved builtin call binds the enclosing statement, preserves adjacent work, and accepts a model-written replacement", () => {
@@ -144,6 +144,13 @@ test("a public locator retains the observed role when its accessible name still 
   expect(lostObservedRole(before, { ...after, locator: { ...after.locator, required: { ...required, role: "listbox" } } })).toBeUndefined()
   expect(lostObservedRole(before, { ...after, progress: { ...after.progress, scope: "another call" } })).toBeUndefined()
   expect(lostObservedRole(after, before)).toBeUndefined()
+  expect(recoveredLocator(after, before, "forms.cjs")).toBe(true)
+  expect(recoveredLocator(before, after, "forms.cjs")).toBe(false)
+  expect(recoveredLocator(before, before, "forms.cjs")).toBe(false)
+  expect(recoveredLocator(after, before, "other.cjs")).toBe(false)
+  expect(recoveredLocator(after, { ...before, sites: [{ ...before.sites[0], line: 9 }] }, "forms.cjs")).toBe(false)
+  const step = { id: "submit", line: 7, text: "await submit()" }
+  expect(recoveredLocator({ ...after, progress: { ...after.progress, steps: [step] } }, before, "forms.cjs")).toBe(false)
 })
 
 test("the same failed locator preserves a unique control's previously observed name", async () => {

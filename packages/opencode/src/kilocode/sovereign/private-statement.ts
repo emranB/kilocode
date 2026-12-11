@@ -155,6 +155,19 @@ export function lostObservedRole(previous: Facts, next: Facts) {
     return "the unique control for the same public locator previously had accessible name " + JSON.stringify(name) + " and now has an empty name"
 }
 
+// A control can appear before the wait for its exact name succeeds. Use this
+// evidence to choose a repair page, without crediting a completed assertion.
+export function recoveredLocator(parent: Facts | undefined, draft: Facts | undefined, checkFile: string) {
+  const before = parent?.progress
+  const after = draft?.progress
+  if (!parent || !draft || !before || !after || before.file !== checkFile || after.file !== checkFile) return false
+  const site = parent.sites[0]
+  const sameWait = site?.file === checkFile && draft.sites[0]?.file === checkFile &&
+    site.line === draft.sites[0].line && site.text === draft.sites[0].text
+  return sameWait && before.steps.length === after.steps.length &&
+    before.steps.every((step, index) => step.id === after.steps[index].id) && !!lostObservedRole(draft, parent)
+}
+
 export function statementScope(command: string, target: PrivateStatement) {
   return JSON.stringify([command, target.file, target.name, target.signature])
 }

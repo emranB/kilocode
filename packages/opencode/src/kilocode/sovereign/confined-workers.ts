@@ -14,7 +14,7 @@ import { blockedInput } from "./immutable-inputs"
 import { restoredInputs, type InputIdentities } from "./restored-inputs"
 import { browserParserFailure } from "./check-contract"
 import { draftRepairScope } from "./edit-build"
-import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, newUnresolvedLine, privateStatement, samePublicFailure, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, recoveredLocator, newUnresolvedLine, privateStatement, samePublicFailure, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup, onlyJavaScriptIndentation } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
@@ -641,7 +641,7 @@ export function preferredDraftRead(
       const progress = next.contract?.progress
       const advanced = progress && pins[progress.file] && inputs[progress.file]?.file?.sha === pins[progress.file] &&
         publicAdvance(parent, next, branch.files) > 0
-      if (!advanced && !recoveredSubtest(parent, next, args)) continue
+      if (!advanced && !recoveredSubtest(parent, next, args) && !recoveredLocator(parent.contract, next.contract, script)) continue
     } else if (!advancedCheck(parent, next, commands, branch.files)) {
       // The verifier stops at the first failed command on each exact candidate.
       continue
@@ -922,6 +922,10 @@ export function confinedWorkers(
           readDraftFiles.set(checked, seen)
           return { title: "Checked private draft", output: JSON.stringify({ branch: branch.name, file: privateDraft.file, candidate, checkpoint,
             check: checked.latestCheck.command, failure: checked.latestCheck.contract?.failure ?? checked.diagnostic,
+            ...(checked.latestCheck.contract?.locator && {
+              branchRequest: branch.request, referenceFiles: branch.context,
+              locator: checked.latestCheck.contract.locator, nameSources: checked.latestCheck.contract.nameSources,
+            }),
             passedSubtests: testNames(checked.latestCheck.diagnostic, true), ...page,
             repair: { action: "verify_parallel", privateDraft: { branch: branch.name, file: privateDraft.file, candidate, checkpoint },
               ...(preferences && { workers: preferences }), ...(proposal && { plan: proposal }) },
