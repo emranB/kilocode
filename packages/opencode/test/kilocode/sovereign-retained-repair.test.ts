@@ -25,6 +25,8 @@ import { packageOutput } from "@/kilocode/sovereign/packages"
 import { checkOutputSeal, sealCheckOutput } from "@/kilocode/sovereign/worker-check-evidence"
 import * as checkpoints from "@/kilocode/sovereign/worker-checkpoint"
 import * as processRunner from "@/kilocode/sovereign/process"
+import { asSchema, jsonSchema } from "ai"
+import { privateDraftContinuation } from "@/kilocode/session/mode-continuity"
 import { ollamaChat } from "@/kilocode/provider/ollama-chat"
 import { PrivateDraftRequest, type WorkerPlan } from "@/kilocode/sovereign/worker-scope"
 import type { Tool } from "@/tool/tool"
@@ -825,10 +827,43 @@ test
               expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
             }
             const approvals: string[] = []
-            const published = await Effect.runPromise(repair({ ...parent, ask: req => Effect.sync(() => {
+            const approved: Tool.Context = { ...parent, ask: req => Effect.sync(() => {
               approvals.push(req.permission + " " + req.patterns.join(" "))
               if (req.permission !== "bash") expect(req.metadata.checkpoint).toBe(correction.checkpoint)
-            }) }))
+            }) }
+            let published: typeof result
+            if (scenario === "parent draft selection") {
+              const page = { ...worker, state: { ...result, input: read!, status: "completed" as const, time } }
+              const native = {
+                inputSchema: jsonSchema({ type: "object" }),
+                execute: ({ privateDraft }: { privateDraft: PrivateDraftRequest }) =>
+                  Effect.runPromise(confinedWorkers(approved, undefined, undefined, false, privateDraft)),
+              }
+              const turn = privateDraftContinuation(page, project.root, read!.privateDraft, native)!
+              expect(Object.keys(turn.tools)).toEqual(["background_process"])
+              const schema = asSchema(turn.tools.background_process.inputSchema)
+              const input = JSON.parse(result.output).repair
+              const { edits } = correction
+              const accepts = async (value: unknown) => (await schema.validate!(value)).success
+              expect(await accepts({ ...input, privateDraft: { ...input.privateDraft, edits } })).toBe(true)
+              expect(await accepts(read)).toBe(true)
+              expect(privateDraftContinuation(page, project.root, { ...read!.privateDraft, file: "other.mjs" }, native)).toBeUndefined()
+              expect(() => turn.tools.background_process.execute({ action: "verify_parallel" }, { toolCallId: "repair", messages: [] })).toThrow()
+              expect(await accepts({ action: "verify_parallel" })).toBe(false)
+              expect(await accepts({ ...input, privateDraft: { ...input.privateDraft, candidate: receipt!.checkedSource.files[checkedFile], edits } })).toBe(false)
+              expect(privateDraftContinuation(page, project.root, read!.privateDraft)).toBeUndefined()
+
+              const wrongTarget = { filePath: checkedFile, startLine: 1, endLine: 1, newString: source(3) }
+              const actor = { ...parent, filesystem: { ...parent.filesystem!, choose: () => Effect.succeed("Authorize this target") } }
+              for (const expectedSourceHash of [input.privateDraft.candidate, pins[checkFile]]) {
+                expect(await accepts({ ...wrongTarget, expectedSourceHash })).toBe(false)
+                await expect(Effect.runPromise(mutation("edit", { ...wrongTarget, expectedSourceHash }, actor)))
+                  .rejects.toThrow("expectedSourceHash does not match")
+              }
+              expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(starter)
+              expect(approvals).toEqual([])
+              published = await turn.tools.background_process.execute(JSON.parse(call.arguments), { toolCallId: "repair", messages: [] })
+            } else published = await Effect.runPromise(repair(approved))
             expect(approvals).toEqual(["background_process verify_parallel", "edit " + checkedFile, "edit ready.mjs",
               ...new Set([...Object.values(plan.plans), ...Object.values(plan.checks)].map(args => "bash " + args.join(" ")))])
             expect(published.metadata.parallel.status).toBe("passed")

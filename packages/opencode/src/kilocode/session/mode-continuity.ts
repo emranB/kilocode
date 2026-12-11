@@ -1,5 +1,8 @@
-import type { WorkerPlan } from "@/kilocode/sovereign/worker-scope"
+import type { PrivateDraftRequest, WorkerPlan } from "@/kilocode/sovereign/worker-scope"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import type { Tool } from "ai"
+import z from "zod"
 import { Hash } from "@opencode-ai/core/util/hash"
 import { Permission } from "@/permission"
 import { mutationTools, unchangedPath } from "./unchanged-mutations"
@@ -83,6 +86,46 @@ function draftReadCheckpoint(part: MessageV2.ToolPart, root: string): string | u
       !Number.isSafeInteger(page.offset) || page.offset < 0 || page.offset !== (draft.offset ?? 0) ||
       !Number.isSafeInteger(page.end) || page.end < page.offset) return
   return report.checkpoint
+}
+
+// Offer the same native verifier that authorized the page. Its ordinary execute
+// path revalidates the checkpoint, asks for grants and checks before publication.
+export function privateDraftContinuation(
+  part: MessageV2.ToolPart | undefined, root: string, selected: PrivateDraftRequest | undefined, verifier?: Tool,
+) {
+  const execute = verifier?.execute
+  if (!selected || !execute || part?.tool !== "background_process" || part.state.status !== "completed" ||
+      part.state.time.compacted || part.state.input.action !== "verify_parallel") return
+  const checkpoint = draftReadCheckpoint(part, root)
+  if (!checkpoint) return
+  const { page } = part.state.metadata.parallel
+  if (selected.checkpoint !== checkpoint || selected.branch !== page.branch ||
+      selected.file !== page.file || selected.candidate !== page.candidate) return
+  const { plan, workers } = part.state.input
+  const identity = { branch: page.branch, file: page.file, candidate: page.candidate, checkpoint }
+  const route = { action: "verify_parallel", privateDraft: identity, ...(plan && { plan }), ...(workers && { workers }) }
+  const same = (value: unknown) => z.unknown().refine(input => isDeepStrictEqual(input, value))
+  const inputSchema = z.strictObject({
+    action: z.literal("verify_parallel"),
+    ...(plan && { plan: same(plan) }),
+    ...(workers && { workers: same(workers) }),
+    privateDraft: z.strictObject({
+      branch: z.literal(identity.branch), file: z.literal(identity.file),
+      candidate: z.literal(identity.candidate), checkpoint: z.literal(checkpoint),
+      offset: z.number().int().nonnegative().optional(),
+      edits: z.array(z.strictObject({ oldString: z.string().min(1), newString: z.string() })).min(1).max(8).optional(),
+    }).refine(draft => (draft.edits === undefined) !== (draft.offset === undefined)),
+  })
+  return {
+    tools: { background_process: {
+      ...verifier, inputSchema,
+      execute: (args: unknown, options: Parameters<typeof execute>[1]) => execute(inputSchema.parse(args), options),
+    } },
+    instruction: "Compare the failed check on this private page with the required behavior. Use any reported locator and accessible names to correct the implementation for all inputs. " +
+      "Call background_process with " + JSON.stringify(route) +
+      " and add privateDraft.edits with exact oldString/newString pairs from this source. For another page, add privateDraft.offset. " +
+      "The candidate identifies this private branch. A workspace edit requires its own source revision.",
+  }
 }
 
 function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>, failedOnly: boolean, direct?: ReadonlySet<string>) {

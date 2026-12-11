@@ -26,7 +26,7 @@ import { workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
 import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
-import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, parentCheckResult, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, parentCheckResult, parentCheckPassed, parentRepairTarget, privateDraftContinuation, pendingCheckRecovery, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
 import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -1668,7 +1668,7 @@ export const layer = Layer.effect(
       let consumedParallelFailure: PartID | undefined
       let parallelPlanConsumed = false
       let dispatchedParallelPlan = false
-      let selectedDraftPage: string | undefined
+      let selectedDraft: ReturnType<typeof preferredDraftRead>
       const resumedParallelReceipts = new Set<string>() // kilocode_change
       const offeredRestores = new Set<string>() // kilocode_change
       const offeredEditRetries = new Set<string>() // kilocode_change
@@ -2990,13 +2990,12 @@ export const layer = Layer.effect(
                   Permission.resolve("edit", relative, agent.permission, session.permission ?? []).action !== "deny")
               })).pipe(Effect.provideService(Config.Service, config), Effect.provideService(Database.Service, database),
                 Effect.provideService(InstanceRef, ctx), Effect.catch(() => Effect.succeed(undefined))))
-          const selectedPage = lastTool?.callID === selectedDraftPage && lastTool?.state.status === "completed" &&
-            lastTool.state.metadata.parallel?.status === "draft-page"
-          const feedback = [assertion, denialGuidance, priorRepair, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
+          const draftContinuation = allowedParentChecks && directFailure && !request && !ownedStop && !localBuild && !rewrite
+            ? privateDraftContinuation(lastTool, ctx.directory, selectedDraft?.privateDraft, tools.background_process) : undefined
+          const feedback = draftContinuation?.instruction ?? [assertion, denialGuidance, priorRepair, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
-            repairState?.needsInspection && repairDirection(repairState.site),
-            selectedPage && "Use the checked private source and its public check observations in the last background_process page. Submit exact edits using its repair arguments. The verifier rechecks the retained branches together before publication."].filter(Boolean).join("\n")
+            repairState?.needsInspection && repairDirection(repairState.site)].filter(Boolean).join("\n")
           guidance = undefined
           if (!fieldSearch) actionRetry = undefined
           // kilocode_change end
@@ -3026,7 +3025,7 @@ export const layer = Layer.effect(
             resumePlan ? {id: ulid(), input: {action: "verify_parallel", resumeParallel: true}} :
             offerParallelPlan && !dispatchedParallelPlan && requestedParallelPlan(taskText, availablePlan)
               ? {id: ulid(), input: {action: "verify_parallel"}} : undefined
-          if (draftRead) selectedDraftPage = localParallel?.id
+          if (!draftContinuation) selectedDraft = draftRead || undefined
           if (localParallel) dispatchedParallelPlan = true
           if (resumePlan) resumedParallelReceipts.add(resumableReceipt) // kilocode_change
           const lookup = debugLookup && { id: ulid(), input: { path: ctx.directory, pattern: debugLookup } }
@@ -3475,7 +3474,7 @@ export const layer = Layer.effect(
               ...(feedback ? [{ role: "user" as const, content: feedback }] : []), // kilocode_change
               ...(isLastStep ? [{ role: "user" as const, content: MAX_STEPS_PROMPT }] : []), // kilocode_change - avoid provider-incompatible assistant prefill
             ],
-            tools: rewrite ? { write: tools.write } : tools,
+            tools: draftContinuation?.tools ?? (rewrite ? { write: tools.write } : tools),
             model,
             toolChoice: rewrite || format.type === "json_schema" ? "required" : undefined,
             // kilocode_change start - provider-reported context size feeds the output-token cap
