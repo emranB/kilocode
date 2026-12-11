@@ -24,7 +24,7 @@ test.if(process.platform === "linux")(
     tool(
       "background_process",
       { action: "verify_parallel" },
-      { parallel: { directory: box.root, commands: [command], editableFiles: names } },
+      { parallel: { directory: box.root, status: "branch-failed", commands: [command], failures: [{ command: "node check.mjs --sample" }], editableFiles: names } },
     )
     const ctx = {
       sessionID: SessionID.descending(),
@@ -41,6 +41,9 @@ test.if(process.platform === "linux")(
     await change(names[0], "export const x=1")
     await change(names[1], "// unchanged")
     expect(sourceCheckpoint(ctx, box.root, "node different.mjs")).toBeUndefined()
+    const sample = "node check.mjs --sample"
+    const baseline = await sourceCheckpoint(ctx, box.root, sample)!(dir.handle.fd, { exit: 1, outputPath: "sample-check" })
+    expect(baseline?.checkedSource.command).toBe(sample)
     const before = await save("Expected 3; got 1")
     expect(before?.restoreChecked).toBeUndefined()
     tool("bash", { command }, before!)

@@ -4,7 +4,8 @@ import { structuredPatch } from "diff"
 import type { JSONSchema7 } from "ai"
 import type { MessageV2 } from "@/session/message-v2"
 import { deletesBeyondReplacement, rangeDeletionAdvice } from "./observed-lines"
-import type { WorkerPlan } from "./worker-scope"
+import { workerCheck, type WorkerPlan } from "./worker-scope"
+import type { Permission } from "@/permission"
 import { mutationFiles } from "./verification-progress"
 
 function buildDirectory(command: unknown) {
@@ -62,13 +63,32 @@ export function registeredParentChecks(manifest: string) {
   if (commands.length && (commands.length > 1 || data.parallel) && commands.length <= 32) return new Set(commands)
 }
 
+// A branch check may also have its own exact parent shell grant. It is a
+// diagnostic on the parent tree, independent of the combined publication gates.
+export function directBranchChecks(
+  declaration: { plan: WorkerPlan; sha?: string } | undefined,
+  pins: Record<string, string> | undefined,
+  resolve: (command: string) => Permission.Rule,
+) {
+  const checks = new Set<string>()
+  if (!pins || !declaration?.sha || declaration.sha !== pins["sovereign.verify.json"]) return checks
+  for (const args of Object.values(declaration.plan.plans)) {
+    const command = args.join(" ")
+    const rule = resolve(command)
+    if (pins[workerCheck(args)] && rule.permission === "bash" && rule.pattern === command && rule.action === "allow")
+      checks.add(command)
+  }
+  return checks
+}
+
 // A private worker result describes a different tree. Before the parent starts
-// repairing, run the failed branch's published check against its own workspace.
+// repairing, request the failed branch's check on the parent tree if its scope permits it.
 export function parentBaseline(
   parts: MessageV2.ToolPart[],
   root: string,
   plan: WorkerPlan | undefined,
   published: ReadonlySet<string>,
+  direct?: ReadonlySet<string>,
 ) {
   const last = parts.at(-1)
   if (!plan || last?.tool !== "background_process" || last.state.status !== "completed" ||
@@ -79,7 +99,8 @@ export function parentBaseline(
   for (const failure of report.failures) {
     if (typeof failure?.branch !== "string" || !Object.hasOwn(plan.plans, failure.branch)) continue
     const command = plan.plans[failure.branch].join(" ")
-    if (!published.has(command) || !report.commands.includes(command)) continue
+    const directBaseline = direct?.has(command) && (!failure.command || failure.command === command)
+    if (!directBaseline && (!published.has(command) || !report.commands.includes(command))) continue
     const tried = parts.some(part => part.tool === "bash" && part.state.input.command === command &&
       path.resolve(root, String(part.state.input.workdir ?? ".")) === root)
     if (!tried) return command

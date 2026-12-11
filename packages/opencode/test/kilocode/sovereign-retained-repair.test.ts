@@ -221,7 +221,7 @@ test
       { name: "ready", request: "Implement ready", files: ["ready.mjs"], context: ["ready-check.mjs"] },
     ],
     plans: { level: levelCommand, ready: ["node", "ready-check.mjs"] },
-    checks: { gate: levelCommand, behavior: ["node", "ready-check.mjs"] },
+    checks: { gate: scenario === "parent draft selection" ? ["node", checkFile] : levelCommand, behavior: ["node", "ready-check.mjs"] },
   }
   const restore = restoreCases.includes(scenario)
   const privateRepair = restore || ["parent draft selection", "more public assertions", "later workspace edit"].includes(scenario)
@@ -251,7 +251,7 @@ test
     const args =
       command === "--test " + checkFile
         ? ["--test-reporter=tap", checkFile]
-        : command === "ready-check.mjs" || ((directScript || expression) && command === checkFile)
+        : command === "ready-check.mjs" || ((directScript || expression || scenario === "parent draft selection") && command === checkFile)
           ? [command]
           : undefined
     if (!args) throw Error("unexpected check")
@@ -823,7 +823,7 @@ test
               if (req.permission !== "bash") expect(req.metadata.checkpoint).toBe(correction.checkpoint)
             }) }))
             expect(approvals).toEqual(["background_process verify_parallel", "edit " + checkedFile, "edit ready.mjs",
-              ...Object.values(plan.plans).map(args => "bash " + args.join(" "))])
+              ...new Set([...Object.values(plan.plans), ...Object.values(plan.checks)].map(args => "bash " + args.join(" ")))])
             expect(published.metadata.parallel.status).toBe("passed")
             const events = (await readFile(published.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
             const checks = events.slice(0, events.findIndex(e => e.phase === "merged"))

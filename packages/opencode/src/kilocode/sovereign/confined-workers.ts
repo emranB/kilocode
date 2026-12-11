@@ -1044,7 +1044,7 @@ export function confinedWorkers(
       const receiptHome = () => outputPath(ctx.sessionID)
       const session = ctx.sessionID
       if (resume && !prior) throw new Error("No retained worker evidence matches this session, root and policy")
-      const failures: { branch: string; model: string; diagnostic: string; draftPath?: string }[] = []
+      const failures: { branch: string; model: string; diagnostic: string; command?: string; draftPath?: string }[] = []
       const drafts: Draft[] = []
       const results = yield* Effect.forEach(
         branches,
@@ -1761,7 +1761,7 @@ export function confinedWorkers(
                 "The checked source is private. Its revision and page action appear above.",
               ].join("\n")
             }
-            failures.push({ branch: branch.name, model: finalModel, diagnostic, draftPath })
+            failures.push({ branch: branch.name, model: finalModel, diagnostic, command: latestCheck?.command, draftPath })
             return undefined
           }),
         { concurrency: 2 },

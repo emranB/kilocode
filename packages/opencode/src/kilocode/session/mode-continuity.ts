@@ -50,8 +50,8 @@ function savedWorkerReport(part: MessageV2.ToolPart, root: string) {
 // Keep a failed parent check attached to its command and observed source tree.
 // A success for another check cannot certify it. A new tree or worker result
 // needs its own evidence.
-export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>) {
-  return lastParentResult(history, user, root, commands, true)
+export function lastParentFailure(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>, direct?: ReadonlySet<string>) {
+  return lastParentResult(history, user, root, commands, true, direct)
 }
 
 export function parentCheckPassed(history: MessageV2.WithParts[], user: MessageV2.User, root: string, command: string, snapshot: string) {
@@ -85,7 +85,7 @@ function draftReadCheckpoint(part: MessageV2.ToolPart, root: string): string | u
   return report.checkpoint
 }
 
-function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>, failedOnly: boolean) {
+function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, root: string, commands: ReadonlySet<string>, failedOnly: boolean, direct?: ReadonlySet<string>) {
   const turns = history.filter(row => row.info.role === "assistant" && row.info.parentID === user.id && row.info.sessionID === user.sessionID)
   const snapshot = turns.at(-1)?.parts.findLast(part => part.type === "step-finish")?.snapshot
   if (!snapshot) return
@@ -127,7 +127,8 @@ function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, 
         : [{ ...row, diagnostic: state.output }]
       for (const check of checks.toReversed()) {
         if (typeof check?.command !== "string" || typeof check.exit !== "number" || !Number.isSafeInteger(check.exit)) continue
-        if (!commands.has(check.command) || seen.has(check.command)) continue
+        const directMatch = direct?.has(check.command) && !Array.isArray(state.metadata.checks) && !state.input.checkOnly
+        if ((!commands.has(check.command) && !directMatch) || seen.has(check.command)) continue
         seen.add(check.command)
         // Carry diagnostic evidence only. A private page cannot certify a pass.
         if ((failedOnly || checkpoint) && check.exit === 0) continue

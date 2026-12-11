@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { MessageV2 } from "@/session/message-v2"
-import { parentBaseline, pendingParentChecks } from "@/kilocode/sovereign/edit-build"
+import { directBranchChecks, parentBaseline, pendingParentChecks } from "@/kilocode/sovereign/edit-build"
 import type { WorkerPlan } from "@/kilocode/sovereign/worker-scope"
 
 test("a committed parent repair offers its declared branch check once through the ordinary shell", () => {
@@ -32,4 +32,35 @@ test("a committed parent repair offers its declared branch check once through th
   expect(select(first, part("bash", { command: check }, {}, 5, "error", "User rejected"))).toEqual([])
   expect(select(first, part("question", {}, { dismissed: true }, 5))).toEqual([])
   expect(pendingParentChecks([first], root, plan, new Set(["node preview.mjs"]))).toEqual([])
+})
+
+test("an exhausted branch can request its separately granted parent baseline", () => {
+  const root = "/project"
+  const command = "node colors.mjs --sample"
+  const plan = {
+    branches: [{ name: "colors", files: ["mix.mjs"], context: ["colors.mjs"], request: "Mix colors" }],
+    plans: { colors: command.split(" ") }, checks: { gate: ["node", "colors.mjs"], behavior: ["node", "layout.mjs"] },
+  } satisfies WorkerPlan
+  const declaration = { plan, sha: "a".repeat(64) }
+  const pins = { "sovereign.verify.json": declaration.sha, "colors.mjs": "b".repeat(64) }
+  const published = new Set(["node colors.mjs", "node layout.mjs"])
+  const report = { directory: root, status: "branch-failed", resumable: false, failures: [{ branch: "colors" }],
+    commands: [...published] }
+  const part = (parallel: object) => ({ tool: "background_process", state: { status: "completed",
+    input: { action: "verify_parallel", resumeParallel: true }, metadata: { parallel } } }) as MessageV2.ToolPart
+  const grant = { permission: "bash", pattern: command, action: "allow" as const }
+  const direct = directBranchChecks(declaration, pins, () => grant)
+  const select = (checks: ReadonlySet<string>, extra = {}) =>
+    parentBaseline([part({ ...report, ...extra })], root, plan, published, checks)
+  expect(select(direct)).toBe(command)
+  expect(select(direct, { resumable: true })).toBeUndefined()
+  expect(select(direct, { failures: [{ branch: "colors", command: "node other.mjs" }] })).toBeUndefined()
+  for (const rule of [{ ...grant, pattern: "node *" }, { ...grant, action: "ask" as const },
+    { ...grant, action: "deny" as const }, { ...grant, permission: "*" }]) {
+    expect(select(directBranchChecks(declaration, pins, () => rule))).toBeUndefined()
+  }
+  expect(select(directBranchChecks({ ...declaration, sha: "stale" }, pins, () => grant))).toBeUndefined()
+  expect(select(directBranchChecks(declaration, { "sovereign.verify.json": declaration.sha }, () => grant))).toBeUndefined()
+  const denied = { tool: "bash", state: { status: "error", input: { command }, error: "User rejected" } } as MessageV2.ToolPart
+  expect(parentBaseline([denied, part(report)], root, plan, published, direct)).toBeUndefined()
 })

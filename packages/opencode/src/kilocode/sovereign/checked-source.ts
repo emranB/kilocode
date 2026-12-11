@@ -132,9 +132,12 @@ export function sourceCheckpoint(ctx: Tool.Context, root: string, command: strin
       p.state.metadata?.parallel?.directory === root,
   )
   const verdict = plan?.state.status === "completed" && plan.state.metadata?.parallel
+  const projectCheck = verdict?.commands?.includes(command)
+  const branchCheck = verdict?.status === "branch-failed" && Array.isArray(verdict.failures) &&
+    verdict.failures.some((failure: { command?: string }) => failure?.command === command)
   if (
     !verdict ||
-    !verdict.commands?.includes(command) ||
+    (!projectCheck && !branchCheck) ||
     !Array.isArray(verdict.editableFiles) ||
     !verdict.editableFiles.length ||
     verdict.editableFiles.length > 16 ||
@@ -191,6 +194,7 @@ export function sourceCheckpoint(ctx: Tool.Context, root: string, command: strin
     }
     const metadata: { checkedSource: Checked; restoreChecked?: Restore } = { checkedSource: current }
     if (
+      !projectCheck ||
       !previous ||
       result.exit === 0 ||
       (!previous.failure && previous.exit !== 0) ||

@@ -13,7 +13,7 @@ import { completesParallelRequest, parallelPlan, parallelScope, requestedParalle
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
 import { sqliteEvidence, publicVersionCases, completedSqliteChecks, publicCliFunctions, documentedUnsupportedCli, sqlitePlanSchema, sqliteRequirements, validatedSqlitePlan, type SqliteSchemaPlan } from "@/kilocode/sovereign/sqlite-contract"
 import { pythonBodyAlternatives, pythonBodyScope } from "@/kilocode/sovereign/python-body"
-import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, lostPublicAssertions, publicAssertionProgress, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, unchangedRegionsAdvice, checkedRegionsSchema, checkedRuntimeLine, draftRepairScope, publicCheckRecovery, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
+import { alternativePatchSchema, changedPublicStatements, rejectedRepairs, unmetPublicExceptions, conditionalPythonExits, distinctPatches, universalValidation, checkedSourceWindow, checkedEnvironment, publicCheckText, publicTraceLines, exactSourceAnchors, nativeExceptionLines, nativePublicPhase, lostPublicAssertions, publicAssertionProgress, advancedPublicUnit, rejectedSyntaxLine, parserRejections, repairLocations, publicAssertionHistory, publicEqualAssertion, publicUnitLocations, type PublicUnitLocations, publicRegression, publicUnitFailures, checkedDiagnosis, checkedDiagnosisSchema, checkedRegionContent, unchangedRegionsAdvice, checkedRegionsSchema, checkedRuntimeLine, draftRepairScope, publicCheckRecovery, checkedProposalContent, checkedProposalSchema, checkedRepairContext, publicSourcePaths, requiresUndefinedBehaviorCheck, supplementalRuntimeError, registeredBuild, pendingBuild, registeredPublicTest, registeredParentChecks, directBranchChecks, parentBaseline, pendingParentChecks, permitsPublicTest, requestsPublicTest } from "@/kilocode/sovereign/edit-build" // kilocode_change
 import { editSelectorGuidance, observedPage, projectEditReplays, rangeDeletionAdvice, rejectedEditRevision, revisionGuidance } from "@/kilocode/sovereign/observed-lines" // kilocode_change
 import { hasCheckedComparisons, regressedComparison, type CComparisonTrace } from "@/kilocode/sovereign/c-assertion"
 import { pendingRestore, revertedGuidance, revertedPatches } from "@/kilocode/sovereign/checked-source" // kilocode_change
@@ -2819,9 +2819,11 @@ export const layer = Layer.effect(
               .then(file => file.content && file.file?.sha === immutableInputs!["sovereign.verify.json"]
                 ? registeredParentChecks(file.content) ?? null : null).catch(() => null))
           }
-          const directFailure = inspectParentChecks && projectChecks && lastParentFailure(msgs, lastUser, ctx.directory, projectChecks)
+          const branchChecks = testAllowed && projectChecks ? directBranchChecks(declaration, immutableInputs,
+            command => Permission.resolve("bash", command, agent.permission, session.permission ?? [])) : undefined
+          const directFailure = inspectParentChecks && projectChecks && lastParentFailure(msgs, lastUser, ctx.directory, projectChecks, branchChecks)
           const directFeedback = directFailure && Permission.evaluate("bash", directFailure.command, agent.permission, session.permission ?? []).action !== "deny" &&
-            "The parent ran this published check from the project root. Inspect the reported cause and request the same check after a permitted correction. " +
+            "The parent ran this check from the project root. Inspect the reported cause and request the same check after a permitted correction. " +
             "Each other check has its own result. Branch-only checks stay with their worker.\n" +
             JSON.stringify({command: directFailure.command, workspaceSnapshot: directFailure.snapshot, callID: directFailure.callID,
               exit: directFailure.exit, diagnostic: candidateDiagnostic(ctx.directory, directFailure), fullOutput: directFailure.outputPath})
@@ -2861,7 +2863,7 @@ export const layer = Layer.effect(
           const allowedParentChecks = testAllowed && sovereign && !session.parentID &&
             !pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.blocked && projectChecks
           const parentChecks = allowedParentChecks
-            ? [parentBaseline(turnTools, ctx.directory, availablePlan, allowedParentChecks),
+            ? [parentBaseline(turnTools, ctx.directory, availablePlan, allowedParentChecks, branchChecks),
                 ...pendingParentChecks(turnTools, ctx.directory, availablePlan, allowedParentChecks)] : []
           const standalone = inspectParentChecks && process.platform === "linux" && !availablePlan && !allowedTest && !ownedStop &&
             !GoalState.active(sessionID) && !KiloSessionPromptQueue.hasFollowup(sessionID) &&
