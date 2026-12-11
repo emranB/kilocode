@@ -2823,7 +2823,7 @@ export const layer = Layer.effect(
             command => Permission.resolve("bash", command, agent.permission, session.permission ?? [])) : undefined
           const directFailure = inspectParentChecks && projectChecks && lastParentFailure(msgs, lastUser, ctx.directory, projectChecks, branchChecks)
           const directFeedback = directFailure && Permission.evaluate("bash", directFailure.command, agent.permission, session.permission ?? []).action !== "deny" &&
-            "The parent ran this check from the project root. Inspect the reported cause and request the same check after a permitted correction. " +
+            "The parent ran this check from the project root. Use the public task and evidence below to identify the required behavior, what happened instead, and the smallest permitted correction. Preserve behavior covered by passing checks and request the same check after the correction. " +
             "Each other check has its own result. Branch-only checks stay with their worker.\n" +
             JSON.stringify({command: directFailure.command, workspaceSnapshot: directFailure.snapshot, callID: directFailure.callID,
               exit: directFailure.exit, diagnostic: candidateDiagnostic(ctx.directory, directFailure), fullOutput: directFailure.outputPath})
