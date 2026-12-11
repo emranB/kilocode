@@ -2990,8 +2990,8 @@ export const layer = Layer.effect(
                   Permission.resolve("edit", relative, agent.permission, session.permission ?? []).action !== "deny")
               })).pipe(Effect.provideService(Config.Service, config), Effect.provideService(Database.Service, database),
                 Effect.provideService(InstanceRef, ctx), Effect.catch(() => Effect.succeed(undefined))))
-          const draftContinuation = allowedParentChecks && directFailure && !request && !ownedStop && !localBuild && !rewrite
-            ? privateDraftContinuation(lastTool, ctx.directory, selectedDraft?.privateRepair, tools.background_process) : undefined
+          const draftContinuation = allowedParentChecks && (directFailure || lastTool?.state.input.privateDraft?.edits) && !request && !ownedStop && !localBuild && !rewrite
+            ? privateDraftContinuation(lastTool, ctx.directory, selectedDraft?.privateRepair, tools.background_process, turnTools.at(-2)) : undefined
           const feedback = draftContinuation?.instruction ?? [assertion, denialGuidance, priorRepair, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,

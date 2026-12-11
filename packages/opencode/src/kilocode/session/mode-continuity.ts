@@ -92,18 +92,37 @@ function draftReadCheckpoint(part: MessageV2.ToolPart, root: string): string | u
 // path revalidates the checkpoint, asks for grants and checks before publication.
 export function privateDraftContinuation(
   part: MessageV2.ToolPart | undefined, root: string, selected: PrivateDraftRequest | undefined, verifier?: Tool,
+  previousPage?: MessageV2.ToolPart,
 ) {
   const execute = verifier?.execute
   if (!selected || !execute || part?.tool !== "background_process" || part.state.status !== "completed" ||
       part.state.time.compacted || part.state.input.action !== "verify_parallel") return
-  const checkpoint = draftReadCheckpoint(part, root)
+  const edits = part.state.input.privateDraft?.edits
+  // A completed no-op can use its immediately preceding page for one more proposal.
+  // A different edit, a second failed repair or a denied call needs new evidence.
+  const read = edits === undefined ? part : previousPage
+  if (read?.tool !== "background_process" || read.sessionID !== part.sessionID || read.state.status !== "completed" ||
+      read.state.time.compacted || read.state.input.action !== "verify_parallel") return
+  const checkpoint = draftReadCheckpoint(read, root)
   if (!checkpoint) return
-  const { page } = part.state.metadata.parallel
+  const { page } = read.state.metadata.parallel
   if (selected.checkpoint !== checkpoint || selected.branch !== page.branch ||
       selected.file !== page.file || selected.candidate !== page.candidate) return
-  const { plan, workers } = part.state.input
+  const { plan, workers } = read.state.input
   const identity = { branch: page.branch, file: page.file, candidate: page.candidate, checkpoint }
   const route = { action: "verify_parallel", privateDraft: identity, ...(plan && { plan }), ...(workers && { workers }) }
+  const focus = page.textRepair
+  if (edits !== undefined) {
+    const report = part.state.metadata?.parallel
+    if (!focus || report?.status !== "branch-failed" || report.reused || report.directory !== path.resolve(root) ||
+        report.checkpoint !== checkpoint || !Array.isArray(edits) || !edits.length ||
+        !edits.every(edit => typeof edit?.oldString === "string" && edit.oldString === edit.newString) ||
+        !isDeepStrictEqual(part.state.input, { ...route, privateDraft: { ...identity, edits } })) return
+  }
+  const localEdit = edits && focus
+    ? z.strictObject({ oldString: z.literal(String(focus.oldString)), newString: z.string() })
+        .refine(edit => edit.newString !== edit.oldString, "Supply a changed rendering statement for the private check.")
+    : undefined
   const same = (value: unknown) => z.unknown().refine(input => isDeepStrictEqual(input, value))
   const inputSchema = z.strictObject({
     action: z.literal("verify_parallel"),
@@ -113,7 +132,8 @@ export function privateDraftContinuation(
       branch: z.literal(identity.branch), file: z.literal(identity.file),
       candidate: z.literal(identity.candidate), checkpoint: z.literal(checkpoint),
       offset: z.number().int().nonnegative().optional(),
-      edits: z.array(z.strictObject({ oldString: z.string().min(1), newString: z.string() })).min(1).max(8).optional(),
+      edits: z.array(localEdit ?? z.strictObject({ oldString: z.string().min(1), newString: z.string() }))
+        .min(1).max(localEdit ? 1 : 8).optional(),
     }).refine(draft => (draft.edits === undefined) !== (draft.offset === undefined)),
   })
   return {
@@ -121,7 +141,11 @@ export function privateDraftContinuation(
       ...verifier, inputSchema,
       execute: (args: unknown, options: Parameters<typeof execute>[1]) => execute(inputSchema.parse(args), options),
     } },
-    instruction: "Compare the failed check on this private page with the required behavior. Use any reported locator and accessible names to correct the implementation for all inputs. " +
+    instruction: (focus ? (edits ? "The approved edit copied the source unchanged. " : "") +
+      "Replace the checked rendering statement with a different implementation. Create the surrounding elements and assign the complete field value to their text for every input. Preserve the control, its associations and its event wiring. " +
+      "This candidate produced the following accessible name and parsed children for the required literal text. " +
+      JSON.stringify(focus) + ". " :
+      "Compare the failed check on this private page with the required behavior. Use any reported locator and accessible names to correct the implementation for all inputs. ") +
       "Call background_process with " + JSON.stringify(route) +
       " and add privateDraft.edits with exact oldString/newString pairs from this source. For another page, add privateDraft.offset. " +
       "The candidate identifies this private branch. A workspace edit requires its own source revision.",

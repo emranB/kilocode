@@ -304,6 +304,19 @@ export function privateStatement(files: Files, writable: readonly string[], fact
   return selected
 }
 
+// A page can anchor an exact edit only when it shows the complete, unique checked statement.
+export function privatePageTextRepair(files: Files, writable: readonly string[], facts: Facts | undefined,
+  file: string, page: { offset: number; text: string }) {
+  if (!facts?.locator) return
+  const target = privateStatement(files, writable, facts)
+  if (!target?.textValue || target.file !== file || target.start < page.offset || target.end > page.offset + page.text.length) return
+  const oldString = target.previousStatement
+  const source = files[file]!
+  if (source.indexOf(oldString) !== source.lastIndexOf(oldString)) return
+  const { value, expected, observed, child } = target.textValue
+  return { oldString, value, required: expected, observed, children: child }
+}
+
 export function applyPrivateStatement(target: PrivateStatement, files: Files, value: unknown) {
   const original = files[target.file]
   if (typeof original !== "string" || original.slice(target.start, target.end) !== target.previousStatement)

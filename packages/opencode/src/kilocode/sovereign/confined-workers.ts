@@ -14,7 +14,7 @@ import { blockedInput } from "./immutable-inputs"
 import { restoredInputs, type InputIdentities } from "./restored-inputs"
 import { browserParserFailure } from "./check-contract"
 import { draftRepairScope } from "./edit-build"
-import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, recoveredLocator, newUnresolvedLine, privateStatement, samePublicFailure, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
+import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, recoveredLocator, newUnresolvedLine, privateStatement, samePublicFailure, privatePageTextRepair, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup, onlyJavaScriptIndentation } from "./operation-selection"
 import { publicRecordReviews, applyRecordReviews } from "./public-record"
@@ -922,6 +922,8 @@ export function confinedWorkers(
           if (hash(policy) !== hash(routing(extra))) throw new Error("Worker model policy changed during the private read")
           yield* Effect.promise(() => applyCheckpoint(root, binding.handle.fd, inputs, {}, true, ctx.abort))
           const page = draftPage(checked.files[privateDraft.file], privateDraft.offset ?? 0)
+          const textRepair = privatePageTextRepair({ ...original, ...checked.files }, branch.files,
+            checked.latestCheck.contract, privateDraft.file, page)
           yield* Effect.promise(() => event("parent-draft-read", { file: privateDraft.file, candidate, checkpoint, offset: page.offset }))
           ctx.abort.throwIfAborted()
           const seen = readDraftFiles.get(checked) ?? new Set<string>()
@@ -939,7 +941,7 @@ export function confinedWorkers(
             instruction: "To correct this checked source, call background_process with repair and add privateDraft.edits containing exact oldString/newString pairs from this revision. For another page, add privateDraft.offset. The controller rechecks the branches and the combined changes before publishing." }),
             metadata: { parallel: { status: "draft-page" as const,
               page: { batch: prior?.failure?.receipt, branch: branch.name, file: privateDraft.file, candidate,
-                offset: page.offset, end: page.offset + page.text.length },
+                offset: page.offset, end: page.offset + page.text.length, ...(textRepair && { textRepair }) },
               receipt: file.file, directory: root, checkpoint, editableFiles: [...writes],
               commands: Object.values(plan.checks).map(args => args.join(" ")), workers: [], resumable: false } } }
         }

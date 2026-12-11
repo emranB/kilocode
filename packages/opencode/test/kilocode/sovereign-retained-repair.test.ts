@@ -98,6 +98,7 @@ test
     "distinct rejected edits",
     "independent retry changes one of two files",
     "whole-file repair after a rejected expression",
+    "local text repair after unchanged parent edits",
     "repeated rejected edit",
     "equivalent edit outcomes",
     "varying runtime messages",
@@ -142,7 +143,8 @@ test
   const stages = scenario === "seven protected public assertions"
   const stalledAssertion = scenario === "more reported passes at the same protected assertion"
   const directScript = stalledAssertion || fabricated || stages || !!extraRecord || duplicate || renamed || shortened || longComment || scenario === "passing subtests from a direct Node script"
-  const expression = scenario === "whole-file repair after a rejected expression"
+  const unchangedParent = scenario === "local text repair after unchanged parent edits"
+  const expression = unchangedParent || scenario === "whole-file repair after a rejected expression"
   const twoFiles = expression || scenario === "independent retry changes one of two files"
   const checkedFile = expression ? "caption.mjs" : "level.mjs"
   const sibling = "label.mjs"
@@ -465,6 +467,40 @@ test
         const first = await Effect.runPromise(confinedWorkers(ctx, proposal))
         expect(first.metadata.parallel.workers.map((w) => w.branch)).toEqual(["ready"])
         expect(first.metadata.parallel.resumable).toBe(true)
+        if (unchangedParent) {
+          const identity = { branch: "level", file: checkedFile, candidate: revision(captionDraft, draftLabel),
+            checkpoint: first.metadata.parallel.checkpoint }
+          const run = (privateDraft: PrivateDraftRequest) =>
+            Effect.runPromise(confinedWorkers(ctx, plan, undefined, false, privateDraft))
+          const pageInput = { action: "verify_parallel", privateDraft: { ...identity, offset: 0 }, plan }
+          const record = (input: Record<string, unknown>, result: Awaited<ReturnType<typeof run>>) =>
+            ({ type: "tool", tool: "background_process", sessionID, id: PartID.ascending(), messageID: ctx.messageID, callID: PartID.ascending(), state: { ...result, status: "completed", input,
+              time: { start: 1, end: 2 } } }) as MessageV2.ToolPart
+          const page = record(pageInput, await run(pageInput.privateDraft))
+          const oldString = captionDraft.split("\n")[1].trim()
+          const unchanged = { ...identity, edits: [{ oldString, newString: oldString }] }
+          const native = { inputSchema: jsonSchema({ type: "object" }),
+            execute: ({ privateDraft }: { privateDraft: PrivateDraftRequest }) => run(privateDraft) }
+          const initial = privateDraftContinuation(page, project.root, identity, native)!
+          const noOp = { ...pageInput, privateDraft: unchanged }
+          const noChange = record(noOp, await initial.tools.background_process.execute(noOp, { toolCallId: "first", messages: [] }))
+          const retry = privateDraftContinuation(noChange, project.root, identity, native, page)
+          expect(retry?.instruction).toContain("copied the source unchanged")
+          expect(retry?.instruction).toContain('"required":"<em>North</em>","observed":"North","children":"em"')
+          expect(privateDraftContinuation(noChange, project.root, identity, native, noChange)).toBeUndefined()
+          expect(privateDraftContinuation(noChange, project.root, { ...identity, candidate: "stale" }, native, page)).toBeUndefined()
+          expect(() => retry!.tools.background_process.execute(noOp, { toolCallId: "duplicate", messages: [] })).toThrow("changed rendering statement")
+          const repaired = { ...identity, edits: [{ oldString, newString: "row.textContent = caption;" }] }
+          const result = await retry!.tools.background_process.execute({ ...pageInput, privateDraft: repaired },
+            { toolCallId: "retry", messages: [] })
+          expect(result.metadata.parallel.status).toBe("passed")
+          const events = (await readFile(result.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+          expect(events).toContainEqual(expect.objectContaining({ phase: "branch-check", branch: "level",
+            candidate: revision(captionFix, draftLabel), passed: true }))
+          expect(events).toContainEqual(expect.objectContaining({ phase: "retained-check", branch: "ready", passed: true }))
+          expect(await readFile(path.join(project.root, checkedFile), "utf8")).toBe(captionFix)
+          return
+        }
         if (["promoted continuation", "different draft author", "equal promoted progress"].includes(scenario)) {
           promoted = true
           const upper = { ...ctx, extra: { ...ctx.extra, model: { providerID: "ollama", id: "large" } } }
