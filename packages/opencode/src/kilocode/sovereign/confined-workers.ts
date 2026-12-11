@@ -17,7 +17,7 @@ import { draftRepairScope } from "./edit-build"
 import { applyPrivateStatement, canWidenStatement, checkedRegression, lostObservedRole, recoveredLocator, newUnresolvedLine, privateStatement, samePublicFailure, privatePageTextRepair, statementScope, statementRejection, type RejectedStatement } from "./private-statement"
 import { ownedIntegrationFailure } from "./integration-observation"
 import { equivalentOperationGroup, onlyJavaScriptIndentation } from "./operation-selection"
-import { publicRecordReviews, applyRecordReviews } from "./public-record"
+import { publicRecordReviews, applyRecordReviews, reviewedRecordChoice } from "./public-record"
 import { localCallReferences } from "./local-call-references"
 import { checkedAsyncRepair } from "./async-repair"
 import { applicationWriteExceptions, type WriteObservation } from "./application-observations"
@@ -1631,18 +1631,22 @@ export function confinedWorkers(
                     reason: "authorized starting tier reviews the public contract",
                   })
                   for (const review of recordReviews) {
-                    abort.throwIfAborted()
-                    const verdict = await engine.reviewPublicRecord({ ...reviewOptions, review })
-                    decisions.push(verdict.replacement)
-                    await event("public-record-decision", {
-                      branch: branch.name,
-                      model: reviewer,
-                      source: review.snapshot,
-                      file: review.file,
-                      kind: review.kind,
-                      before: review.before,
-                      ...verdict,
+                    const choice = await reviewedRecordChoice(review, policy.retry && !manual, async (previous) => {
+                      abort.throwIfAborted()
+                      const verdict = await engine.reviewPublicRecord({ ...reviewOptions, review, previous })
+                      await event("public-record-decision", {
+                        branch: branch.name,
+                        model: reviewer,
+                        source: review.snapshot,
+                        file: review.file,
+                        kind: review.kind,
+                        before: review.before,
+                        ...(previous && { previous }),
+                        ...verdict,
+                      })
+                      return verdict.replacement
                     })
+                    decisions.push(choice)
                   }
                   const changes = applyRecordReviews(updated, recordReviews, decisions)
                   if (Object.keys(changes).length) {

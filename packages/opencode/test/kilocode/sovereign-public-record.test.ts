@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { applyRecordReviews, publicRecordReviews } from "@/kilocode/sovereign/public-record"
+import { applyRecordReviews, publicRecordReviews, reviewedRecordChoice } from "@/kilocode/sovereign/public-record"
 
 const code = [
   "const inventory = []",
@@ -58,4 +58,48 @@ test("an explicit subset, non-public property or asymmetric grant cannot extend 
     }).some((r) => r.kind === "returned-record"),
   ).toBe(true)
   expect(review({ ...files, "guide.md": "An example is { unknown, format }. Format is a concern." })).toEqual([])
+})
+
+test("a malformed review gets one source-bound retry before the public check", async () => {
+  const reviews = review()
+  const [input, result] = reviews
+  expect(result.missingFields).toEqual(["sample"])
+  const malformed = ["null", "return " + result.before + ";"]
+  const corrected = [
+    'typeof input.sample === "string" ? input.sample.trim() : ""',
+    "{ station: reading.station, sample: reading.sample, utc: reading.utc }",
+  ]
+  expect(applyRecordReviews(files, reviews, malformed)).toEqual({})
+  const choices = await Promise.all(reviews.map((review, i) =>
+    reviewedRecordChoice(review, true, async (previous) => {
+      if (!previous) return malformed[i]
+      expect(previous.replacement).toBe(malformed[i])
+      expect(previous.issue).toContain(i ? "station, sample, utc" : "discards every input")
+      return corrected[i]
+    }),
+  ))
+  expect(choices).toEqual(corrected)
+  const source = applyRecordReviews(files, reviews, choices)["field.mjs"]
+  const { register, list } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))
+  expect(register({ sample: "  clay  " })).toEqual({ station: 1, sample: "clay", utc: "now" })
+  expect(() => register({ sample: 7 })).toThrow("invalid")
+  expect(list()).toHaveLength(1)
+
+  for (const [first, retry, expectedCalls] of [
+    [undefined, true, 1], [corrected[1], true, 1], [malformed[1], false, 1], [result.before, true, 2],
+  ] as const) {
+    let calls = 0
+    const choice = await reviewedRecordChoice(result, retry, async () => {
+      calls++
+      return first
+    })
+    expect(calls).toBe(expectedCalls)
+    expect(choice).toBe(first)
+  }
+  expect(applyRecordReviews(files, [result], ["{ station: reading.station }"])).toEqual({})
+  const denied = new Error("review permission denied")
+  await expect(reviewedRecordChoice(input, true, async (previous) => {
+    if (previous) throw denied
+    return "null"
+  })).rejects.toThrow(denied.message)
 })

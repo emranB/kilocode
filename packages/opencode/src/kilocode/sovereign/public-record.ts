@@ -13,6 +13,7 @@ export type RecordReview = {
   fields: string[]
   requirements: string
   relatedReturns: string[]
+  missingFields?: string[]
   collection?: { record: string; insertion: string; otherResults: string[] }
 }
 
@@ -244,6 +245,7 @@ export function publicRecordReviews(
       emit("returned-record", matching)
       const review = proposals.at(-1)
       if (!review || review.start !== node.start) return
+      review.missingFields = matching.filter((key) => !keys.includes(key))
       for (const statement of scope.body) {
         if (statement.start <= def[0].end || statement.end >= node.start || statement.type !== "ExpressionStatement")
           continue
@@ -282,27 +284,47 @@ export function publicRecordReviews(
   return results.slice(0, 4)
 }
 
+function expressionIssue(review: RecordReview, replacement: string) {
+  const expected = review.kind === "returned-record"
+    ? "Supply one object expression with all declared public fields: " + review.fields.join(", ")
+    : "Supply one expression that preserves valid string inputs and the surrounding validation."
+  if (replacement.length > 2000) return expected
+  try {
+    const { body } = parse("(" + replacement + "\n)", { ecmaVersion: "latest", sourceType: "module" })
+    if (body.length !== 1 || body[0].type !== "ExpressionStatement") return expected
+    const expression = body[0].expression
+    if (review.kind === "returned-record") {
+      if (expression.type !== "ObjectExpression") return expected
+      const keys = plainFields(expression)
+      if (keys.length !== review.fields.length || !review.fields.every((key) => keys.includes(key))) return expected
+    } else if (expression.type === "Literal" && expression.value === null) {
+      return "The JavaScript expression null discards every input. " + expected
+    }
+  } catch {
+    return expected
+  }
+}
+
+type RejectedExpression = { replacement: string; issue: string }
+
+// An actual abstention has no replacement. Only retry a concrete, invalid edit.
+export async function reviewedRecordChoice(
+  review: RecordReview,
+  retry: boolean,
+  ask: (previous?: RejectedExpression) => Promise<string | undefined>,
+) {
+  const first = await ask()
+  if (!first || !retry) return first
+  const issue = expressionIssue(review, first)
+  return issue ? ask({ replacement: first, issue }) : first
+}
+
 // Only apply an expression authored for this observed source and its declared public fields.
 export function applyRecordReviews(files: Files, reviews: RecordReview[], choices: readonly (string | undefined)[]) {
   const changed: Record<string, string> = Object.create(null)
   for (const r of [...reviews].sort((a, b) => b.start - a.start)) {
     const replacement = choices[reviews.indexOf(r)]?.trim()
-    if (!replacement || replacement === r.before || replacement.length > 2000) continue
-    let statement
-    try {
-      const program = parse("(" + replacement + "\n)", { ecmaVersion: "latest", sourceType: "module" })
-      if (program.body.length !== 1) continue
-      statement = program.body[0]
-    } catch {
-      continue
-    }
-    if (statement.type !== "ExpressionStatement") continue
-    const expression = statement.expression
-    if (r.kind === "returned-record") {
-      if (expression.type !== "ObjectExpression") continue
-      const keys = plainFields(expression)
-      if (!keys.length || !keys.every(key => r.fields.includes(key))) continue
-    }
+    if (!replacement || replacement === r.before || expressionIssue(r, replacement)) continue
     if (typeof files[r.file] !== "string" || createHash("sha256").update(files[r.file]!).digest("hex") !== r.snapshot)
       throw new Error("The reviewed private source changed")
     const source = changed[r.file] ?? files[r.file]
