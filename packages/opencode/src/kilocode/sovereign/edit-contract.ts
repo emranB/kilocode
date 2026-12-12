@@ -3,6 +3,8 @@ import z from "zod"
 
 export const fileProposal = z.strictObject({ content: z.string() })
 
+export const writeContentError = "Provide file content or the offered restoreChecked source hash"
+
 const exactFields = ["filePath", "oldString", "newString"]
 const lineFields = ["filePath", "startLine", "endLine", "newString"]
 export const lineEditSchemaID = "urn:sovereign:tool:checked-line-edit"

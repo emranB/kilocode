@@ -25,7 +25,7 @@ import { checkPythonRepair } from "./python-edit"
 import { missingPublicImport } from "./public-import"
 import { checkSyntax } from "./source-syntax"
 import { compareFirstEdit } from "./scoped-edit-check"
-import { editSchema, editSelectorError } from "./edit-contract"
+import { editSchema, editSelectorError, writeContentError } from "./edit-contract"
 import { formatIssues } from "@/kilocode/tool/tool"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
@@ -81,7 +81,7 @@ type Proposal = {
 
 function writeInputError(params: Partial<Proposal>) {
   if ((typeof params.content === "string") === (typeof params.restoreChecked === "string"))
-    return "Provide file content or the offered restoreChecked source hash"
+    return writeContentError
   if (params.restoreChecked !== undefined && !/^[a-f0-9]{64}$/.test(params.restoreChecked))
     return "Invalid checked source hash"
 }

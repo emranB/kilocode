@@ -10,6 +10,7 @@ import { declinesWorkspaceTools, namedWorkspaceFiles, turnEvidence } from "../se
 import { openReadable, protectedName, relative } from "./filesystem"
 
 import { ChecklistFormatError, heading, parseChecklist, type Item } from "./checklist"
+import { writeContentError } from "./edit-contract"
 import { staleSuppliedRevision } from "./observed-lines"
 import { registeredParentChecks } from "./edit-build"
 
@@ -163,13 +164,13 @@ export function unsavedDraftRevision(messages: MessageV2.WithParts[], user: Mess
   const parts = planParts(messages, user).filter(p => p.type === "tool")
   let base: string | undefined
   let missing = false
-  let stale = false
+  let rejectedWrite = false
   for (const { tool, state } of parts.reverse()) {
     if ((state.status !== "completed" && state.status !== "error") || state.metadata?.permissionDecision) return
     const target = tool === "plan_exit" ? state.input.path : state.input.filePath
     const assigned = typeof target === "string" && path.resolve(root, target) === file
     if (tool === "read" && state.status === "completed") {
-      if (assigned && !stale && !base) {
+      if (assigned && !rejectedWrite && !base) {
         const display = state.metadata.display
         if (display?.type !== "file" || display.path !== file ||
             typeof display.sourceHash !== "string" || !/^[a-f0-9]{64}$/.test(display.sourceHash)) return
@@ -177,11 +178,14 @@ export function unsavedDraftRevision(messages: MessageV2.WithParts[], user: Mess
       }
     } else if (assigned && tool === "plan_exit" && state.status === "error" && state.error === missingWrite) {
       missing = true
-    } else if (assigned && tool === "write" && state.status === "error" && state.error === staleSuppliedRevision) {
-      stale = true
+    } else if (assigned && tool === "write" && state.status === "error" && (
+      state.error === staleSuppliedRevision || state.error === writeContentError ||
+      state.error.startsWith("The write tool was called with invalid arguments: ")
+    )) {
+      rejectedWrite = true
     } else return // Preserve saves, denials, dismissed decisions and unrelated failures.
   }
-  if (stale || (missing && base)) return { base }
+  if (rejectedWrite || (missing && base)) return { base }
 }
 
 export function observedDraftProposal(write: AITool, filePath: string, base: string) {
