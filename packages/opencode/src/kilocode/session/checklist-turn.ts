@@ -450,6 +450,18 @@ export const run = Effect.fnUntraced(function* (input: {
       },
     }
   }
+  if (offered.edit?.execute && item.files.length === 1) {
+    const file = path.resolve(state.root, item.files[0])
+    const page = (!retry || retry.file === file) && observedPage(input.prior, state.root, file)
+    const anchor = page && page.complete && page.text.split("\n").at(-1)
+    if (anchor && anchor.trim() && anchor.length <= 320) {
+      const tool = model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" ? "edit_lines" : "edit"
+      directions.push("If the objective calls for adding code after the existing file contents, keep the final line " +
+        "from the current read and add your code below it. Example: " + tool + " with " +
+        JSON.stringify({ filePath: file, startLine: page.end, endLine: page.end, newString: anchor + "\n<your addition>" }) +
+        ". Replace <your addition> with your own code.")
+    }
+  }
   const result = yield* handle.process({
     user: { ...user, system: undefined },
     agent: input.agent,

@@ -263,6 +263,8 @@ if (!sovereign) {
     { scenario: "selector ambiguous target", count: 3, reason: "Missing required filePath, startLine, endLine", line: {} },
     { scenario: "missing fields then checked lines", count: 4, reason: "Checklist blocked" },
     { scenario: "current objective after reads and duplicate draft", count: 3, reason: "same rejected file" },
+    { scenario: "additive edit repeats invalid range", count: 4, reason: "Unexpected token (13:0)" },
+    { scenario: "additive edit after syntax rejection", count: 4, reason: "Outstanding public check" },
     { scenario: "contract accepted", count: 4, reason: "Outstanding public check" },
     { scenario: "contract denied", count: 4, reason: "failed" },
     { scenario: "contract equivalent", count: 4, reason: "same rejected file" },
@@ -298,11 +300,14 @@ if (!sovereign) {
       const objective = scenario === "current objective after reads and duplicate draft"
       const unchanged = scenario === "selector write unchanged"
       const selector = scenario === "missing selectors across tools" || unchanged || !!line
-      const recorded = contract || syntax || fields || replaceAll || objective || selector
+      const additive = scenario.startsWith("additive edit ")
+      const recorded = additive || contract || syntax || fields || replaceAll || objective || selector
       const saved = fields ? fieldFixture : syntaxFixture
-      const accepted = scenario === "contract accepted" || (selector && count === 4) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
+      const accepted = scenario === "additive edit after syntax rejection" || scenario === "contract accepted" || (selector && count === 4) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
       const model = handoff || correction || anchor || recorded ? "nemotron-nano:9b-v2-q4_K_M" : small
       const plan = scenario === "selector ambiguous target" ? selectorFixture.plan.replace("Files: `server.mjs`", "Files: `server.mjs`, `other.js`") :
+        additive ? objectiveFixture.plan.replace(/- \[ \] .*/, "- [ ] Add a standalone direct-execution entry point after the existing createServer({ file }) factory. " +
+          "When run directly, start the server using PORT and TASKS_FILE. Leave the factory body unchanged for the later API item and keep imports listener-free.") :
         contract ? contractFixture.plan : selector ? selectorFixture.plan : objective ? objectiveFixture.plan : replaceAll ? anchorFixture.plan : recorded ? saved.plan :
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
         "\n- [ ] Inspect the display\n  Files: `display.js`\n  Check: `node check.js`"
@@ -332,7 +337,7 @@ if (!sovereign) {
       const files = {
         "plan.md": plan,
         "sovereign.verify.json": manifest,
-        [file]: contract || replaceAll || objective || selector ? anchorFixture.source : recorded ? saved.source : "export default 0",
+        [file]: additive || contract || replaceAll || objective || selector ? anchorFixture.source : recorded ? saved.source : "export default 0",
         [item.read[0]]: recorded ? syntaxFixture.reference : "Export one." + (handoff ? "\nDetail.".repeat(39) + "\nBeyond first page." : ""),
       }
       if (contract) files["smoke.test.mjs"] = contractFixture.caller
@@ -390,6 +395,22 @@ if (!sovereign) {
           const message = () => {
             if (n === 1 && handoff) return { content: "Could you provide the exact modifications needed?" }
             if ((n === 1 && scenario !== "unobserved anchor") || (n === 3 && scenario === "repeated read")) return read(replaceAll || objective || selector ? path.join(box.path, file) : file)
+            if (additive) {
+              const filePath = path.join(box.path, file)
+              const comment = n === 2 ? "// Implementation of server logic using PORT and TASKS_FILE will be added here"
+                : n === 3 ? "// Implementation using PORT and TASKS_FILE will go here" : "// Start server logic here"
+              const newString = [
+                "httpServer((request, response) => {", "  if (process.env.NODE_ENV === 'development') {",
+                "    const port = process.env.PORT || 3000;", "    const tasksFile = process.env.TASKS_FILE || 'tasks.json';",
+                "    " + comment, "  } else {", "    // Production implementation", "  }", "});",
+              ].join("\n")
+              const proposal = n === 2
+                ? { name: "edit", arguments: { oldString: "httpServer((_request, response) => response.writeHead(501).end());", newString } }
+                : { name: "edit_lines", arguments: n === 4 && accepted
+                    ? { filePath, startLine: 5, endLine: 5, newString: "}\nexport const added = true;" }
+                    : { filePath, startLine: 4, endLine: 5, newString } }
+              return { tool_calls: [{ function: proposal }] }
+            }
             if (selector) {
               const filePath = path.join(box.path, file)
               const target = n === 2 && line ? {} : line ?? { filePath }
@@ -479,7 +500,7 @@ if (!sovereign) {
           agent: "code",
           messageID,
           parts: [
-            contract || handoff || replaceAll || objective || selector ? { type: "text", synthetic: true, text: Checklist.instruction(item) }
+            additive || contract || handoff || replaceAll || objective || selector ? { type: "text", synthetic: true, text: Checklist.instruction(item) }
               : { type: "text", text: "Continue checklist" },
           ],
         })
@@ -503,13 +524,14 @@ if (!sovereign) {
           await authorize()
           if (!accepted && scenario !== "contract different target") await authorize()
         }
-        if (objective || replaceAll || anchor || syntax || scenario === "unobserved anchor") await authorize()
-        if (objective || (syntax && scenario !== "syntax different file")) await authorize()
+        if (additive || objective || replaceAll || anchor || syntax || scenario === "unobserved anchor") await authorize()
+        if ((additive && !accepted) || objective || (syntax && scenario !== "syntax different file")) await authorize()
         if (scenario === "anchor range denied") await authorize("Deny")
         if ((accepted && !syntax) || scenario === "anchor stale read") await authorize()
         if (((anchor || recorded) && accepted) || scenario === "syntax denied" || scenario === "contract denied") {
           const diff = await pending("permission")
           expect(diff.permission).toBe("edit")
+          if (additive) expect(diff.metadata.observedRange).toMatchObject({ startLine: 5, endLine: 5, oldString: "}" })
           if (contract) expect(diff.metadata.diff).toContain("writeHead(404)")
           if (fields) {
             expect(diff.metadata.observedRange).toMatchObject({ startLine: 16, endLine: 16, oldString: "      // Read and return tasks array" })
@@ -556,6 +578,25 @@ if (!sovereign) {
           expect(calls[2].at(-1)?.role).toBe("user")
           expect(calls[2].at(-1)?.content).toContain(Checklist.instruction(item))
           expect(JSON.stringify(calls[2])).not.toContain("Inspect the display")
+        }
+        if (additive) {
+          const target = path.join(box.path, file)
+          const example = "edit_lines with " + JSON.stringify({
+            filePath: target, startLine: 5, endLine: 5, newString: "}\n<your addition>",
+          })
+          expect(calls[0].at(-1)?.content).not.toContain("<your addition>")
+          for (const messages of calls.slice(1)) {
+            expect(messages.at(-1)?.content).toContain(example)
+            expect(messages.at(-1)?.content?.endsWith(Checklist.instruction(item))).toBe(true)
+          }
+          expect(calls[2].at(-1)?.content).toContain('["filePath"]: is missing')
+          expect(calls[3].at(-1)?.content).toContain("Unexpected token")
+          expect(catalogs[3].sort()).toEqual(["edit", "edit_lines"])
+          expect(await Bun.file(target).text()).toBe(accepted ? files[file] + "export const added = true;\n" : files[file])
+          const state = await Checklist.load(id)
+          expect(state?.reason).toContain(reason)
+          expect(state?.items[0].receipt).toBeUndefined()
+          return
         }
         if (contract) {
           expect(calls[2].at(-1)?.content).toContain("Unexpected reserved word 'await'. (17:17)")
@@ -609,6 +650,7 @@ if (!sovereign) {
           expect(calls[3].at(-2)?.content).toContain(line ? "Missing required filePath, startLine, endLine" : "Missing required startLine, endLine")
           const prompt = calls[3].at(-1)?.content
           expect(catalogs[3]).toEqual(["write"])
+          expect(prompt).not.toContain("<your addition>")
           expect(prompt).toContain(JSON.stringify({ filePath: target, content: "<your complete updated file>" }))
           expect(prompt).toContain(anchorFixture.baseHash)
           expect(prompt).toContain(files[file].trimEnd())
