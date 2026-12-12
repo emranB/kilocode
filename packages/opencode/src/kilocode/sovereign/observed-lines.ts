@@ -2,7 +2,7 @@ import path from "node:path"
 import type { MessageV2 } from "@/session/message-v2"
 import { sourceDigest } from "./source-edit"
 
-type Page = { receipt: string; sourceHash: string; start: number; end: number; text: string; complete?: boolean }
+type Page = { receipt: string; sourceHash: string; start: number; end: number; text: string; totalLines?: number; complete?: boolean }
 
 // Missing-anchor diagnostics quote arbitrary source and replacement text. A quoted
 // denial is not a native permission decision.
@@ -55,9 +55,18 @@ function findPage(messages: MessageV2.WithParts[], root: string, target: string,
       )
         return
       return { receipt: part.id, sourceHash: d.sourceHash, start: d.lineStart, end: d.lineEnd, text: d.text,
+        totalLines: Number.isSafeInteger(d.totalLines) && d.totalLines >= d.lineEnd ? d.totalLines : undefined,
         complete: d.lineStart === 1 && d.lineEnd === d.totalLines && d.truncated === false }
     }
   }
+}
+
+// Request a single checklist page only when the entire selection exists on the observed revision.
+export function missingRangePage(page: Page, start: number, end: number) {
+  if (!page.totalLines || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+      start < 1 || end < start || end > page.totalLines || end - start >= 40 ||
+      (start >= page.start && end <= page.end)) return
+  return { offset: start, limit: end - start + 1 }
 }
 
 export function editSelectorGuidance(tool: string, input: Record<string, unknown>, page: Page | undefined) {

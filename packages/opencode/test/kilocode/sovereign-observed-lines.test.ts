@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import type { MessageV2 } from "../../src/session/message-v2"
-import { checkedEditRevision, editSelectorGuidance, observedPage, projectEditReplays, rejectedEditRevision, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
+import { checkedEditRevision, editSelectorGuidance, missingRangePage, observedPage, projectEditReplays, rejectedEditRevision, replaceObservedLines } from "../../src/kilocode/sovereign/observed-lines"
 import { ObservedSelectorError, replaceSource, sourceDigest } from "../../src/kilocode/sovereign/source-edit"
 import { editGuidance, pendingEdits } from "../../src/kilocode/session/edit-recovery"
 import { retryEvidence } from "../../src/kilocode/sovereign/recovery"
@@ -254,4 +254,14 @@ test("broad rejection feedback shows the checked fault at the read checkpoint an
   expect(advice(hash)).toContain("startLine and endLine")
   expect(advice(hash)).not.toContain("unexecuted proposal")
   expect(advice("stale")).not.toContain("unexpected duplicate")
+})
+
+test("a single bounded page covers the entire missing in-file selection", () => {
+  const page = { ...observedPage(messages(user, turn(read)), root, target)!, start: 51, end: 60, totalLines: 100 }
+  expect(missingRangePage(page, 1, 40)).toEqual({ offset: 1, limit: 40 })
+  expect(missingRangePage(page, 59, 62)).toEqual({ offset: 59, limit: 4 })
+  expect(missingRangePage(page, 100, 100)).toEqual({ offset: 100, limit: 1 })
+  for (const [start, end] of [[51, 60], [0, 1], [1, 41], [99, 101], [8, 7], [2.5, 3]])
+    expect(missingRangePage(page, start, end)).toBeUndefined()
+  expect(missingRangePage({ ...page, totalLines: undefined }, 1, 2)).toBeUndefined()
 })

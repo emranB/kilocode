@@ -16,7 +16,7 @@ import { draftRepairScope, parserRejection } from "../sovereign/edit-build"
 import { fileProposal, lineEditInputError } from "../sovereign/edit-contract"
 import { openReadable } from "../sovereign/filesystem"
 import { sourceDigest } from "../sovereign/source-edit"
-import { observedPage } from "../sovereign/observed-lines"
+import { missingRangePage, observedPage } from "../sovereign/observed-lines"
 import * as Checklist from "../sovereign/checklist"
 import { awaitsModeDecision, turnEvidence, visibleText } from "./mode-continuity"
 import { KiloSessionPrompt } from "./prompt"
@@ -146,10 +146,12 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
     // An omitted target is unambiguous only for a single approved file. Keep every supplied precondition.
     const small = item.files.length === 1 && !!file && !!page?.complete && page.end <= 80 && page.text.length <= 4096
     if (metadata?.outOfRangeRead) {
-      if (small && call.tool === "edit" && page.receipt === metadata.outOfRangeRead &&
-          !lineEditInputError(input) && input.endLine > page.end &&
-          (input.expectedSourceHash === undefined || input.expectedSourceHash === page.sourceHash))
+      if (!file || !page || call.tool !== "edit" || page.receipt !== metadata.outOfRangeRead || lineEditInputError(input) ||
+          (input.expectedSourceHash !== undefined && input.expectedSourceHash !== page.sourceHash)) return
+      if (small && input.endLine > page.end)
         return { ...proposal, kind: "selector" as const, tool: "write", file, page }
+      const range = missingRangePage(page, input.startLine, input.endLine)
+      if (range) return { ...proposal, kind: "range" as const, file, page, read: { filePath: file, ...range } }
       return
     }
     const selector = small &&
@@ -239,7 +241,7 @@ function fieldHistory(rows: MessageV2.WithParts[]) {
   return fields
 }
 
-function correction(retry: Rejection) {
+function correction(retry: Exclude<Rejection, { kind: "range" }>) {
   if (retry.kind === "selector")
     return `The rejected selector call (${retry.callID}) reported: ${retry.error}\n` +
       `Authorized read ${retry.page.receipt}, lines ${retry.page.start}-${retry.page.end}, SHA-256 ${retry.page.sourceHash}:\n${retry.page.text}\n` +
@@ -386,8 +388,15 @@ export const run = Effect.fnUntraced(function* (input: {
   // A scheduled empty reply can refer back exactly one step to its rejected selector.
   // In both paths, reconstruct the read as it stood immediately before that rejection.
   const replay = previous && input.retries.delete(repairKey("empty-proposal-" + previous.info.id))
-  const rejected = replay ? prior.at(-2) : previous
+  const afterRangeRead = previous && input.retries.delete(repairKey("range-read-" + previous.info.id))
+  const rejected = replay || afterRangeRead ? prior.at(-2) : previous
   const retry = rejected && rejectedProposal(rejected.parts, input.prior.slice(0, input.prior.indexOf(rejected)), state, item)
+  const rangeRead = retry?.kind === "range" && !afterRangeRead ? { id: ulid(), input: retry.read } : undefined
+  const rangePage = afterRangeRead && retry?.kind === "range" && observedPage(input.prior, state.root, retry.file)
+  if ((rangeRead && (!tools.read?.execute || user.tools?.read === false)) ||
+      (afterRangeRead && (!rangePage || retry?.kind !== "range" || rangePage.sourceHash !== retry.page.sourceHash ||
+        !tools.edit?.execute || user.tools?.edit === false)))
+    return yield* finish("Checklist blocked. The requested range has no current read or edit authority.", "error")
   const noEvidenceKey = () => JSON.stringify(["checklist", user.id, state.revision, turnEvidence(prior, user.id).key,
     ...(retry?.kind === "selector" ? [retry.id, retry.page.receipt, retry.page.sourceHash] : [])])
   if (replay && (retry?.kind !== "selector" || !input.retries.has(noEvidenceKey()) || !tools.write?.execute ||
@@ -507,8 +516,15 @@ export const run = Effect.fnUntraced(function* (input: {
         },
       },
     }
+  } else if (rangeRead) {
+    offered = { read: tools.read }
   } else if (retry) {
-    directions.push(correction(retry), fieldFeedback())
+    if (retry.kind === "range") {
+      if (!rangePage) return yield* finish("Checklist blocked. The requested source page is unavailable.", "error")
+      directions.push(`Reconsider the rejected edit (${retry.callID}) using the fresh authorized read of ${retry.file}, ` +
+        `lines ${rangePage.start}-${rangePage.end}, SHA-256 ${rangePage.sourceHash}. ` +
+        "Choose one exact anchor or inclusive line range from this page and supply a fresh edit for the current objective.")
+    } else directions.push(correction(retry), fieldFeedback())
     if (narrow) directions.push(
       "Work from this authorized saved source. Choose the smallest span that satisfies the current item. " +
       `Call ${lineTool} with filePath, inclusive startLine and endLine, and your newString, ` +
@@ -544,10 +560,11 @@ export const run = Effect.fnUntraced(function* (input: {
               throw new Error("Copy a unique exact anchor from the authorized saved source.")
             return execute({ ...proposal, expectedSourceHash: retry.base }, options)
           }
-          if (retry.kind === "anchor") {
+          if (retry.kind === "anchor" || retry.kind === "range") {
+            const source = rangePage || retry.page
             const { oldString } = proposal
-            if (oldString !== undefined && (typeof oldString !== "string" || !oldString || oldString === retry.anchor ||
-                !retry.page.text.includes(oldString.replaceAll("\r\n", "\n"))))
+            if (oldString !== undefined && (typeof oldString !== "string" || !oldString || (retry.kind === "anchor" && oldString === retry.anchor) ||
+                !source.text.includes(oldString.replaceAll("\r\n", "\n"))))
               throw new Error("Choose a different exact anchor from the authorized read or submit a checked line edit.")
             if (proposal.expectedSourceHash !== undefined && proposal.expectedSourceHash !== retry.page.sourceHash)
               throw new Error("The correction must use the source revision from the authorized read.")
@@ -596,9 +613,9 @@ export const run = Effect.fnUntraced(function* (input: {
     ],
     localWrite,
     localParallel: dispatch || resumeWorker ? { id: ulid(), input: { action: "verify_parallel", ...(resumeWorker && {resumeParallel: true}) } } : undefined,
-    localRead: inspect && !dispatch
+    localRead: rangeRead ?? (inspect && !dispatch
       ? { id: ulid(), input: { filePath: path.resolve(state.root, failure.file), offset: failure.offset, limit: 40 } }
-      : reference ? { id: ulid(), input: { filePath: path.resolve(state.root, reference), limit: 40 } } : undefined,
+      : reference ? { id: ulid(), input: { filePath: path.resolve(state.root, reference), limit: 40 } } : undefined),
     localBuild: (recheck || changed || published) && tools.bash ? { id: ulid(), input: { command: item.check, workdir: state.root } } : undefined,
   })
   const parts = yield* MessageV2.parts(messageID)
@@ -619,9 +636,11 @@ export const run = Effect.fnUntraced(function* (input: {
     // Only one selector and its single-use proposal can schedule a mapped write this turn.
     const budget = localWrite ? scopedBudget(failed.id) : rejection && repairKey(rejection.kind === "draft" ? rejection.stage :
       fieldProgress(retry, rejection) ? "field-progress" : rejection.kind)
-    const scoped = rejection?.kind === "selector" && tools.write?.execute && user.tools?.write !== false &&
+    const pageRecovery = (rejection?.kind === "selector" || rejection?.kind === "range") &&
       (!retry || (retry.file === rejection.file && (retry.kind === "draft" ? retry.base === rejection.page.sourceHash :
-        retry.page?.receipt === rejection.page.receipt)))
+        retry.page?.receipt === rejection.page.receipt))) &&
+      (rejection.kind === "selector" ? tools.write?.execute && user.tools?.write !== false :
+        tools.read?.execute && user.tools?.read !== false)
     // A distinct draft that passed syntax can expose a verified structural contract.
     // Spend its single repair on the same base, even after the parser retry was used.
     const progress = retry?.kind === "draft" && retry.stage === "parser" && !input.retries.has(scopedBudget(retry.id)) &&
@@ -635,9 +654,9 @@ export const run = Effect.fnUntraced(function* (input: {
       rejection.tool === "write" && rejection.callID === localWrite.id && rejection.file === localWrite.input.filePath &&
       rejection.base === localWrite.input.expectedSourceHash && submitted?.type === "tool" &&
       submitted.state.status === "completed" && rejection.evidence.read === submitted.state.metadata.read
-    if ((!localWrite || derived) && retry?.kind !== "selector" && !input.last && result === "continue" && !handle.message.error &&
+    if ((!localWrite || derived) && retry?.kind !== "selector" && retry?.kind !== "range" && !input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
-        rejection && (rejection.kind === "selector" ? scoped :
+        rejection && (rejection.kind === "selector" || rejection.kind === "range" ? pageRecovery :
           (retry?.kind !== "draft" || progress) && (retry?.kind !== "anchor" || rejection.kind === "draft")) &&
         budget && !input.retries.has(budget)) {
       input.retries.add(budget)
@@ -667,6 +686,15 @@ export const run = Effect.fnUntraced(function* (input: {
   if (result === "compact") return yield* pending("Checklist reached the context limit.")
   if (input.last) return yield* pending("Checklist reached the configured step limit.")
   const calls = parts.filter(p => p.type === "tool")
+  if (rangeRead && retry?.kind === "range") {
+    const [read] = calls
+    const page = observedPage([...input.prior, { info: handle.message, parts }], state.root, retry.file)
+    if (calls.length !== 1 || read.tool !== "read" || read.callID !== rangeRead.id ||
+        page?.receipt !== read.id || page.sourceHash !== retry.page.sourceHash ||
+        page.start !== retry.read.offset || page.end !== page.start + retry.read.limit - 1)
+      return yield* pending("The scoped read did not cover the requested lines on the original revision.")
+    input.retries.add(repairKey("range-read-" + messageID))
+  }
   if (retry?.kind === "selector" && calls.length) {
     const proposal = calls[0]
     if (calls.length !== 1 || proposal.tool !== "propose_file" || proposal.state.status !== "completed" ||
