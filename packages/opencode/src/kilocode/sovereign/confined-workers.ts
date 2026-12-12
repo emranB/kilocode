@@ -1169,6 +1169,7 @@ export function confinedWorkers(
             let checkedBy = draft?.checkedBy
             let latestCheck = draft?.latestCheck
             let rejectedDraftAnchor = false
+            let ambiguous: { candidate: string; edit: unknown } | undefined
             let rejectedEdit = draft?.rejectedEdit
             let rejectedStatement = draft?.rejectedStatement
             const observations = [...(draft?.observations ?? [])]
@@ -1326,7 +1327,12 @@ export function confinedWorkers(
                   lastStatementScope = statement.textValue ? undefined : scope
                 }
                 const pages = workerCheckPages(session, evidenceScope, checkReceipts, currentCandidate)
+                const ambiguity = !repairRejection && !manual && !wholeFileRetry && !statement && !parserLine && !integrationIssue &&
+                  ambiguous?.candidate === currentCandidate
+                  ? engine.observedAnchor(ambiguous.edit, branch.files, files) : undefined
+                ambiguous = undefined
                 const modelRequest = {
+                  ambiguity,
                   currentCandidate,
                   previousFailureCandidate: diagnosticCandidate,
                   previousFailureReceipt: diagnosticReceipt,
@@ -1444,8 +1450,8 @@ export function confinedWorkers(
                 if (manual) await event("parent-draft-edit", { branch: branch.name, file: manual.file, candidate: currentCandidate })
                 const proposal: { path: string; content: string }[] = statement
                   ? applyPrivateStatement(statement, files, value)
-                  : engine.validateProposal(value, branch.files, files, repair, manual || accepted ? undefined : recovery?.rejectedEdit, manual || accepted ? undefined : parserLine, true)
-                if ((repair || integrationIssue) && proposal.every((row) => files[row.path] === row.content)) {
+                  : engine.validateProposal(value, branch.files, files, repair, manual || accepted ? undefined : recovery?.rejectedEdit, manual || accepted ? undefined : parserLine, true, accepted || manual ? undefined : ambiguity)
+                if ((repair || integrationIssue || ambiguity) && proposal.every((row) => files[row.path] === row.content)) {
                   const reason = "The proposal repeated the checked failing code. Change the candidate before verifying again."
                   if (statement) rejectedStatement = statementRejection(statement, currentCandidate, value, reason)
                   throw new Error(reason)
@@ -1730,6 +1736,7 @@ export function confinedWorkers(
                 diagnosticCandidate = attemptCandidate
                 diagnostic = String(error).slice(-2400)
                 if (error instanceof engine.RejectedAnchor && error instanceof Error && "rejectedEdit" in error) {
+                  ambiguous = { candidate: attemptCandidate, edit: error.rejectedEdit }
                   rejectedEdit = error.rejectedEdit
                   rejectedDraftAnchor = !!manual
                 }
