@@ -2641,10 +2641,10 @@ export const layer = Layer.effect(
           if (checklist) {
             const result = yield* ChecklistTurn.run({
               state: checklist, user: lastUser, prior: msgs, handle, sessions, tools, agent, model, session, validate,
-              paused: checklist.turn !== lastUser.id, last: isLastStep, covers: snapshots.covers,
+              paused: checklist.turn !== lastUser.id, last: isLastStep, covers: snapshots.covers, retries: debugRetries,
               checkpoint: snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }),
             }).pipe(Effect.provideService(Database.Service, database), Effect.onInterrupt(() => ChecklistTurn.interrupt(checklist, lastUser.id)))
-            if (result === "blocked") closeReasons.set(sessionID, "error")
+            if (result !== "done" && result !== "retry") closeReasons.set(sessionID, result)
             return result === "retry" ? result : "checklist" as const
           }
           // kilocode_change end

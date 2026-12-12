@@ -8,6 +8,7 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { Instance } from "@/kilocode/instance"
+import * as Checklist from "@/kilocode/sovereign/checklist"
 import { PlanFollowup } from "@/kilocode/plan-followup"
 import { Permission } from "@/permission"
 import { ToolRegistry } from "@/tool/registry"
@@ -233,6 +234,128 @@ if (!sovereign) {
       expect((await readdir(box.path)).filter((f) => f === "encode.js" || f === "decode.js")).toEqual([])
     },
     17000,
+  )
+
+  test.each([
+    { scenario: "repeated stop", count: 4, reason: "without new tool evidence" },
+    { scenario: "repeated read", count: 5, reason: "without new tool evidence" },
+    { scenario: "step limit", count: 3, reason: "step limit" },
+    { scenario: "decision", count: 3, reason: "decision" },
+    { scenario: "denied tool", count: 4, reason: "failed" },
+  ])(
+    "approved Code checklist replay: $scenario",
+    async ({ scenario, count, reason }) => {
+      const item = { title: "Correct the export", files: ["value.js"], read: ["contract.md"], check: "node check.js" }
+      const plan =
+        "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
+        "\n- [ ] Inspect the display\n  Files: `display.js`\n  Check: `node check.js`"
+      const manifest = JSON.stringify({ success: { test: item.check } })
+      const sha = (text: string) => createHash("sha256").update(text).digest("hex")
+      await using box = await tmpdir({
+        config: {
+          model: "ollama/" + small,
+          snapshot: false,
+          enabled_providers: ["ollama"],
+          permission: { "*": "deny", read: "allow", edit: { "value.js": "allow" }, bash: { [item.check]: "allow" } },
+          agent: { code: { steps: scenario === "step limit" ? 3 : 8 } },
+          immutable_inputs: { "sovereign.verify.json": sha(manifest) },
+          provider: {
+            ollama: {
+              npm: "@ai-sdk/openai-compatible",
+              options: { baseURL: "http://127.0.0.1:11434/v1" },
+              models: { [small]: { name: small, tool_call: true, limit: { context: 32768, output: 2048 } } },
+            },
+          },
+        },
+      })
+      const files = {
+        "plan.md": plan,
+        "sovereign.verify.json": manifest,
+        "value.js": "export default 0",
+        "contract.md": "Export one.",
+      }
+      await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(box.path, file), text)))
+      const request = async (route: string, body: unknown) => {
+        const response = await Server.Default().app.request(route, {
+          method: "POST",
+          headers: { "x-kilo-directory": box.path, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+        if (!response.ok) throw new Error(await response.text())
+        return response.json()
+      }
+      const { id } = await request("/session", { title: "Checklist recovery" })
+      await Checklist.save({
+        root: box.path,
+        plan: "plan.md",
+        sha256: sha(plan),
+        submission: "approved",
+        owner: id,
+        session: id,
+        turn: "old",
+        status: "blocked",
+        items: Checklist.parseChecklist(plan, box.path, "plan.md").map((i, n) => ({
+          ...i,
+          status: n ? "planned" : "current",
+        })),
+      })
+      const original = globalThis.fetch
+      const calls: { role: string; content: string }[][] = []
+      globalThis.fetch = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const req = new Request(input, init)
+          if (req.method !== "POST") return Response.json({ models: [{ name: small }] })
+          const body = await req.json()
+          const n = body.tools?.length ? calls.push(body.messages) : 0
+          const read = (filePath: string) => ({ tool_calls: [{ function: { name: "read", arguments: { filePath } } }] })
+          const message = () => {
+            if (n === 1) return read(item.files[0])
+            if (n === 2 || (n === 4 && scenario === "repeated read")) return read(item.read[0])
+            if (n === 4 && scenario === "denied tool") return read("plan.md")
+            if (n === 3 && scenario === "decision") return { content: "Which export should I change?" }
+            return { content: n === 3 ? "I will modify the source to implement the contract." : "Done." }
+          }
+          return new Response(
+            [
+              { model: small, message: message() },
+              { model: small, message: {}, done: true, done_reason: "stop", prompt_eval_count: 4824, eval_count: 148 },
+            ]
+              .map((row) => JSON.stringify(row))
+              .join("\n"),
+          )
+        },
+        { preconnect: original.preconnect },
+      )
+      try {
+        const reply = await request("/session/" + id + "/message", {
+          agent: "code",
+          parts: [{ type: "text", text: "Continue checklist" }],
+        })
+        expect(calls).toHaveLength(count)
+        expect(calls[2].filter((m) => m.role === "tool").map((m) => m.content)).toEqual([
+          expect.stringContaining(files["value.js"]),
+          expect.stringContaining(files["contract.md"]),
+        ])
+        if (count > 3) {
+          expect(calls[3].at(-1)).toMatchObject({
+            role: "user",
+            content: expect.stringContaining(Checklist.instruction(item)),
+          })
+          expect(JSON.stringify(calls[3])).not.toContain("Inspect the display")
+        }
+        const state = await Checklist.load(id)
+        expect(state?.reason).toContain(reason)
+        expect(reply.parts).toContainEqual(expect.objectContaining({ type: "text", text: state?.reason }))
+        expect(state?.status).toBe("blocked")
+        expect(state?.items.map((i) => [i.status, i.receipt, i.attempt])).toEqual([
+          ["current", undefined, undefined],
+          ["planned", undefined, undefined],
+        ])
+      } finally {
+        globalThis.fetch = original
+      }
+    },
+    15000,
   )
 
   test.each(["same response", "empty after failed submission", "repeated empty", "step limit", "denied save"] as const)(

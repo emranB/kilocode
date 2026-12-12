@@ -12,6 +12,7 @@ import type { StreamInput } from "@/session/llm"
 import { MessageV2 } from "@/session/message-v2"
 import { PartID } from "@/session/schema"
 import * as Checklist from "../sovereign/checklist"
+import { awaitsModeDecision, turnEvidence, visibleText } from "./mode-continuity"
 import { KiloSessionPrompt } from "./prompt"
 import { KiloSessionPromptQueue } from "./prompt-queue"
 
@@ -117,24 +118,25 @@ export const run = Effect.fnUntraced(function* (input: {
   checkpoint: Effect.Effect<string | undefined>
   covers: (tree: string, files: string[]) => Effect.Effect<boolean>
   validate: () => Promise<void>
+  retries: Set<string>
   paused: boolean
   last: boolean
 }) {
   const { state, handle, sessions, user, model, tools } = input
   const { sessionID } = user
   const messageID = handle.message.id
-  const finish = (text: string, blocked = false) =>
+  const finish = (text: string, reason: "done" | "error" | "superseded" | "interrupted" = "done") =>
     Effect.gen(function* () {
-      if (blocked) {
+      if (reason !== "done") {
         state.status = "blocked"
         state.reason = text
       }
       if (!input.paused) yield* Effect.promise(() => Checklist.save(state))
       yield* sessions.updatePart({ id: PartID.ascending(), sessionID, messageID, type: "text", text })
-      handle.message.finish = "stop"
+      if (!handle.message.finish || handle.message.finish === "tool-calls") handle.message.finish = "stop"
       handle.message.time.completed ??= Date.now()
       yield* sessions.updateMessage(handle.message)
-      return blocked ? ("blocked" as const) : ("done" as const)
+      return reason
     })
   if (input.paused)
     return yield* finish("The checklist is paused. Send “Continue checklist” to work on the first unresolved item.")
@@ -145,41 +147,63 @@ export const run = Effect.fnUntraced(function* (input: {
       (err) => String(err),
     ),
   )
-  if (problem) return yield* finish("Checklist blocked. " + problem, true)
+  if (problem) return yield* finish("Checklist blocked. " + problem, "error")
   if (!item) {
     state.status = "completed"
     return yield* finish("All checklist items have passing receipts on this checkpoint.")
   }
   if (KiloSessionPromptQueue.hasFollowup(sessionID))
-    return yield* finish("Checklist paused for the queued request.", true)
-  const prior = input.prior.filter((row) => row.info.role === "assistant" && row.info.parentID === user.id)
+    return yield* finish("Checklist paused for the queued request.", "superseded")
+  const prior = input.prior.filter(
+    (row) => row.info.role === "assistant" && row.info.sessionID === sessionID && row.info.parentID === user.id,
+  )
   const previous = prior.at(-1)
   const settle = (row: MessageV2.WithParts) =>
     Effect.gen(function* () {
       const snapshot = yield* input.checkpoint
       if (snapshot && !(yield* input.covers(snapshot, [...item.files, ...item.read])))
-        return yield* finish("Checklist blocked. The workspace checkpoint does not cover the current item files.", true)
+        return yield* finish(
+          "Checklist blocked. The workspace checkpoint does not cover the current item files.",
+          "error",
+        )
       const report = yield* Effect.tryPromise(() => Checklist.verify(state, row, snapshot)).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Checklist receipt unavailable", { error }).pipe(Effect.as(undefined)),
         ),
       )
       if (report) return yield* finish(report)
-      return yield* finish(
-        "Checklist blocked. The public check has no matching passing receipt on the current checkpoint.",
-        true,
-      )
+      const attempt = item.attempt
+      const detail =
+        attempt?.turn === user.id &&
+        row.parts.some((p) => p.id === attempt.part) &&
+        attempt.exit !== undefined &&
+        attempt.exit !== 0
+          ? "The public check exited with code " + attempt.exit
+          : "The public check has no matching passing receipt on the current checkpoint"
+      return yield* finish("Checklist blocked. " + detail + ": " + item.check, "error")
     })
   if (
     previous?.info.role === "assistant" &&
     (previous.info.error || previous.parts.some((p) => p.type === "tool" && p.state.status !== "completed"))
   )
-    return yield* finish("The previous checklist attempt stopped. Send “Continue checklist” to retry.", true)
+    return yield* finish("The previous checklist attempt stopped. Send “Continue checklist” to retry.", "error")
   if (previous?.parts.some((p) => p.type === "tool" && p.tool === "bash")) return yield* settle(previous)
   const changed =
     item.files.length === 1 &&
     previous?.parts.some((p) => p.type === "tool" && p.state.status === "completed" && p.state.metadata.committedWrite)
   const history = yield* MessageV2.toModelMessagesEffect(prior, model)
+  const instruction = Checklist.instruction(item)
+  if (
+    previous?.info.role === "assistant" &&
+    previous.info.finish === "stop" &&
+    !previous.parts.some((p) => p.type === "tool")
+  )
+    history.push({
+      role: "user",
+      content:
+        "The previous reply ended without a native action. Use the recorded observations and native editing tools for any remaining source change, then run the exact public check with bash.\n" +
+        instruction,
+    })
   const result = yield* handle.process({
     user: { ...user, system: undefined },
     agent: input.agent,
@@ -193,30 +217,43 @@ export const run = Effect.fnUntraced(function* (input: {
     messages: [
       {
         role: "user",
-        content:
-          Checklist.instruction(item) +
-          (item.attempt ? "\nPrevious check attempt: " + JSON.stringify(item.attempt) : ""),
+        content: instruction + (item.attempt ? "\nPrevious check attempt: " + JSON.stringify(item.attempt) : ""),
       },
       ...history,
     ],
     localBuild: changed && tools.bash ? { id: ulid(), input: { command: item.check, workdir: state.root } } : undefined,
   })
   const parts = yield* MessageV2.parts(messageID)
-  if (
-    result === "stop" ||
-    handle.message.error ||
-    KiloSessionPromptQueue.hasFollowup(sessionID) ||
-    parts.some((p) => p.type === "tool" && p.state.status === "error")
-  )
-    return yield* finish(
-      "Checklist blocked. The item stopped or a tool failed. Inspect the receipt before retrying.",
-      true,
+  if (MessageV2.AbortedError.isInstance(handle.message.error))
+    return yield* finish("Checklist interrupted. Send “Continue checklist” to retry.", "interrupted")
+  if (KiloSessionPromptQueue.hasFollowup(sessionID))
+    return yield* finish("Checklist paused for the queued request.", "superseded")
+  const pending = (reason: string) =>
+    finish(
+      `${reason} The current item remains pending. Outstanding public check: ${item.check}\nSend “Continue checklist” to retry.`,
+      "error",
     )
+  const failed = parts.find((p) => p.type === "tool" && p.state.status !== "completed")
+  if (failed?.type === "tool") {
+    const detail = failed.state.status === "error" ? "failed: " + failed.state.error : "did not finish."
+    return yield* pending(`Checklist tool ${failed.tool} (${failed.callID}) ${detail}`)
+  }
+  if (result === "stop" || handle.message.error)
+    return yield* pending(
+      "Checklist processor stopped" + (handle.message.error ? ": " + handle.message.error.name : "."),
+    )
+  if (handle.message.finish === "content-filter" || handle.message.finish === "error")
+    return yield* pending("Checklist generation ended with " + handle.message.finish + ".")
   if (parts.some((p) => p.type === "tool" && p.tool === "bash")) return yield* settle({ info: handle.message, parts })
-  if (result === "compact" || input.last || !parts.some((p) => p.type === "tool"))
-    return yield* finish(
-      "Checklist item remains pending without a passing public check. Send “Continue checklist” to retry.",
-      true,
-    )
+  if (result === "compact") return yield* pending("Checklist reached the context limit.")
+  if (input.last) return yield* pending("Checklist reached the configured step limit.")
+  if (!parts.some((p) => p.type === "tool")) {
+    if (handle.message.finish !== "stop")
+      return yield* pending("Checklist generation ended with " + (handle.message.finish ?? "no finish reason") + ".")
+    if (awaitsModeDecision(visibleText(parts))) return yield* pending("Checklist paused for a decision.")
+    const key = JSON.stringify(["checklist", user.id, state.revision, turnEvidence(prior, user.id).key])
+    if (input.retries.has(key)) return yield* pending("Checklist stopped again without new tool evidence.")
+    input.retries.add(key)
+  }
   return "retry" as const
 })
