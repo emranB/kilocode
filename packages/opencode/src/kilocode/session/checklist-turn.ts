@@ -111,6 +111,20 @@ export function context(history: MessageV2.WithParts[], turn: string, item: Chec
   })
 }
 
+// Restore the checked worker handoff from this item only. A refusal or
+// interrupted call has no completed failure report and cannot authorize repair.
+export function workerHandoff(history: MessageV2.WithParts[], turn: string) {
+  const batches = history.filter(row => row.info.role === "assistant" && row.info.parentID === turn)
+    .flatMap(row => row.parts.filter((p): p is MessageV2.ToolPart => p.type === "tool" && p.tool === "background_process"))
+  const last = batches.at(-1)
+  if (last?.state.status !== "completed") return
+  const report = last.state.metadata.parallel
+  if (!["branch-failed", "integration-failed"].includes(report?.status) || (report.resumable && batches.length === 1)) return
+  const failure = report.failures?.[0]
+  const tier = report.status === "branch-failed" ? failure?.draftPath && failure.model : report.workers?.[0]?.model
+  return typeof tier === "string" ? tier : undefined
+}
+
 function latestFailure(parts: MessageV2.Part[]) {
   const calls = parts.filter(p => p.type === "tool")
   return calls.findLast(p => p.state.status === "error") ?? calls.findLast(p => p.state.status !== "completed")
@@ -405,7 +419,21 @@ export const run = Effect.fnUntraced(function* (input: {
   // through the same scoped bash tool before asking for another source change.
   const recheck = !previous && item.receipt && item.attempt?.part === item.receipt.partID
   // Start with one page of the approved reference through the scoped read tool.
-  const reference = !previous && !recheck && tools.read && item.read[0]
+  const batches = prior.flatMap(row => row.parts.filter((p): p is MessageV2.ToolPart => p.type === "tool" && p.tool === "background_process"))
+  const batch = batches.at(-1)
+  const report = batch?.state.status === "completed" ? batch.state.metadata.parallel : undefined
+  const useWorker = tools.background_process && ["background_process", "read", "edit", "write", "bash"].every(id => user.tools?.[id] !== false)
+  const dispatch = useWorker && !recheck && (!previous || (failure && !batch && inspect))
+  const resumeWorker = useWorker && batches.length === 1 && report?.resumable === true &&
+    ["branch-failed", "integration-failed"].includes(report.status)
+  const published = batch && previous?.parts.includes(batch) && report?.status === "passed"
+  const handoff = workerHandoff(prior, user.id)
+  if (batch && !resumeWorker && report?.status !== "passed" && !handoff)
+    return yield* finish("Checklist worker stopped before verified publication. " +
+      (batch.state.status === "completed" ? batch.state.output : ""), "error")
+  if (handoff && model.id !== handoff) return yield* finish("The authorized worker repair tier is unavailable.", "error")
+  const returned = handoff && batch && previous?.parts.includes(batch)
+  const reference = tools.read && (returned ? item.files[0] : !dispatch && !previous && !recheck && item.read[0])
   if (failure && changed && !tools.bash)
     return yield* finish("Checklist blocked. The public check is unavailable after the repair.", "error")
   if (failure && !changed) {
@@ -417,6 +445,8 @@ export const run = Effect.fnUntraced(function* (input: {
   const history = yield* MessageV2.toModelMessagesEffect(prior, model)
   const instruction = Checklist.instruction(item)
   const directions: string[] = []
+  if (handoff)
+    directions.push("The confined worker did not publish its candidate. Use its checked observations and a fresh read of the current workspace. Repair only this item through authorized edits, then run its public check.")
   if (
     !replay && previous?.info.role === "assistant" &&
     previous.info.finish === "stop" &&
@@ -453,7 +483,11 @@ export const run = Effect.fnUntraced(function* (input: {
   }
   const fields = fieldHistory(prior)
   const fieldFeedback = () => fields.size ? "Field failures seen this item turn:\n- " + [...fields].join("\n- ") : ""
-  let offered = localWrite ? { write: tools.write } : tools
+  // Worker dispatch and resume are controller actions. A model cannot redelegate or choose a sibling scope.
+  const { background_process, ...native } = tools
+  let offered: StreamInput["tools"] = background_process ? native : tools
+  if (localWrite) offered = { write: tools.write }
+  if (dispatch || resumeWorker) offered = { background_process }
   const lineTool = model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" ? "edit_lines" : "edit"
   // Only a parser rejection of the separately authorized mapped write has this budget.
   const page = retry?.kind === "draft" && retry.stage === "parser" && retry.tool === "write" &&
@@ -561,10 +595,11 @@ export const run = Effect.fnUntraced(function* (input: {
       },
     ],
     localWrite,
-    localRead: inspect
+    localParallel: dispatch || resumeWorker ? { id: ulid(), input: { action: "verify_parallel", ...(resumeWorker && {resumeParallel: true}) } } : undefined,
+    localRead: inspect && !dispatch
       ? { id: ulid(), input: { filePath: path.resolve(state.root, failure.file), offset: failure.offset, limit: 40 } }
       : reference ? { id: ulid(), input: { filePath: path.resolve(state.root, reference), limit: 40 } } : undefined,
-    localBuild: (recheck || changed) && tools.bash ? { id: ulid(), input: { command: item.check, workdir: state.root } } : undefined,
+    localBuild: (recheck || changed || published) && tools.bash ? { id: ulid(), input: { command: item.check, workdir: state.root } } : undefined,
   })
   const parts = yield* MessageV2.parts(messageID)
   if (MessageV2.AbortedError.isInstance(handle.message.error))
@@ -576,6 +611,8 @@ export const run = Effect.fnUntraced(function* (input: {
       `${reason} The current item remains pending. Outstanding public check: ${item.check}\nSend “Continue checklist” to retry.`,
       "error",
     )
+  if ((dispatch || resumeWorker) && !parts.some(p => p.type === "tool" && p.tool === "background_process"))
+    return yield* pending("The scoped worker did not run.")
   const failed = latestFailure(parts)
   if (failed?.type === "tool") {
     const rejection = rejectedProposal(parts, input.prior, state, item)

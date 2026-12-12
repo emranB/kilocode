@@ -91,6 +91,11 @@ export function projection(root: string, item: Item, pins?: Record<string, strin
   return grant
 }
 
+export function workerCall(args: Record<string, unknown>) {
+  return args.action === "verify_parallel" && Object.keys(args).every(key => key === "action" || key === "resumeParallel") &&
+    (args.resumeParallel === undefined || args.resumeParallel === true)
+}
+
 export function allowed(item: Item, tool: string, args: Record<string, unknown>, root: string) {
   if (tool === "bash")
     return (

@@ -2323,7 +2323,12 @@ export const layer = Layer.effect(
 
         step++
 
-        const selection = recovery?.model ?? editRouting?.model ?? lastUser.model // kilocode_change
+        // kilocode_change start - keep checked item repair on the worker's authorized tier
+        const repairTier = item && checklist?.turn === lastUser.id && ChecklistTurn.workerHandoff(msgs, lastUser.id)
+        const itemModel = repairTier && repairTier !== lastUser.model.modelID
+          ? (yield* Sovereign.installed(provider, lastUser.model)).find(entry => entry.modelID === repairTier) : undefined
+        const selection: MessageV2.User["model"] = itemModel ?? recovery?.model ?? editRouting?.model ?? lastUser.model
+        // kilocode_change end
         const tierTurn = [lastUser.id, selection.providerID, selection.modelID].join("/")
         if (lastAssistant?.parentID === lastUser.id && lastAssistant.modelID === selection.modelID &&
             msgs.find(message => message.info.id === lastAssistant.id)?.parts.some(part => part.type === "tool" &&

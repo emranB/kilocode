@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
+import { workerCall } from "@/kilocode/sovereign/checklist"
 import { Schema } from "effect"
 import type { MessageV2 } from "@/session/message-v2"
-import { PrivateDraftRequest, validateWorkerPlan, workerFile, workerModel, type WorkerPlan } from "@/kilocode/sovereign/worker-scope"
+import { itemWorkerPlan, PrivateDraftRequest, validateWorkerPlan, workerFile, workerModel, type WorkerPlan } from "@/kilocode/sovereign/worker-scope"
 
 const plan: WorkerPlan = {
   branches: ["api", "ui"].map((name) => ({
@@ -62,4 +63,19 @@ test("the native tool rejects a mixed private page and edit before it can reques
   for (const request of [target, { ...target, offset }, { ...target, edits }]) {
     expect(decode(request)).toEqual(request)
   }
+})
+
+
+test("only reviewed items can run one worker with a writable syntax-check target", () => {
+  const item = { title: "Extend the formatter", files: ["format.js"], read: ["rules.md"], check: "node --check format.js" }
+  const plan = itemWorkerPlan(item)
+  expect(plan.branches).toEqual([{ name: "item", request: item.title, files: item.files, context: item.read }])
+  expect(() => validateWorkerPlan(plan)).toThrow()
+  expect(workerCall({ action: "verify_parallel", resumeParallel: true })).toBe(true)
+  for (const args of [{ action: "start" }, { action: "verify_parallel", plan }, { action: "verify_parallel", workers: [] },
+    { action: "verify_parallel", privateDraft: { file: "other.js" } }]) expect(workerCall(args)).toBe(false)
+  for (const check of ["node format.js", "node --test format.js", "node --check other.js", "node --check format.js extra"])
+    expect(() => itemWorkerPlan({ ...item, check })).toThrow()
+  expect(itemWorkerPlan({ ...item, read: ["public.mjs"], check: "node --test public.mjs" }).plans.item)
+    .toEqual(["node", "--test", "public.mjs"])
 })

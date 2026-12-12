@@ -28,9 +28,11 @@ import { createOutput, outputPath } from "./output"
 import { run, type CheckObserver } from "./process"
 import { applyCheckpoint, candidate, captureFile, type Checkpoint } from "./worker-checkpoint"
 import { readModelRouting, thinkModeEnabled } from "./routing"
-import { type Worker, WorkerPlan, validateWorkerPlan, workerCheck, workerModel } from "./worker-scope"
+import type { Item } from "./checklist"
+import { itemWorkerPlan, type Worker, WorkerPlan, validateWorkerPlan, workerCheck, workerModel } from "./worker-scope"
 
 type Extra = {
+  checklistItem?: Item
   parentSessionID?: string
   model?: { id: string; providerID: string; api?: { url?: string }; limit?: { context: number } }
   sovereignOllama?: { baseURL?: string; apiKey?: string }
@@ -754,7 +756,9 @@ export function confinedWorkers(
         ),
       )
       yield* ctx.metadata({ metadata: { parallel: { status: "authorizing", receipt: file.file } } })
-      const source = proposal ?? (yield* Effect.promise(() => declaredWorkers(root, auth.read)))
+      const item = extra.checklistItem
+      if (item && (proposal || preferences || privateDraft)) throw new Error("The reviewed item owns the worker scope")
+      const source = item ? itemWorkerPlan(item) : proposal ?? (yield* Effect.promise(() => declaredWorkers(root, auth.read)))
       yield* Effect.promise(() => verifyAuthority("dispatch"))
       if (!source) throw new Error("Supply a worker plan or a readable sovereign.verify.json")
       const overrides = new Map(preferences?.map((pref) => [pref.name, pref]))
@@ -764,7 +768,8 @@ export function confinedWorkers(
       )
         throw new Error("Unknown or repeated worker model preference")
       const plan = { ...source, branches: source.branches.map((b) => ({ ...b, ...overrides.get(b.name) })) }
-      validateWorkerPlan(plan)
+      validateWorkerPlan(plan, !!item)
+      const integration = item ? { gate: plan.checks.gate } : plan.checks
       const policy = routing(extra)
       const provider = new URL(extra.sovereignOllama?.baseURL ?? extra.model?.api?.url ?? "http://ollama:11434")
       const network = assertNetwork(provider.origin, "confinedParallelProvider").pipe(Effect.orDie)
@@ -804,7 +809,7 @@ export function confinedWorkers(
       )
       // Bind the declaration too. Project-authored bytes can propose a scope;
       // while an approval is pending they cannot silently replace the plan.
-      if (!proposal) {
+      if (!proposal && !item) {
         const declaration = yield* Effect.promise(() => captureFile(root, "sovereign.verify.json", false))
         const declared = Schema.decodeUnknownSync(WorkerPlan)(JSON.parse(declaration.content!).parallel)
         if (hash(declared) !== hash(source)) throw new Error("Worker plan changed during capture")
@@ -833,6 +838,7 @@ export function confinedWorkers(
       const rootIdentity = yield* Effect.promise(() => binding.handle.stat({ bigint: true }))
       const accessKey = hash([
         ctx.sessionID,
+        ...(item ? [ctx.messages.findLast(row => row.info.role === "user")?.info.id] : []),
         worktree, auth.scope, extra.workerAuthority, immutable,
         root,
         rootIdentity.dev.toString(),
@@ -1010,7 +1016,7 @@ export function confinedWorkers(
         reason,
         retryModels: policy.retry ? policy.allowed.slice(policy.allowed.indexOf(model) + 1) : [],
       }))
-      yield* Effect.promise(() => event("plan", { checkpoint, scopes, policy, concurrency: 2, recursion: false }))
+      yield* Effect.promise(() => event("plan", { checkpoint, scopes, policy, concurrency: Math.min(2, branches.length), recursion: false }))
       yield* ctx.ask({
         permission: "background_process",
         patterns: ["verify_parallel"],
@@ -1021,7 +1027,7 @@ export function confinedWorkers(
           ...(privateDraft && { privateDraft: { branch: privateDraft.branch, file: privateDraft.file, candidate: checked?.latestCheck.snapshot } }),
           workdir: root,
           scopes,
-          checks: plan.checks,
+          checks: integration,
           checkpoint,
           disableAlways: true,
         },
@@ -1614,8 +1620,8 @@ export function confinedWorkers(
                 const recordReviews = publicRecordReviews(updated, branch.files, branch.context, branch.request)
                 if (recordReviews.length) {
                   const decisions: (string | undefined)[] = []
-                  // The authorized starting tier reviews the resource contract independently of repair-tier drafts.
-                  const reviewer = model
+                  // An ordered item stays on its repair tier through review.
+                  const reviewer = item ? selected : model
                   const reviewerEntry = extra.workerCatalog![reviewer]
                   if (!permitted.includes(reviewer) || !reviewerEntry)
                     throw new WorkerAuthorityFailure("Contract reviewer outside branch model policy.")
@@ -1634,7 +1640,7 @@ export function confinedWorkers(
                     branch: branch.name,
                     model: reviewer,
                     implementationModel: selected,
-                    reason: "authorized starting tier reviews the public contract",
+                    reason: item ? "current item tier reviews the public contract" : "authorized starting tier reviews the public contract",
                   })
                   for (const review of recordReviews) {
                     const choice = await reviewedRecordChoice(review, policy.retry && !manual, async (previous) => {
@@ -1895,7 +1901,7 @@ export function confinedWorkers(
       const outputs = Object.assign(Object.create(null), ...verified.map((r) => r.files)) as Output
       for (const name of Object.keys(outputs)) if (outputs[name] === inputs[name].content) delete outputs[name]
       const combined = { ...Object.fromEntries(names.map((name) => [name, inputs[name].content])), ...outputs }
-      for (const [name, command] of Object.entries(plan.checks)) {
+      for (const [name, command] of Object.entries(integration)) {
         const check = yield* runWorker((signal) =>
           checkCandidate(
             combined,
@@ -1972,7 +1978,7 @@ export function confinedWorkers(
         )
         const liveFiles = Object.fromEntries(names.map((name) => [name, live[name].content]))
         const observations: { command: string; issue: WriteObservation }[] = []
-        for (const [name, command] of Object.entries(plan.checks)) {
+        for (const [name, command] of Object.entries(integration)) {
           ctx.abort.throwIfAborted()
           await verifyAuthority("report")
           await applyCheckpoint(root, binding.handle.fd, live, {}, true, ctx.abort)

@@ -141,12 +141,13 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     const session = yield* sessions.get(input.session.id)
     const live = yield* config.get()
     const status = yield* SandboxPolicy.status(input.session.id)
+    if (input.checklist) yield* Effect.promise(input.checklist.validate)
     if (!agent || initialAuthority !== authority(agent, session, live, status.version))
       throw new Error("Worker authority changed during the request")
   }))
   // kilocode_change end
   const projected = input.checklist && Checklist.projection(input.session.directory, input.checklist.item, cfg.immutable_inputs) // kilocode_change
-  const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => {
+  const context = (args: Record<string, unknown>, options: ToolExecutionOptions, itemWorker = false): Tool.Context => {
     const extra = {
       model: input.model,
       parentSessionID: input.session.parentID, // kilocode_change - confined workers cannot recursively delegate
@@ -155,6 +156,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       verifiedCheck: input.verifiedCheck,
       shell: cfg.shell,
       immutableInputs: cfg.immutable_inputs,
+      checklistItem: itemWorker ? input.checklist?.item : undefined,
       checklist: !!input.checklist, // kilocode_change - bind rejected postimages to this item turn
       sovereignOllama: cfg.provider?.ollama?.options,
       parallelModels: cfg.provider?.ollama?.models,
@@ -201,7 +203,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             Permission.resolve("read", relative, [...input.agent.permission, ...(input.session.permission ?? [])]).action === "allow"
         },
         packageWrite: (file: string) => {
-          if (input.checklist) return false // kilocode_change - a public check cannot publish package outputs
+          if (input.checklist && (!itemWorker || !input.checklist.item.files.includes(path.relative(input.session.directory, file)))) return false
           const relative = path.relative(location?.worktree && location.worktree !== "/" ? location.worktree : input.session.directory, file)
           return Permission.resolve("edit", relative, input.agent.permission).action !== "deny" &&
             Permission.resolve("edit", relative, [...input.agent.permission, ...(input.session.permission ?? [])]).action !== "deny"
@@ -281,7 +283,11 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     permission: input.session.permission,
     networkRestricted: restricted, // kilocode_change - let the registry suppress code-mode in restricted sessions
   })) {
-    if (input.checklist && !["read", "edit", "write", "bash"].includes(item.id)) continue // kilocode_change
+    const itemWorker = !!input.checklist && item.id === "background_process" && !!process.env.SOVEREIGN_PARALLEL_MODULE &&
+      input.model.providerID === "ollama" && process.platform === "linux" && !input.session.parentID &&
+      input.checklist.item.check.startsWith("node ") &&
+      Permission.resolve("background_process", "verify_parallel", input.agent.permission, input.session.permission ?? []).action !== "deny"
+    if (input.checklist && !itemWorker && !["read", "edit", "write", "bash"].includes(item.id)) continue // kilocode_change
     const scopedEdit = input.approvedScope && (item.id === "edit" || item.id === "write")
     if (input.diagnosticChecks && !availableDuringDiagnosis(item.id) && !scopedEdit) continue
     const base = ToolJsonSchema.fromTool(item)
@@ -292,7 +298,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       execute(args, options) {
         return run.promise(
           Effect.gen(function* () {
-            const ctx = context(args, options)
+            const ctx = context(args, options, itemWorker)
             if (item.id === "question" && input.checkedRepair && delegatesRepair(args, input.checkedRepair))
               throw new Error("No user decision was requested by this technical action selector. " + repairDirection(input.checkedRepair))
             if (scopedEdit && input.approvedScope) // kilocode_change
@@ -312,7 +318,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             )
             // kilocode_change start - bind even mixed model tool calls to the current approved item
             if (input.checklist) {
-              if (!Checklist.allowed(input.checklist.item, item.id, toRecord(args), input.session.directory))
+              if (!(itemWorker ? Checklist.workerCall(toRecord(args)) :
+                  Checklist.allowed(input.checklist.item, item.id, toRecord(args), input.session.directory)))
                 throw new Error("The tool request is outside the current approved checklist item.")
               yield* Effect.promise(input.checklist.validate)
             }

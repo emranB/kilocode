@@ -247,6 +247,98 @@ if (!sovereign) {
     17000,
   )
 
+  test.if(process.platform === "linux").each(["denial", "provider failure"])("approved item worker route: %s", async scenario => {
+    const nano = "nemotron-nano:9b-v2-q4_K_M"
+    const check = "node --check next.js"
+    const manifest = JSON.stringify({ success: { build: check } })
+    const plan = "# Verified checklist\n- [ ] Update the first file\n  Files: `first.js`\n  Check: `" + check +
+      "`\n- [ ] Update the next file\n  Files: `next.js`\n  Read: `contract.md`\n  Check: `" + check + "`"
+    const sha = (value: string) => createHash("sha256").update(value).digest("hex")
+    await using box = await tmpdir({ config: {
+      snapshot: false, model: "ollama/" + small, enabled_providers: ["ollama"], immutable_inputs: { "sovereign.verify.json": sha(manifest) },
+      permission: { "*": "deny", read: "allow", edit: "ask", bash: "ask", background_process: { verify_parallel: "ask" } },
+      provider: { ollama: { npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://127.0.0.1:1/v1" },
+        models: Object.fromEntries([small, nano].map(id => [id, { name: id, tool_call: true, limit: { context: 12288, output: 2048 } }])) } },
+    } })
+    await using settings = await tmpdir()
+    const policy = path.join(settings.path, "routing.json")
+    await writeFile(policy, JSON.stringify({ suite: "custom", models: [small, nano].map(id => "ollama/" + id),
+      strongest: "ollama/" + nano, autoEscalation: true, thinkMode: false }))
+    for (const [name, value] of Object.entries({ "plan.md": plan, "sovereign.verify.json": manifest,
+      "first.js": "export default 1", "next.js": "export default 2", "contract.md": "Update next.js" }))
+      await writeFile(path.join(box.path, name), value)
+    const request = async (route: string, body?: unknown) => {
+      const res = await Server.Default().app.request(route, { method: body === undefined ? "GET" : "POST",
+        headers: { "x-kilo-directory": box.path, "content-type": "application/json" }, body: JSON.stringify(body) })
+      if (!res.ok) throw new Error(await res.text())
+      return res
+    }
+    const { id } = await (await request("/session", {})).json()
+    const turn = MessageID.ascending()
+    const items = Checklist.parseChecklist(plan, box.path, "plan.md")
+    const receipt = { ...syntaxFixture.prior, workdir: box.path, outputPath: path.join(box.path, "prior"), sessionID: id, messageID: MessageID.ascending(), partID: PartID.ascending() }
+    await Checklist.save({ root: box.path, plan: "plan.md", sha256: sha(plan), submission: "review", owner: id, session: id,
+      turn, status: "running", items: [{ ...items[0], status: "completed", receipt }, { ...items[1], status: "current" }] })
+    const previous = { suite: process.env.SOVEREIGN_AUTO_SWITCH_FILE, module: process.env.SOVEREIGN_PARALLEL_MODULE }
+    process.env.SOVEREIGN_AUTO_SWITCH_FILE = policy
+    const engine = path.join(settings.path, "offline-provider.mjs")
+    await writeFile(engine, `
+      export class RejectedAnchor extends Error {}
+      export function checkedRepairTarget() {}
+      export async function ollamaProposal({ beforeRequest, model, think, files, task }) {
+        await beforeRequest(JSON.stringify({ model, think, files, task }))
+        throw new Error("scripted unavailable proposal")
+      }`)
+    process.env.SOVEREIGN_PARALLEL_MODULE = engine
+    try {
+      await request("/session/" + id + "/prompt_async", { agent: "code", messageID: turn,
+        model: { providerID: "ollama", modelID: small }, parts: [{ type: "text", text: "Continue checklist" }] })
+      const pending = await Effect.runPromise(pollWithTimeout(Effect.promise(async () =>
+        (await (await request("/permission")).json()).find((r: { sessionID: string }) => r.sessionID === id)),
+        "Missing current item worker approval"))
+      expect(pending).toMatchObject({ permission: "background_process", patterns: ["verify_parallel"], metadata: {
+        checks: { gate: check.split(" ") }, disableAlways: true,
+        scopes: [{ name: "item", task: items[1].title, read: ["next.js", "contract.md"], write: ["next.js"],
+          model: small, retryModels: [nano] }],
+      } })
+      await request("/permission/" + pending.id + "/reply", { reply: scenario === "denial" ? "reject" : "once" })
+      if (scenario === "provider failure") {
+        for (const [permission, pattern] of [["edit", "next.js"], ["bash", check]]) {
+          const grant = await Effect.runPromise(pollWithTimeout(Effect.promise(async () =>
+            (await (await request("/permission")).json()).find((r: { sessionID: string }) => r.sessionID === id)),
+            "Missing worker " + permission + " approval"))
+          expect(grant).toMatchObject({ permission, patterns: [pattern], tool: pending.tool })
+          await request("/permission/" + grant.id + "/reply", { reply: "once" })
+        }
+      }
+      await Effect.runPromise(pollWithTimeout(Effect.promise(async () => (await Checklist.load(id))?.status === "blocked" || undefined),
+        "Worker denial did not stop the item"))
+      if (scenario === "provider failure") {
+        const history: MessageV2.WithParts[] = await (await request("/session/" + id + "/message")).json()
+        const call = history.flatMap(row => row.parts).find(p => p.type === "tool" && p.tool === "background_process")
+        if (call?.type !== "tool" || call.state.status !== "completed") throw new Error(JSON.stringify(call))
+        const events = (await Bun.file(call.state.metadata.parallel.receipt).text()).trim().split("\n").map(line => JSON.parse(line))
+        const requests = events.filter(e => e.phase === "provider-request")
+        expect(requests.map(e => e.model)).toEqual([small, nano, nano])
+        for (const e of requests) {
+          const body = await Bun.file(e.requestPath).json()
+          expect(body).toMatchObject({ model: e.model, think: false, task: { request: items[1].title } })
+          expect(Object.keys(body.files).sort()).toEqual(["contract.md", "next.js"])
+        }
+      }
+      const state = await Checklist.load(id)
+      expect(state?.items[0].receipt).toEqual(receipt)
+      expect(state?.items[1].receipt).toBeUndefined()
+      expect(await Bun.file(path.join(box.path, "next.js")).text()).toBe("export default 2")
+    } finally {
+      await request("/session/" + id + "/abort", {})
+      if (previous.suite === undefined) delete process.env.SOVEREIGN_AUTO_SWITCH_FILE
+      else process.env.SOVEREIGN_AUTO_SWITCH_FILE = previous.suite
+      if (previous.module === undefined) delete process.env.SOVEREIGN_PARALLEL_MODULE
+      else process.env.SOVEREIGN_PARALLEL_MODULE = previous.module
+    }
+  }, 20000)
+
   test.each([
     { scenario: "reopened check", count: 0, reason: "Checklist blocked" },
     { scenario: "repeated stop", count: 3, reason: "without new tool evidence" },

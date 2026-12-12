@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import type { Item } from "./checklist"
 import { protectedName } from "./filesystem"
 import { ConfigProtection } from "@/kilocode/permission/config-paths"
 
@@ -55,11 +56,24 @@ export function workerCheck(args: readonly string[]) {
   return file
 }
 
-export function validateWorkerPlan(plan: WorkerPlan) {
+// Only the runtime may construct a single worker from a reviewed checklist item.
+export function itemWorkerPlan(item: Item): WorkerPlan {
+  const command = item.check.split(" ")
+  const plan = {
+    branches: [{ name: "item", request: item.title, files: item.files, context: item.read }],
+    plans: { item: command }, checks: { gate: command, behavior: command },
+  }
+  validateWorkerPlan(plan, true)
+  return plan
+}
+
+export function validateWorkerPlan(plan: WorkerPlan, checklist = false) {
   const writes = new Set<string>()
   const names = new Set<string>()
-  if (plan.branches.length < 2 || plan.branches.length > 3)
+  if (checklist ? plan.branches.length !== 1 : plan.branches.length < 2 || plan.branches.length > 3)
     throw new Error("Select two or three independent worker scopes")
+  const syntaxOnly = (command: readonly string[]) =>
+    checklist && command.length === 3 && command[1] === "--check" && plan.branches[0].files.includes(workerCheck(command))
   for (const branch of plan.branches) {
     if (
       !/^[\w-]{1,64}$/.test(branch.name) ||
@@ -85,13 +99,13 @@ export function validateWorkerPlan(plan: WorkerPlan) {
     if (!plan.plans[branch.name]) throw new Error("Missing branch verification")
     for (const command of commands) {
       const script = workerCheck(command!)
-      if (!branch.context.includes(script)) throw new Error("Branch check is outside its read-only context: " + script)
+      if (!branch.context.includes(script) && !syntaxOnly(command!)) throw new Error("Branch check is outside its read-only context: " + script)
     }
   }
   for (const key of [...Object.keys(plan.plans), ...Object.keys(plan.contracts ?? {})])
     if (!names.has(key)) throw new Error("Unscoped verification command")
   for (const command of [plan.checks.gate, plan.checks.behavior])
-    if (!plan.branches.some((b) => b.context.includes(workerCheck(command))))
+    if (!syntaxOnly(command) && !plan.branches.some((b) => b.context.includes(workerCheck(command))))
       throw new Error("Integration check lacks a parent read grant")
   const checks = [
     ...Object.values(plan.plans),
@@ -99,7 +113,7 @@ export function validateWorkerPlan(plan: WorkerPlan) {
     plan.checks.gate,
     plan.checks.behavior,
   ]
-  if (checks.some((command) => writes.has(workerCheck(command).toLowerCase())))
+  if (checks.some((command) => !syntaxOnly(command) && writes.has(workerCheck(command).toLowerCase())))
     throw new Error("Verification inputs must remain immutable")
 }
 
