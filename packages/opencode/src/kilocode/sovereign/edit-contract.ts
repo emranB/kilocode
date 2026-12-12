@@ -1,4 +1,7 @@
 import type { JSONSchema7 } from "@ai-sdk/provider"
+import z from "zod"
+
+export const fileProposal = z.strictObject({ content: z.string() })
 
 const exactFields = ["filePath", "oldString", "newString"]
 const lineFields = ["filePath", "startLine", "endLine", "newString"]

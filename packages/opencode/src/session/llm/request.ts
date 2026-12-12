@@ -27,6 +27,7 @@ import {
 } from "@kilocode/kilo-gateway"
 import { Identity } from "@kilocode/kilo-telemetry"
 import { KiloSession } from "@/kilocode/session"
+import { fileProposal } from "@/kilocode/sovereign/edit-contract"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { stripInternalOptions } from "@/kilocode/agent/options"
 import { KilocodeSystemPrompt } from "@/kilocode/system-prompt"
@@ -294,13 +295,15 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
 })
 
 function resolveTools(input: Pick<PrepareInput, "tools" | "agent" | "permission" | "user">) {
+  // kilocode_change - only the controller-issued proposal uses the underlying write authority
+  const authority = (k: string) => k === "propose_file" && input.tools[k].inputSchema === fileProposal ? "write" : k // kilocode_change
   const disabled = Permission.disabled(
-    Object.keys(input.tools),
+    Object.keys(input.tools).map(authority), // kilocode_change
     Permission.merge(input.agent.permission, input.permission ?? []),
   )
   // kilocode_change start - structured mutations require both edit and bash authority
   const restricted = sovereign && (input.user.tools?.bash === false || input.user.tools?.edit === false)
-  return Record.filter(input.tools, (_, k) => input.user.tools?.[k] !== false && !disabled.has(k) &&
+  return Record.filter(input.tools, (_, k) => input.user.tools?.[k] !== false && input.user.tools?.[authority(k)] !== false && !disabled.has(authority(k)) &&
     !(restricted && ["mkdir", "rmdir", "unlink"].includes(k)))
   // kilocode_change end
 }

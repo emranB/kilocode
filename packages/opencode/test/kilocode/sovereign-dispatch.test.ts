@@ -255,6 +255,8 @@ if (!sovereign) {
     { scenario: "edit correction accepted", count: 3, reason: "Checklist blocked" },
     { scenario: "edit correction missing target", count: 3, reason: "filePath" },
     { scenario: "edit correction outside scope", count: 3, reason: "outside the current approved checklist item" },
+    { scenario: "missing startLine after syntax rejection", count: 4, reason: "Checklist blocked" },
+    { scenario: "scoped proposal with selector", count: 4, reason: "endLine" },
     { scenario: "selector write unchanged", count: 4, reason: "checked write did not change" },
     { scenario: "missing selectors across tools", count: 4, reason: "Checklist blocked" },
     { scenario: "selector omitted targets", count: 4, reason: "Checklist blocked", line: {} },
@@ -299,11 +301,13 @@ if (!sovereign) {
       const replaceAll = scenario.startsWith("replaceAll ")
       const objective = scenario === "current objective after reads and duplicate draft"
       const unchanged = scenario === "selector write unchanged"
-      const selector = scenario === "missing selectors across tools" || unchanged || !!line
+      const omitted = scenario === "missing startLine after syntax rejection"
+      const malformed = scenario === "scoped proposal with selector"
+      const selector = scenario === "missing selectors across tools" || unchanged || omitted || malformed || !!line
       const additive = scenario.startsWith("additive edit ")
       const recorded = additive || contract || syntax || fields || replaceAll || objective || selector
       const saved = fields ? fieldFixture : syntaxFixture
-      const accepted = scenario === "additive edit after syntax rejection" || scenario === "contract accepted" || (selector && count === 4) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
+      const accepted = scenario === "additive edit after syntax rejection" || scenario === "contract accepted" || (selector && count === 4 && !malformed) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
       const model = handoff || correction || anchor || recorded ? "nemotron-nano:9b-v2-q4_K_M" : small
       const plan = scenario === "selector ambiguous target" ? selectorFixture.plan.replace("Files: `server.mjs`", "Files: `server.mjs`, `other.js`") :
         additive ? objectiveFixture.plan.replace(/- \[ \] .*/, "- [ ] Add a standalone direct-execution entry point after the existing createServer({ file }) factory. " +
@@ -388,6 +392,14 @@ if (!sovereign) {
           const body = await req.json()
           const n = body.tools?.length ? calls.push(body.messages) : 0
           if (n) catalogs.push(body.tools.map((tool: { function: { name: string } }) => tool.function.name))
+          if (selector && n === 4) {
+            const spec = body.tools[0].function
+            expect(spec.description).toContain(path.join(box.path, file))
+            expect(spec.description).toContain("lines 1-5")
+            expect(spec.description).toContain(sha(files[file]))
+            expect(Object.keys(spec.parameters.properties)).toEqual(["content"])
+            expect(spec.parameters).toMatchObject({ required: ["content"], additionalProperties: false })
+          }
           const read = (filePath: string) => ({ tool_calls: [{ function: { name: "read", arguments: { filePath } } }] })
           if (scenario === "anchor stale read" && n === 4)
             await writeFile(path.join(box.path, file), "export default 2")
@@ -413,10 +425,14 @@ if (!sovereign) {
             }
             if (selector) {
               const filePath = path.join(box.path, file)
+              if (omitted && n === 2) return { tool_calls: [{ function: {
+                name: "edit_lines", arguments: { filePath, startLine: 5, endLine: 5, newString: "const pending = true;" },
+              } }] }
               const target = n === 2 && line ? {} : line ?? { filePath }
               const proposal = n === 4
-                ? { name: "write", arguments: { filePath, content: unchanged ? files[file] : files[file] + "// model-supplied correction\n" } }
-                : { name: n === 2 ? "edit" : "edit_lines", arguments: { ...target, newString: unchanged ? "export default 42" : selectorFixture.newString } }
+                ? { name: "propose_file", arguments: { ...(malformed && { endLine: 5 }),
+                    content: unchanged ? files[file] : files[file] + "// model-supplied correction\n" } }
+                : { name: n === 2 ? "edit" : "edit_lines", arguments: { ...target, ...(omitted && { endLine: 5 }), newString: unchanged ? "export default 42" : selectorFixture.newString } }
               return { tool_calls: [{ function: proposal }] }
             }
             if (contract) {
@@ -511,8 +527,8 @@ if (!sovereign) {
           }), "Missing checklist " + kind))
         const authorize = async (answer = "Authorize this target") => {
           const question = await pending("question")
-          if (selector) expect(question.questions[0].question).toContain("Authorize write")
-          if (fields || selector) expect(calls).toHaveLength(4)
+          if (selector && calls.length === 4) expect(question.questions[0].question).toContain("Authorize write")
+          if (fields || (selector && !omitted)) expect(calls).toHaveLength(4)
           expect(question.questions[0].question).toContain(path.join(box.path, file))
           const expected = scenario === "anchor stale read" && calls.length === 4 ? "export default 2"
             : scenario === "syntax stale write" && calls.length === 3 ? saved.source + "// newer\n" : files[file]
@@ -524,7 +540,7 @@ if (!sovereign) {
           await authorize()
           if (!accepted && scenario !== "contract different target") await authorize()
         }
-        if (additive || objective || replaceAll || anchor || syntax || scenario === "unobserved anchor") await authorize()
+        if (omitted || additive || objective || replaceAll || anchor || syntax || scenario === "unobserved anchor") await authorize()
         if ((additive && !accepted) || objective || (syntax && scenario !== "syntax different file")) await authorize()
         if (scenario === "anchor range denied") await authorize("Deny")
         if ((accepted && !syntax) || scenario === "anchor stale read") await authorize()
@@ -640,18 +656,18 @@ if (!sovereign) {
         if (selector) {
           const target = path.join(box.path, file)
           if (!accepted) {
-            expect(catalogs[2].sort()).toEqual(["edit", "edit_lines"])
+            expect(catalogs.at(-1)?.sort()).toEqual(malformed ? ["propose_file"] : ["edit", "edit_lines"])
             expect((await Checklist.load(id))?.reason).toContain(reason)
             expect(await Bun.file(target).text()).toBe(files[file])
             return
           }
-          expect(calls[2].at(-1)?.content).toContain(JSON.stringify({ filePath: target, startLine: 1, endLine: 5,
+          if (!omitted) expect(calls[2].at(-1)?.content).toContain(JSON.stringify({ filePath: target, startLine: 1, endLine: 5,
             newString: "<your complete updated lines>" }))
-          expect(calls[3].at(-2)?.content).toContain(line ? "Missing required filePath, startLine, endLine" : "Missing required startLine, endLine")
+          expect(calls[3].at(-2)?.content).toContain(omitted ? "Missing required startLine." : line ? "Missing required filePath, startLine, endLine" : "Missing required startLine, endLine")
           const prompt = calls[3].at(-1)?.content
-          expect(catalogs[3]).toEqual(["write"])
+          expect(catalogs[3]).toEqual(["propose_file"])
           expect(prompt).not.toContain("<your addition>")
-          expect(prompt).toContain(JSON.stringify({ filePath: target, content: "<your complete updated file>" }))
+          expect(prompt).toContain("propose_file")
           expect(prompt).toContain(anchorFixture.baseHash)
           expect(prompt).toContain(files[file].trimEnd())
           expect(prompt).toContain(Checklist.instruction(item))

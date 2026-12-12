@@ -43,7 +43,7 @@ import { KiloCustomRouter } from "@/kilocode/auto-routing/router"
 import { openaiMessages, openaiTools } from "@/kilocode/auto-routing/messages"
 import { organization, token } from "@/kilocode/provider/catalog"
 import { nativeRequestSession } from "@/kilocode/provider/native-request-evidence"
-import { nativeEditBranches, lineEditInputError, lineEditSchemaID } from "@/kilocode/sovereign/edit-contract"
+import { fileProposal, nativeEditBranches, lineEditInputError, lineEditSchemaID } from "@/kilocode/sovereign/edit-contract"
 import { InvalidArgumentsError } from "@/tool/tool"
 import { KiloRoutedModel } from "@/kilocode/session/routed-model"
 import { Identity } from "@kilocode/kilo-telemetry"
@@ -479,6 +479,7 @@ const live: Layer.Layer<
         includeRawChunks: input.model.providerID.includes("github-copilot"),
         async experimental_repairToolCall(failed) {
           const lower = failed.toolCall.toolName.trim().toLowerCase() // kilocode_change
+          if (prepared.tools[lower]?.inputSchema === fileProposal) return null // kilocode_change - retain malformed proposal calls
           if (lower !== failed.toolCall.toolName && prepared.tools[lower]) {
             l.info("repairing tool call", { tool: failed.toolCall.toolName, repaired: lower }) // kilocode_change
             return { ...failed.toolCall, toolName: lower }
