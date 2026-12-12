@@ -26,7 +26,7 @@ import { missingPublicImport } from "./public-import"
 import { checkSyntax } from "./source-syntax"
 import { compareFirstEdit } from "./scoped-edit-check"
 import { editSchema, editSelectorError } from "./edit-contract"
-import { format } from "@/kilocode/tool/tool"
+import { formatIssues } from "@/kilocode/tool/tool"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
 import { repeatedPatch, restoration, revertedGuidance } from "./checked-source"
@@ -95,27 +95,27 @@ export const checkScopedMutation = Effect.fnUntraced(function* (
   ctx: Tool.Context,
 ) {
   const invalid = (detail: string) => new InvalidArgumentsError({ tool: tool.id, detail })
-  const check = Effect.gen(function* () {
-    yield* Schema.decodeUnknownEffect(tool.parameters)(args, {
-      errors: "all",
-      onExcessProperty: sovereign && tool.id === "edit" ? "error" : "ignore",
-    }).pipe(Effect.mapError(error => invalid(format(error))))
-    if (args.filePath === "") return yield* Effect.fail(invalid("filePath must be a nonempty string"))
-    if (sovereign) {
-      const detail = tool.id === "edit" ? editSelectorError(args) : writeInputError(args)
-      if (detail) return yield* Effect.fail(invalid(detail))
-    }
-    if (!scopedEditAllowed(args.filePath, scope))
-      return yield* Effect.fail(new Error(checklist
-        ? "The requested filePath is outside the current approved checklist item."
-        : "The requested edit is outside the files approved in this diagnosis decision."))
-  })
-  yield* check.pipe(
-    Effect.tapError(error => checklist
-      ? ctx.metadata({ metadata: { checklistRejection: error instanceof InvalidArgumentsError ? "arguments" : "scope" } })
-      : Effect.void),
-    Effect.orDie,
-  )
+  const schemaIssues = yield* Schema.decodeUnknownEffect(tool.parameters)(args, {
+    errors: "all",
+    onExcessProperty: sovereign && tool.id === "edit" ? "error" : "ignore",
+  }).pipe(Effect.match({ onFailure: formatIssues, onSuccess: () => [] as string[] }))
+  const fields = [...schemaIssues]
+  if (args.filePath === "") fields.push("filePath must be a nonempty string")
+  if (sovereign) {
+    const detail = tool.id === "edit" ? editSelectorError(args) : writeInputError(args)
+    if (detail) fields.push(detail)
+  }
+  if (fields.length) {
+    if (checklist) yield* ctx.metadata({ metadata: { checklistRejection: "arguments", checklistFields: fields } })
+    const detail = checklist ? fields.join("\n") : schemaIssues.join("\n") || fields[0]
+    throw invalid(detail)
+  }
+  if (!scopedEditAllowed(args.filePath, scope)) {
+    if (checklist) yield* ctx.metadata({ metadata: { checklistRejection: "scope" } })
+    throw new Error(checklist
+      ? "The requested filePath is outside the current approved checklist item."
+      : "The requested edit is outside the files approved in this diagnosis decision.")
+  }
 })
 
 export function choose(question: Question.Interface, ctx: Pick<Tool.Context, "sessionID" | "messageID" | "callID">) {

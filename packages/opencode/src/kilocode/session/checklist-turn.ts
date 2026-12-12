@@ -119,8 +119,14 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
       call.state.metadata?.permissionDecision) return
   const { input, metadata, error } = call.state
   const proposal = { id: call.id, tool: call.tool, callID: call.callID, error }
-  if (metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope")
-    return { ...proposal, kind: "proposal" as const }
+  if (metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope") {
+    const target = typeof input.filePath === "string" ? path.resolve(state.root, input.filePath) : undefined
+    const file = item.files.map(name => path.resolve(state.root, name)).find(name =>
+      target ? name === target : input.filePath === undefined && item.files.length === 1)
+    const page = file && call.tool === "edit" ? observedPage(history, state.root, file) : undefined
+    const fields = [...new Set<string>(metadata.checklistFields ?? [])]
+    return { ...proposal, kind: "proposal" as const, fields, target, file, page }
+  }
   const anchorRead = metadata?.missingAnchorRead ?? metadata?.ambiguousAnchorRead
   const draft = metadata?.rejectedDraft
   if ((!anchorRead && !draft) || typeof input.filePath !== "string" ||
@@ -149,7 +155,27 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
   }
 }
 
-function correction(retry: NonNullable<ReturnType<typeof rejectedProposal>>) {
+type Rejection = NonNullable<ReturnType<typeof rejectedProposal>>
+
+function fieldProgress(previous: Rejection | undefined, next: Rejection) {
+  return previous?.kind === "proposal" && next.kind === "proposal" && previous.tool === next.tool &&
+    !!next.page && !!next.target && (!previous.target || previous.target === next.target) &&
+    next.fields.length > 0 && next.fields.length < previous.fields.length &&
+    next.fields.every(field => previous.fields.includes(field))
+}
+
+function fieldHistory(rows: MessageV2.WithParts[]) {
+  const fields = new Set<string>()
+  for (const row of rows) {
+    for (const part of row.parts) {
+      if (part.type !== "tool" || part.state.status !== "error" || part.state.metadata?.checklistRejection !== "arguments") continue
+      for (const field of part.state.metadata.checklistFields ?? []) fields.add(field)
+    }
+  }
+  return fields
+}
+
+function correction(retry: Rejection) {
   if (retry.kind === "draft")
     return `The native ${retry.tool} (${retry.callID}) rejected a proposal for ${JSON.stringify(retry.file)}.\n` +
       `${retry.error}\nRead-only evidence from the rejected proposal: ${JSON.stringify(retry.evidence)}\n` +
@@ -161,7 +187,13 @@ function correction(retry: NonNullable<ReturnType<typeof rejectedProposal>>) {
       "Choose the inclusive startLine and endLine for the intended change from that page. Submit one checked line edit " +
       "(edit_lines on the native interface) with filePath, startLine, endLine and your own newString. " +
       "Alternatively submit edit with a different unique exact oldString copied from that page. Use the same filePath."
-  return `The latest ${retry.tool} call (${retry.callID}) failed before execution: ${retry.error}\n` +
+  const page = retry.page
+  const observation = page && `Authorized read ${page.receipt} of ${JSON.stringify(retry.file)}, lines ${page.start}-${page.end}, SHA-256 ${page.sourceHash}.\n` +
+    (page.complete && page.text.length <= 4096 && page.end <= 80
+      ? page.text.split("\n").map((line, i) => `${i + page.start} | ${line}`).join("\n") + "\n" : "") +
+    "For a checked line edit, choose the inclusive startLine and endLine from that read. " +
+    "Submit edit_lines with that explicit filePath, both line numbers and your own newString.\n"
+  return `The latest ${retry.tool} call (${retry.callID}) failed before execution: ${retry.error}\n` + (observation ?? "") +
     "Use the current source observation to submit one corrected native proposal. Include an explicit filePath " +
     "from the editable files and all required arguments. Implement only this item."
 }
@@ -273,11 +305,13 @@ export const run = Effect.fnUntraced(function* (input: {
         "The previous reply ended without a native action. Use the recorded observations and native editing tools for any remaining source change, then run the exact public check with bash.\n" +
         instruction,
     })
+  const fields = fieldHistory(prior)
+  const fieldFeedback = () => fields.size ? "Field failures seen this item turn:\n- " + [...fields].join("\n- ") : ""
   let offered = tools
   if (retry) {
     history.push({
       role: "user",
-      content: correction(retry) + "\n" + instruction,
+      content: [correction(retry), fieldFeedback(), instruction].filter(Boolean).join("\n"),
     })
     const editor = tools[retry.tool]
     const execute = editor.execute!
@@ -289,7 +323,7 @@ export const run = Effect.fnUntraced(function* (input: {
           if (used) throw new Error("Only one corrected checklist proposal is permitted.")
           used = true
           const proposal = args as Record<string, unknown>
-          if (retry.kind !== "proposal") {
+          if (retry.kind !== "proposal" || (retry.target && retry.page)) {
             const { filePath } = proposal
             if (typeof filePath !== "string" || path.resolve(state.root, filePath) !== retry.file)
               throw new Error("The correction must target the file from the rejected edit.")
@@ -344,16 +378,20 @@ export const run = Effect.fnUntraced(function* (input: {
   const failed = latestFailure(parts)
   if (failed?.type === "tool") {
     const rejection = rejectedProposal(parts, input.prior, state, item)
+    // Keep the original one-per-kind budget. One further argument correction requires a
+    // strict reduction in failed fields on an observed target, independent of call IDs or draft text.
+    const budget = rejection && repairKey(fieldProgress(retry, rejection) ? "field-progress" : rejection.kind)
     if (!input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
         rejection && retry?.kind !== "draft" && (retry?.kind !== "anchor" || rejection.kind === "draft") &&
-        !input.retries.has(repairKey(rejection.kind))) {
-      input.retries.add(repairKey(rejection.kind))
+        budget && !input.retries.has(budget)) {
+      input.retries.add(budget)
       input.retries.add(failed.id)
       return "retry" as const
     }
     const detail = failed.state.status === "error" ? "failed: " + failed.state.error : "did not finish."
-    return yield* pending(`Checklist tool ${failed.tool} (${failed.callID}) ${detail}`)
+    if (rejection?.kind === "proposal") for (const field of rejection.fields) fields.add(field)
+    return yield* pending([`Checklist tool ${failed.tool} (${failed.callID}) ${detail}`, fieldFeedback()].filter(Boolean).join("\n"))
   }
   if (result === "stop" || handle.message.error)
     return yield* pending(

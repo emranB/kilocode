@@ -8,7 +8,8 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { Instance } from "@/kilocode/instance"
-import saved from "./fixtures/checklist-syntax.json"
+import syntaxFixture from "./fixtures/checklist-syntax.json"
+import fieldFixture from "./fixtures/checklist-fields.json"
 import * as Checklist from "@/kilocode/sovereign/checklist"
 import { PlanFollowup } from "@/kilocode/plan-followup"
 import { Permission } from "@/permission"
@@ -249,6 +250,7 @@ if (!sovereign) {
     { scenario: "edit correction accepted", count: 3, reason: "Checklist blocked" },
     { scenario: "edit correction missing target", count: 3, reason: "filePath" },
     { scenario: "edit correction outside scope", count: 3, reason: "outside the current approved checklist item" },
+    { scenario: "missing fields then checked lines", count: 4, reason: "Checklist blocked" },
     { scenario: "syntax accepted", count: 3, reason: "Checklist blocked" },
     { scenario: "syntax equivalent", count: 3, reason: "same rejected file" },
     { scenario: "syntax second invalid", count: 3, reason: "Unexpected token" },
@@ -271,23 +273,26 @@ if (!sovereign) {
       const anchor = scenario.startsWith("anchor ")
       const direct = scenario === "anchor range accepted"
       const syntax = scenario.startsWith("syntax ")
-      const accepted = scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
-      const model = handoff || correction || anchor || syntax ? "nemotron-nano:9b-v2-q4_K_M" : small
-      const plan = syntax ? saved.plan :
+      const fields = scenario === "missing fields then checked lines"
+      const recorded = syntax || fields
+      const saved = fields ? fieldFixture : syntaxFixture
+      const accepted = fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
+      const model = handoff || correction || anchor || recorded ? "nemotron-nano:9b-v2-q4_K_M" : small
+      const plan = recorded ? saved.plan :
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
         "\n- [ ] Inspect the display\n  Files: `display.js`\n  Check: `node check.js`"
       const items = Checklist.parseChecklist(plan, process.cwd(), "plan.md")
-      const current = syntax ? 1 : 0
+      const current = recorded ? 1 : 0
       const item = items[current]
       const file = item.files[0]
-      const manifest = syntax ? saved.manifest : JSON.stringify({ success: { test: item.check } })
+      const manifest = recorded ? syntaxFixture.manifest : JSON.stringify({ success: { test: item.check } })
       const sha = (text: string) => createHash("sha256").update(text).digest("hex")
       await using box = await tmpdir({
         config: {
           model: "ollama/" + model,
           snapshot: false,
           enabled_providers: ["ollama"],
-          permission: { "*": "deny", read: "allow", edit: { [file]: anchor || syntax ? "ask" : "allow" }, bash: { [item.check]: "allow" } },
+          permission: { "*": "deny", read: "allow", edit: { [file]: anchor || recorded ? "ask" : "allow" }, bash: { [item.check]: "allow" } },
           agent: { code: { steps: scenario === "step limit" ? 3 : 8 } },
           immutable_inputs: { "sovereign.verify.json": sha(manifest) },
           provider: {
@@ -302,8 +307,8 @@ if (!sovereign) {
       const files = {
         "plan.md": plan,
         "sovereign.verify.json": manifest,
-        [file]: syntax ? saved.source : "export default 0",
-        [item.read[0]]: syntax ? saved.reference : "Export one." + (handoff ? "\nDetail.".repeat(39) + "\nBeyond first page." : ""),
+        [file]: recorded ? saved.source : "export default 0",
+        [item.read[0]]: recorded ? syntaxFixture.reference : "Export one." + (handoff ? "\nDetail.".repeat(39) + "\nBeyond first page." : ""),
       }
       await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(box.path, file), text)))
       const request = async (route: string, body: unknown) => {
@@ -328,8 +333,8 @@ if (!sovereign) {
         submission: "approved",
         owner: id,
         session: id,
-        turn: handoff || syntax ? messageID : "old",
-        status: handoff || syntax ? "running" : "blocked",
+        turn: handoff || recorded ? messageID : "old",
+        status: handoff || recorded ? "running" : "blocked",
         items: items.map((i, n) => ({
           ...i,
           status: n < current ? "completed" : n === current ? "current" : "planned",
@@ -359,15 +364,21 @@ if (!sovereign) {
           const message = () => {
             if (n === 1 && handoff) return { content: "Could you provide the exact modifications needed?" }
             if ((n === 1 && scenario !== "unobserved anchor") || (n === 3 && scenario === "repeated read")) return read(item.files[0])
+            if (fields) {
+              const proposal = n === 4
+                ? { name: "edit_lines", arguments: { filePath: file, startLine: 16, endLine: 16, newString: "      response.end('[]');" } }
+                : { name: "edit", arguments: { ...(n === 3 && { filePath: path.join(box.path, file) }), newString: saved.newString } }
+              return { tool_calls: [{ function: proposal }] }
+            }
             if (syntax) {
               const filePath = n === 3 && scenario === "syntax different file" ? item.read[0] : file
-              const valid = saved.oldString.replace("handleTasks(request, response);", "response.end('[]');")
+              const valid = syntaxFixture.oldString.replace("handleTasks(request, response);", "response.end('[]');")
               const newString = n === 2 ? saved.newString : scenario === "syntax second invalid" ? saved.newString + " " : valid
               const proposal = scenario === "syntax stale write"
-                ? { name: "write", arguments: { filePath, content: saved.source.replace(saved.oldString, newString) } }
+                ? { name: "write", arguments: { filePath, content: saved.source.replace(syntaxFixture.oldString, newString) } }
                 : scenario === "syntax equivalent" && n === 3
-                  ? { name: "edit", arguments: { filePath, oldString: "} " + saved.oldString, newString: "} " + saved.newString } }
-                  : { name: "edit", arguments: { filePath, oldString: saved.oldString, newString } }
+                  ? { name: "edit", arguments: { filePath, oldString: "} " + syntaxFixture.oldString, newString: "} " + saved.newString } }
+                  : { name: "edit", arguments: { filePath, oldString: syntaxFixture.oldString, newString } }
               return { tool_calls: [{ function: proposal }] }
             }
             if (anchor || scenario === "unobserved anchor") {
@@ -423,6 +434,7 @@ if (!sovereign) {
           }), "Missing checklist " + kind))
         const authorize = async (answer = "Authorize this target") => {
           const question = await pending("question")
+          if (fields) expect(calls).toHaveLength(4)
           expect(question.questions[0].question).toContain(path.join(box.path, file))
           const expected = scenario === "anchor stale read" && calls.length === 4 ? "export default 2"
             : scenario === "syntax stale write" && calls.length === 3 ? saved.source + "// newer\n" : files[file]
@@ -433,9 +445,13 @@ if (!sovereign) {
         if (syntax && scenario !== "syntax different file") await authorize()
         if (scenario === "anchor range denied") await authorize("Deny")
         if ((accepted && !syntax) || scenario === "anchor stale read") await authorize()
-        if (((anchor || syntax) && accepted) || scenario === "syntax denied") {
+        if (((anchor || recorded) && accepted) || scenario === "syntax denied") {
           const diff = await pending("permission")
           expect(diff.permission).toBe("edit")
+          if (fields) {
+            expect(diff.metadata.observedRange).toMatchObject({ startLine: 16, endLine: 16, oldString: "      // Read and return tasks array" })
+            expect(diff.metadata.diff).toMatch(/^\+ +response\.end\('\[\]'\);$/m)
+          }
           if (direct) expect(diff.metadata.observedRange).toMatchObject({ startLine: 1, endLine: 1, oldString: files[file] })
           expect(diff.metadata.expectedSourceHash).toBe(sha(files[file]))
           expect(await Bun.file(path.join(box.path, file)).text()).toBe(files[file])
@@ -459,7 +475,7 @@ if (!sovereign) {
           return
         }
         expect(calls[0].filter((m) => m.role === "tool").map((m) => m.content)).toEqual([
-          expect.stringContaining(syntax ? saved.reference.split("\n")[0] : "Export one."),
+          expect.stringContaining(recorded ? syntaxFixture.reference.split("\n")[0] : "Export one."),
         ])
         expect(JSON.stringify(calls[0])).not.toContain("Inspect the display")
         if (handoff) {
@@ -476,12 +492,29 @@ if (!sovereign) {
           expect(calls[2].at(-1)?.content).toContain(Checklist.instruction(item))
           expect(JSON.stringify(calls[2])).not.toContain("Inspect the display")
         }
+        if (fields) {
+          const prompt = calls[3].at(-1)?.content
+          expect(catalogs[3].sort()).toEqual(["edit", "edit_lines"])
+          expect(prompt).toContain(path.join(box.path, file))
+          expect(prompt).toMatch(/Authorized read prt_\w+ .*lines 1-28/)
+          expect(prompt).toContain(saved.baseHash)
+          expect(prompt).toContain(saved.source.trimEnd().split("\n").map((line, i) => `${i + 1} | ${line}`).join("\n"))
+          expect(prompt).toContain('Field failures seen this item turn:\n- ["filePath"]: is missing and is required\n- Missing required oldString')
+          expect(prompt).toContain("edit_lines")
+          expect(prompt).toContain(Checklist.instruction(item))
+          expect(await Bun.file(path.join(box.path, file)).text()).toBe(saved.source.replace("// Read and return tasks array", "response.end('[]');"))
+          const state = await Checklist.load(id)
+          expect(state?.items.map(i => i.status)).toEqual(["completed", "current", "planned"])
+          expect(state?.items[0].receipt).toEqual(prior)
+          expect(state?.items[1].receipt).toBeUndefined()
+          return
+        }
         if (syntax) {
           const prompt = calls[2].at(-1)?.content
           expect(prompt).toContain("Unexpected token (78:4)")
           expect(prompt).toContain(JSON.stringify({ line: 78, source: "  } else {" }))
           expect(prompt).toContain(saved.baseHash)
-          expect(prompt).toContain(saved.proposalHash)
+          expect(prompt).toContain(syntaxFixture.proposalHash)
           expect(catalogs[2].sort()).toEqual(scenario === "syntax stale write" ? ["write"] : ["edit", "edit_lines"])
           const state = await Checklist.load(id)
           expect(state?.status).toBe("blocked")
