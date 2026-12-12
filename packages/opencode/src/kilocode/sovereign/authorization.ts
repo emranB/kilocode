@@ -18,7 +18,7 @@ import { assertMutablePath } from "@/kilocode/agent-manager/protection"
 import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
 import { ObservedSelectorError, replaceSource, sourceDigest, uniformCRLF } from "./source-edit"
 import { observedDraftRead } from "./confined-workers"
-import { checkedEditRevision, editRevisionKey, observedPage, ObservedRangeError, replaceObservedLines } from "./observed-lines"
+import { checkedEditRevision, editRevisionKey, observedPage, ObservedRangeError, RangeDeletionError, replaceObservedLines } from "./observed-lines"
 import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
 import { checkPythonRepair } from "./python-edit"
@@ -248,6 +248,10 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           : (selected?.after ?? replaceSource(before, params.oldString!, params.newString!, params.replaceAll,
               page && { filePath: binding.target, page }))
       } catch (error) {
+        if (error instanceof RangeDeletionError && !spec && scope && ctx.extra?.checklist === true && page) {
+          yield* ctx.metadata({ metadata: { edgeOverlapRead: page.receipt } })
+          throw error
+        }
         if (error instanceof ObservedRangeError && !spec && scope && ctx.extra?.checklist === true && page) {
           yield* ctx.metadata({ metadata: { outOfRangeRead: page.receipt } })
           throw error

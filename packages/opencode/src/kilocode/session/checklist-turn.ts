@@ -18,7 +18,7 @@ import { draftRepairScope, parserRejection } from "../sovereign/edit-build"
 import { fileProposal, lineEditInputError } from "../sovereign/edit-contract"
 import { openReadable } from "../sovereign/filesystem"
 import { sourceDigest } from "../sovereign/source-edit"
-import { missingRangePage, observedPage } from "../sovereign/observed-lines"
+import { missingRangePage, observedPage, repeatedEdge } from "../sovereign/observed-lines"
 import * as Checklist from "../sovereign/checklist"
 import { awaitsModeDecision, turnEvidence, visibleText } from "./mode-continuity"
 import { KiloSessionPrompt } from "./prompt"
@@ -139,6 +139,18 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
       call.state.metadata?.permissionDecision) return
   const { input, metadata, error } = call.state
   const proposal = { id: call.id, tool: call.tool, callID: call.callID, error }
+  if (metadata?.edgeOverlapRead && call.tool === "edit" && !lineEditInputError(input) &&
+      Checklist.allowed(item, call.tool, input, state.root)) {
+    const file = path.resolve(state.root, input.filePath)
+    const page = observedPage(history, state.root, file)
+    if (!page || page.receipt !== metadata.edgeOverlapRead || input.startLine < page.start || input.endLine > page.end ||
+        (input.expectedSourceHash !== undefined && input.expectedSourceHash !== page.sourceHash)) return
+    const rows = page.text.split("\n").slice(input.startLine - page.start, input.endLine - page.start + 1)
+    const edge = repeatedEdge(rows, input.newString)
+    if (edge) return { ...proposal, kind: "overlap" as const, file, page, start: Number(input.startLine),
+      end: Number(input.endLine), kept: Number(input.startLine) + edge.offset, length: edge.length, replacement: String(input.newString) }
+    return
+  }
   if (metadata?.outOfRangeRead || call.tool === "edit_lines" ||
       metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope") {
     const target = typeof input.filePath === "string" ? path.resolve(state.root, input.filePath) : undefined
@@ -265,6 +277,14 @@ function correction(retry: Exclude<Rejection, { kind: "range" }>) {
       (retry.stage === "contract" ? "The contract locations refer to the saved files. " :
         "The diagnostic and draft line numbers refer to the proposed file. ") + "Use the saved file as the base. " +
       "Discard draft changes unrelated to the current objective. Submit one distinct native correction on that same file, preserving the previously verified source behavior."
+  if (retry.kind === "overlap")
+    return `Native edit ${retry.callID} was rejected. Read ${retry.page.receipt} of ${JSON.stringify(retry.file)}, SHA-256 ${retry.page.sourceHash}. ` +
+      `Your replacement repeats lines ${retry.kept}-${retry.kept + retry.length - 1} of the selected lines ${retry.start}-${retry.end}. ` +
+      `That edit would remove lines ${retry.kept === retry.start ? retry.kept + retry.length : retry.start}-${retry.kept === retry.start ? retry.end : retry.kept - 1}. ` +
+      "The neighboring lines are still present. Use one checked line edit with fresh replacement text for the intended change. " +
+      "For an intentional deletion explicitly select only its lines and supply an empty string. Selected source:\n" +
+      retry.page.text.split("\n").slice(retry.start - retry.page.start, retry.end - retry.page.start + 1)
+        .map((text, i) => `${retry.start + i} | ${text}`).join("\n").slice(0, 4096)
   if (retry.kind === "anchor")
     return `The native edit (${retry.callID}) on ${JSON.stringify(retry.file)} rejected oldString ${JSON.stringify(retry.anchor)}.\n` +
       `${retry.error}\nAuthorized read ${retry.page.receipt}, lines ${retry.page.start}-${retry.page.end}, SHA-256 ${retry.page.sourceHash}. ` +
@@ -572,7 +592,11 @@ export const run = Effect.fnUntraced(function* (input: {
     for (const name of region ? ["edit"] : narrow ? ["edit", retry.tool] : [retry.tool]) {
       const editor = tools[name]
       const execute = editor.execute!
-      const schema = region && retry.kind === "draft" ? z.strictObject({
+      const schema = retry.kind === "overlap" ? z.strictObject({
+        filePath: z.literal(retry.file), startLine: z.number().int().min(retry.start).max(retry.end),
+        endLine: z.number().int().min(retry.start).max(retry.end), newString: z.string(),
+        expectedSourceHash: z.literal(retry.page.sourceHash).optional(),
+      }) : region && retry.kind === "draft" ? z.strictObject({
         filePath: z.literal(retry.file), startLine: z.literal(region.startLine), endLine: z.literal(region.endLine),
         newString: z.string(), expectedSourceHash: z.literal(retry.base).optional(),
       }) : undefined
@@ -590,6 +614,12 @@ export const run = Effect.fnUntraced(function* (input: {
           }
           if (proposal.replaceAll === true)
             throw new Error("A checklist correction cannot use global replacement. Choose one exact span or checked line range.")
+          if (retry.kind === "overlap") {
+            const text = proposal.newString as string
+            if (text.trim() === retry.replacement.trim() || (text && !text.trim()))
+              throw new Error("Choose a distinct replacement for the selected source.")
+            return execute({ ...proposal, expectedSourceHash: retry.page.sourceHash }, options)
+          }
           if (retry.kind === "draft") {
             if (proposal.restoreChecked !== undefined ||
                 (proposal.expectedSourceHash !== undefined && proposal.expectedSourceHash !== retry.base))
@@ -698,10 +728,15 @@ export const run = Effect.fnUntraced(function* (input: {
       rejection.tool === "write" && rejection.callID === localWrite.id && rejection.file === localWrite.input.filePath &&
       rejection.base === localWrite.input.expectedSourceHash && submitted?.type === "tool" &&
       submitted.state.status === "completed" && rejection.evidence.read === submitted.state.metadata.read
-    if ((!region || fragment) && (!localWrite || derived) && retry?.kind !== "selector" && retry?.kind !== "range" && !input.last && result === "continue" && !handle.message.error &&
+    // A fresh range read can uncover an independent rejection on the same revision.
+    const overlapRecovery = rejection?.kind === "overlap" && !!tools.edit?.execute && user.tools?.edit !== false &&
+      (!retry || (retry.kind === "range" && rangePage && retry.file === rejection.file && rangePage.receipt === rejection.page.receipt))
+    const eligible = rejection?.kind === "overlap" ? overlapRecovery :
+      retry?.kind !== "overlap" && retry?.kind !== "selector" && retry?.kind !== "range" &&
+      (rejection?.kind === "selector" || rejection?.kind === "range" ? pageRecovery :
+        (retry?.kind !== "draft" || progress || fragment) && (retry?.kind !== "anchor" || rejection?.kind === "draft"))
+    if (eligible && (!region || fragment) && (!localWrite || derived) && !input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
-        rejection && (rejection.kind === "selector" || rejection.kind === "range" ? pageRecovery :
-          (retry?.kind !== "draft" || progress || fragment) && (retry?.kind !== "anchor" || rejection.kind === "draft")) &&
         budget && !input.retries.has(budget)) {
       input.retries.add(budget)
       input.retries.add(failed.id)

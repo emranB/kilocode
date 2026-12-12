@@ -95,14 +95,18 @@ export const rangeDeletionAdvice = "The replacement is already present at the ed
   "For an intentional deletion, select only the lines to remove and use an empty replacement."
 
 // Repeating an existing prefix or suffix can discard neighboring nonblank lines.
-export function deletesBeyondReplacement(selected: readonly string[], replacement: string) {
-  if (!replacement.trim()) return false
+export function repeatedEdge(selected: readonly string[], replacement: string) {
+  if (!replacement.trim()) return
   const kept = replacement.replace(/\r?\n$/, "").split(/\r?\n/)
   const removed = selected.length - kept.length
-  if (removed <= 0) return false
+  if (removed <= 0) return
   const sameAt = (offset: number) => kept.every((line, index) => line === selected[offset + index].replace(/\r$/, ""))
-  return (sameAt(0) && selected.slice(kept.length).some(line => line.trim())) ||
-    (sameAt(removed) && selected.slice(0, removed).some(line => line.trim()))
+  if (sameAt(0) && selected.slice(kept.length).some(line => line.trim())) return { offset: 0, length: kept.length }
+  if (sameAt(removed) && selected.slice(0, removed).some(line => line.trim())) return { offset: removed, length: kept.length }
+}
+
+export function deletesBeyondReplacement(selected: readonly string[], replacement: string) {
+  return !!repeatedEdge(selected, replacement)
 }
 
 const changedAfterRead = "The file changed after the authorized read. Read the current file before preparing another edit."
@@ -191,6 +195,7 @@ export function checkedEditRevision(page: Page | undefined, bytes: Buffer, suppl
 }
 
 export class ObservedRangeError extends Error {}
+export class RangeDeletionError extends Error {}
 
 export function replaceObservedLines(
   page: Page | undefined,
@@ -219,7 +224,7 @@ export function replaceObservedLines(
     source.includes("\r\n") && !/(?<!\r)\n/.test(source) ? newString.replace(/\r?\n/g, "\r\n") : newString
   const inserted = replacement && replacement + terminator
   if (oldString === inserted) throw new Error("No changes to apply: the selected lines already contain this text.")
-  if (deletesBeyondReplacement(observed, newString)) throw new Error(rangeDeletionAdvice)
+  if (deletesBeyondReplacement(observed, newString)) throw new RangeDeletionError(rangeDeletionAdvice)
   return {
     after: rows.slice(0, start - 1).join("") + inserted + rows.slice(end).join(""),
     oldString: oldString.slice(0, oldString.length - terminator.length),
