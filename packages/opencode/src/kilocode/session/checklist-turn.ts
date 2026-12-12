@@ -541,7 +541,12 @@ export const run = Effect.fnUntraced(function* (input: {
       rejection?.kind === "draft" && rejection.stage === "contract" &&
       rejection.file === retry.file && rejection.base === retry.base &&
       rejection.evidence.proposalHash !== retry.evidence.proposalHash
-    if (!localWrite && retry?.kind !== "selector" && !input.last && result === "continue" && !handle.message.error &&
+    // A scoped write can spend the same contract budget, but only for its own receipt and authorized read.
+    const derivedContract = localWrite && rejection?.kind === "draft" && rejection.stage === "contract" &&
+      rejection.tool === "write" && rejection.callID === localWrite.id && rejection.file === localWrite.input.filePath &&
+      rejection.base === localWrite.input.expectedSourceHash && submitted?.type === "tool" &&
+      submitted.state.status === "completed" && rejection.evidence.read === submitted.state.metadata.read
+    if ((!localWrite || derivedContract) && retry?.kind !== "selector" && !input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
         rejection && (rejection.kind === "selector" ? scoped :
           (retry?.kind !== "draft" || progress) && (retry?.kind !== "anchor" || rejection.kind === "draft")) &&

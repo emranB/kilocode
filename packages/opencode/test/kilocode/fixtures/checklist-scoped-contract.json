@@ -1,0 +1,23 @@
+{
+  "plan": "# Verified checklist\n- [ ] Make one minimal edit. Parse the POST /api/tasks request body in the existing node:http handler. Return 400 for malformed JSON or a missing, non-string, or blank title, or a title over 80 characters after trimming. For a valid title, end with a temporary 501 and no write.\n  Files: `server.mjs`\n  Read: `README.md`, `smoke.test.mjs`\n  Check: `node --check server.mjs`",
+  "source": "import { createServer as httpServer } from \"node:http\";\n\nexport function createServer({ file }) {\n  return httpServer((_request, response) => response.writeHead(501).end());\n}\n\nconst { PORT, TASKS_FILE } = process.env;\n\nconst tasks = [];\n\nfunction getTasks() {\n  if (!fs.existsSync(TASKS_FILE)) return [];\n  const data = fs.readFileSync(TASKS_FILE, 'utf8');\n  try {\n    tasks = JSON.parse(data);\n  } catch (err) {\n    tasks = [];\n  }\n}\n\nserver.on('request', (request, response) => {\n  if (request.url === '/api/tasks') {\n    getTasks();\n    response.writeHead(200, {'Content-Type': 'application/json'});\n    response.end(JSON.stringify(tasks));\n  } else {\n    _request(response);\n  }\n});",
+  "selector": {
+    "newString": "\n\n// Handle POST /api/tasks\nconst { title } = request.body;\nif (!title || typeof title !== 'string' || title.trim() === '' || title.trim().length > 80) {\n  response.writeHead(400).end();\n} else {\n  response.writeHead(501).end();\n}\n"
+  },
+  "proposal": {
+    "content": "import { createServer as httpServer } from \"node:http\";\n\n// Handle POST /api/tasks\nserver.on('request', (request, response) => {\n  if (request.url === '/api/tasks') {\n    const body = request.body;\n    if (typeof body !== 'object' || body === null || !body.title) {\n      response.writeHead(400).end();\n    } else {\n      const title = body.title.trim();\n      if (title.length === 0 || title.length > 80) {\n        response.writeHead(400).end();\n      } else {\n        response.writeHead(501).end();\n      }\n    }\n  } else {\n    _request(response);\n  }\n});"
+  },
+  "baseHash": "3496d15288b513573b6650871590805e7381bcb81e09b3e51885df6172bb51f0",
+  "contract": {
+    "source": {
+      "file": "server.mjs",
+      "line": 3
+    },
+    "related": {
+      "file": "smoke.test.mjs",
+      "line": 6
+    },
+    "diagnostic": "Immutable caller smoke.test.mjs:6 imports \"createServer\". The current export is at server.mjs:3. The proposed module omits it. Keep or re-export the required binding, or narrow the edit to its implementation. The file was not changed.",
+    "proposalHash": "bd23362118d96c50db53fbaf4a44b16d5075f8be14c0998495bc2c42925d611b"
+  }
+}
