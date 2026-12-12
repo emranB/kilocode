@@ -368,6 +368,7 @@ export const run = Effect.fnUntraced(function* (input: {
       return yield* finish("Checklist blocked. " + detail + ": " + item.check, "error")
     })
   const repairKey = (kind: string) => JSON.stringify(["checklist-" + kind, user.id, state.revision])
+  const scopedBudget = (receipt: string) => repairKey("scoped-write-" + receipt)
   // A scheduled empty reply can refer back exactly one step to its rejected selector.
   // In both paths, reconstruct the read as it stood immediately before that rejection.
   const replay = previous && input.retries.delete(repairKey("empty-proposal-" + previous.info.id))
@@ -453,6 +454,12 @@ export const run = Effect.fnUntraced(function* (input: {
   const fields = fieldHistory(prior)
   const fieldFeedback = () => fields.size ? "Field failures seen this item turn:\n- " + [...fields].join("\n- ") : ""
   let offered = localWrite ? { write: tools.write } : tools
+  const lineTool = model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" ? "edit_lines" : "edit"
+  // Only a parser rejection of the separately authorized mapped write has this budget.
+  const page = retry?.kind === "draft" && retry.stage === "parser" && retry.tool === "write" &&
+    input.retries.has(scopedBudget(retry.id)) && tools.edit?.execute && user.tools?.edit !== false
+    ? observedPage(input.prior, state.root, retry.file) : undefined
+  const narrow = page?.complete && retry?.kind === "draft" && page.receipt === retry.evidence.read && page.sourceHash === retry.base
   if (retry?.kind === "selector") {
     directions.push(correction(retry))
     offered = {
@@ -468,11 +475,19 @@ export const run = Effect.fnUntraced(function* (input: {
     }
   } else if (retry) {
     directions.push(correction(retry), fieldFeedback())
-    const editor = tools[retry.tool]
-    const execute = editor.execute!
+    if (narrow) directions.push(
+      "Work from this authorized saved source. Choose the smallest span that satisfies the current item. " +
+      `Call ${lineTool} with filePath, inclusive startLine and endLine, and your newString, ` +
+      "or edit with filePath, a unique exact oldString copied from this read, and your newString. " +
+      "Use the saved line numbers below. The rejected draft was never applied.\n" +
+      page.text.split("\n").map((text, i) => `${page.start + i} | ${text}`).join("\n"),
+    )
     let used = false
-    offered = {
-      [retry.tool]: {
+    offered = {}
+    for (const name of narrow ? ["edit", retry.tool] : [retry.tool]) {
+      const editor = tools[name]
+      const execute = editor.execute!
+      offered[name] = {
         ...editor,
         execute(args, options) {
           if (used) throw new Error("Only one corrected checklist proposal is permitted.")
@@ -489,6 +504,10 @@ export const run = Effect.fnUntraced(function* (input: {
             if (proposal.restoreChecked !== undefined ||
                 (proposal.expectedSourceHash !== undefined && proposal.expectedSourceHash !== retry.base))
               throw new Error("The correction must use the saved source revision of the rejected proposal.")
+            if (name === "edit" && narrow && proposal.oldString !== undefined &&
+                (typeof proposal.oldString !== "string" || !proposal.oldString ||
+                 !page.text.includes(proposal.oldString.replaceAll("\r\n", "\n"))))
+              throw new Error("Copy a unique exact anchor from the authorized saved source.")
             return execute({ ...proposal, expectedSourceHash: retry.base }, options)
           }
           if (retry.kind === "anchor") {
@@ -502,17 +521,16 @@ export const run = Effect.fnUntraced(function* (input: {
           }
           return execute(args, options)
         },
-      },
+      }
     }
   }
-  if (offered.edit?.execute && item.files.length === 1) {
+  if (!narrow && offered.edit?.execute && item.files.length === 1) {
     const file = path.resolve(state.root, item.files[0])
     const page = (!retry || retry.file === file) && observedPage(input.prior, state.root, file)
     const anchor = page && page.complete && page.text.split("\n").at(-1)
     if (anchor && anchor.trim() && anchor.length <= 320) {
-      const tool = model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" ? "edit_lines" : "edit"
       directions.push("If the objective calls for adding code after the existing file contents, keep the final line " +
-        "from the current read and add your code below it. Example: " + tool + " with " +
+        "from the current read and add your code below it. Example: " + lineTool + " with " +
         JSON.stringify({ filePath: file, startLine: page.end, endLine: page.end, newString: anchor + "\n<your addition>" }) +
         ". Replace <your addition> with your own code.")
     }
@@ -562,7 +580,6 @@ export const run = Effect.fnUntraced(function* (input: {
   if (failed?.type === "tool") {
     const rejection = rejectedProposal(parts, input.prior, state, item)
     // Only one selector and its single-use proposal can schedule a mapped write this turn.
-    const scopedBudget = (receipt: string) => repairKey("scoped-write-" + receipt)
     const budget = localWrite ? scopedBudget(failed.id) : rejection && repairKey(rejection.kind === "draft" ? rejection.stage :
       fieldProgress(retry, rejection) ? "field-progress" : rejection.kind)
     const scoped = rejection?.kind === "selector" && tools.write?.execute && user.tools?.write !== false &&

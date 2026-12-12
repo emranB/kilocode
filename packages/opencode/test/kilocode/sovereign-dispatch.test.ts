@@ -290,6 +290,9 @@ if (!sovereign) {
     { scenario: "scoped range different target", count: 3, reason: "must target the file" },
     { scenario: "scoped range multiple targets", count: 3, reason: "current page covers lines 1-13" },
     { scenario: "scoped syntax accepted", count: 5, reason: "Outstanding public check" },
+    { scenario: "scoped syntax range accepted", count: 5, reason: "Outstanding public check" },
+    { scenario: "scoped syntax anchor denied", count: 5, reason: "failed" },
+    { scenario: "scoped syntax edit equivalent", count: 5, reason: "same rejected file" },
     { scenario: "scoped syntax equivalent", count: 5, reason: "same rejected file" },
     { scenario: "scoped syntax then contract", count: 5, reason: "Immutable caller" },
     { scenario: "scoped syntax denied", count: 5, reason: "failed" },
@@ -514,6 +517,17 @@ if (!sovereign) {
               if (n === count - 2) return { tool_calls: [{ function: { name: "edit_lines",
                 arguments: { ...(staticItem && { filePath }), ...scoped.selector } } }] }
               if (n === count - 1) return { tool_calls: [{ function: { name: "propose_file", arguments: scoped.proposal } }] }
+              if (scenario === "scoped syntax range accepted") {
+                const row = files[file].split("\n")[4]
+                return { tool_calls: [{ function: { name: "edit_lines", arguments: { filePath, startLine: 5, endLine: 5,
+                  newString: row.replace("writeHead(501)", "writeHead(404)") } } }] }
+              }
+              if (scenario === "scoped syntax anchor denied" || scenario === "scoped syntax edit equivalent") {
+                const edit = scenario.endsWith("equivalent")
+                  ? { oldString: staticFixture.source, newString: staticFixture.proposal.content }
+                  : { oldString: "writeHead(501)", newString: "writeHead(404)" }
+                return { tool_calls: [{ function: { name: "edit", arguments: { filePath, ...edit } } }] }
+              }
               const content = accepted || scenario.endsWith(" denied") ? files[file].replace("writeHead(501)", "writeHead(404)")
                 : scenario.endsWith("then contract") ? files[file].replace("export function createServer", "function createServer")
                 : scoped.proposal.content + (scenario.endsWith("second failure") ? "\n// distinct" : "")
@@ -612,7 +626,9 @@ if (!sovereign) {
           }), "Missing checklist " + kind))
         const authorize = async (answer = "Authorize this target") => {
           const question = await pending("question")
-          if ((scoped && calls.length >= count - 1) || (selector && calls.length === 4)) expect(question.questions[0].question).toContain("Authorize write")
+          if ((scoped && calls.length >= count - 1) || (selector && calls.length === 4)) expect(question.questions[0].question).toContain(
+            calls.length === count && ["scoped syntax range accepted", "scoped syntax anchor denied", "scoped syntax edit equivalent"].includes(scenario)
+              ? "Authorize edit" : "Authorize write")
           if (fields || (selector && !omitted)) expect(calls).toHaveLength(4)
           expect(question.questions[0].question).toContain(path.join(box.path, file))
           if (range) expect(question.questions[0].question).toContain(calls.length >= proposalAt ? "Authorize write" : "Authorize edit")
@@ -644,11 +660,13 @@ if (!sovereign) {
         if ((additive && !accepted) || objective || (syntax && scenario !== "syntax different file")) await authorize()
         if (scenario === "anchor range denied") await authorize("Deny")
         if ((accepted && !syntax) || scenario === "anchor stale read") await authorize()
-        const denyDiff = scenario === "scoped empty denied" || scenario === "scoped range denied" || scenario === "syntax denied" || scenario.endsWith("contract denied") || scenario === "scoped syntax denied"
+        const denyDiff = scenario === "scoped empty denied" || scenario === "scoped range denied" || scenario === "syntax denied" || scenario.endsWith("contract denied") || scenario === "scoped syntax denied" || scenario === "scoped syntax anchor denied"
         if (((anchor || recorded) && accepted) || denyDiff) {
           const diff = await pending("permission")
           expect(diff.permission).toBe("edit")
           if (additive) expect(diff.metadata.observedRange).toMatchObject({ startLine: 5, endLine: 5, oldString: "}" })
+          if (scenario === "scoped syntax range accepted")
+            expect(diff.metadata.observedRange).toMatchObject({ startLine: 5, endLine: 5, oldString: staticFixture.source.split("\n")[4] })
           if (contract || range) expect(diff.metadata.diff).toContain("writeHead(404)")
           if (fields) {
             expect(diff.metadata.observedRange).toMatchObject({ startLine: 16, endLine: 16, oldString: "      // Read and return tasks array" })
@@ -777,6 +795,7 @@ if (!sovereign) {
             expect(prompt).toContain(diagnostic)
             if (staticItem) {
               expect(calls[2].at(-1)?.content).toContain("(62:61)")
+              expect(prompt).toContain("5 | " + staticFixture.source.split("\n")[4])
               expect(prompt).toContain(JSON.stringify(staticFixture.excerpt))
               expect(prompt).toContain(staticFixture.proposalHash)
             } else {
@@ -800,7 +819,7 @@ if (!sovereign) {
           }
           expect(prompt).toContain(scoped?.baseHash ?? anchorFixture.baseHash)
           expect(prompt).toContain(Checklist.instruction(item))
-          expect(catalogs[count - 1].sort()).toEqual(scoped ? ["write"] : ["edit", "edit_lines"])
+          expect(catalogs[count - 1].sort()).toEqual(staticItem ? ["edit", "edit_lines", "write"] : scoped ? ["write"] : ["edit", "edit_lines"])
           expect(await Bun.file(path.join(box.path, file)).text()).toBe(accepted ? files[file].replace("writeHead(501)", "writeHead(404)") : files[file])
           const state = await Checklist.load(id)
           expect(state?.reason).toContain(reason)
