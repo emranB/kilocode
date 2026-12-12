@@ -191,6 +191,9 @@ export const run = Effect.fnUntraced(function* (input: {
   const changed =
     item.files.length === 1 &&
     previous?.parts.some((p) => p.type === "tool" && p.state.status === "completed" && p.state.metadata.committedWrite)
+  // A later edit reopened this item's passing check. Recheck the current tree
+  // through the same scoped bash tool before asking for another source change.
+  const recheck = !previous && item.receipt && item.attempt?.part === item.receipt.partID
   const history = yield* MessageV2.toModelMessagesEffect(prior, model)
   const instruction = Checklist.instruction(item)
   if (
@@ -221,7 +224,7 @@ export const run = Effect.fnUntraced(function* (input: {
       },
       ...history,
     ],
-    localBuild: changed && tools.bash ? { id: ulid(), input: { command: item.check, workdir: state.root } } : undefined,
+    localBuild: (recheck || changed) && tools.bash ? { id: ulid(), input: { command: item.check, workdir: state.root } } : undefined,
   })
   const parts = yield* MessageV2.parts(messageID)
   if (MessageV2.AbortedError.isInstance(handle.message.error))

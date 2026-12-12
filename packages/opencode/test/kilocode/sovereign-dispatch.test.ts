@@ -237,6 +237,7 @@ if (!sovereign) {
   )
 
   test.each([
+    { scenario: "reopened check", count: 0, reason: "Checklist blocked" },
     { scenario: "repeated stop", count: 4, reason: "without new tool evidence" },
     { scenario: "repeated read", count: 5, reason: "without new tool evidence" },
     { scenario: "step limit", count: 3, reason: "step limit" },
@@ -297,6 +298,12 @@ if (!sovereign) {
         items: Checklist.parseChecklist(plan, box.path, "plan.md").map((i, n) => ({
           ...i,
           status: n ? "planned" : "current",
+          ...(!n && scenario === "reopened check" && {
+            attempt: { part: "prt_old", call: "prior", turn: "old", exit: 0 },
+            receipt: { partID: PartID.make("prt_old"), messageID: MessageID.ascending(), sessionID: id,
+              workdir: box.path, command: item.check, sha256: sha(""), snapshot: "old-tree",
+              call: "prior", turn: "old", exit: 0, outputPath: "old-output", outputBytes: 0 },
+          }),
         })),
       })
       const original = globalThis.fetch
@@ -327,11 +334,29 @@ if (!sovereign) {
         { preconnect: original.preconnect },
       )
       try {
-        const reply = await request("/session/" + id + "/message", {
+        const turn = request("/session/" + id + "/message", {
           agent: "code",
           parts: [{ type: "text", text: "Continue checklist" }],
         })
+        if (scenario === "reopened check") {
+          const pending = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
+            const res = await Server.Default().app.request("/permission", { headers: { "x-kilo-directory": box.path } })
+            return (await res.json()).find((r: { sessionID: string }) => r.sessionID === id)
+          }), "Missing recheck permission"))
+          expect(pending.patterns).toEqual([item.check])
+          await request("/permission/" + pending.id + "/reply", { reply: "reject" })
+        }
+        const reply = await turn
         expect(calls).toHaveLength(count)
+        if (scenario === "reopened check") {
+          const state = await Checklist.load(id)
+          expect(reply.parts).toContainEqual(expect.objectContaining({
+            tool: "bash", state: expect.objectContaining({ input: expect.objectContaining({ command: item.check }) }),
+          }))
+          expect(state?.status).toBe("blocked") // No snapshot in this control.
+          expect(state?.items[0].receipt?.turn).toBe("old")
+          return
+        }
         expect(calls[2].filter((m) => m.role === "tool").map((m) => m.content)).toEqual([
           expect.stringContaining(files["value.js"]),
           expect.stringContaining(files["contract.md"]),
