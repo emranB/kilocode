@@ -10,6 +10,7 @@ import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { Instance } from "@/kilocode/instance"
 import contractFixture from "./fixtures/checklist-contract.json"
 import scopedFixture from "./fixtures/checklist-scoped-contract.json"
+import staticFixture from "./fixtures/checklist-scoped-syntax.json"
 import syntaxFixture from "./fixtures/checklist-syntax.json"
 import anchorFixture from "./fixtures/checklist-replace-all.json"
 import objectiveFixture from "./fixtures/checklist-objective.json"
@@ -268,6 +269,11 @@ if (!sovereign) {
     { scenario: "current objective after reads and duplicate draft", count: 3, reason: "same rejected file" },
     { scenario: "additive edit repeats invalid range", count: 4, reason: "Unexpected token (13:0)" },
     { scenario: "additive edit after syntax rejection", count: 4, reason: "Outstanding public check" },
+    { scenario: "scoped syntax accepted", count: 5, reason: "Outstanding public check" },
+    { scenario: "scoped syntax equivalent", count: 5, reason: "same rejected file" },
+    { scenario: "scoped syntax then contract", count: 5, reason: "Immutable caller" },
+    { scenario: "scoped syntax denied", count: 5, reason: "failed" },
+    { scenario: "scoped syntax different target", count: 5, reason: "must target the file" },
     { scenario: "scoped contract accepted", count: 4, reason: "Outstanding public check" },
     { scenario: "scoped contract denied", count: 4, reason: "failed" },
     { scenario: "scoped contract equivalent", count: 4, reason: "same rejected file" },
@@ -300,7 +306,8 @@ if (!sovereign) {
       const correction = scenario.startsWith("edit correction")
       const anchor = scenario.startsWith("anchor ")
       const direct = scenario === "anchor range accepted"
-      const scoped = scenario.startsWith("scoped contract ")
+      const staticItem = scenario.startsWith("scoped syntax ")
+      const scoped = staticItem ? staticFixture : scenario.startsWith("scoped contract ") ? scopedFixture : undefined
       const contract = scoped || scenario.startsWith("contract ")
       const syntax = scenario.startsWith("syntax ")
       const fields = scenario === "missing fields then checked lines"
@@ -313,12 +320,12 @@ if (!sovereign) {
       const additive = scenario.startsWith("additive edit ")
       const recorded = additive || contract || syntax || fields || replaceAll || objective || selector
       const saved = fields ? fieldFixture : syntaxFixture
-      const accepted = scenario === "additive edit after syntax rejection" || scenario.endsWith("contract accepted") || (selector && count === 4 && !malformed) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
+      const accepted = scenario === "additive edit after syntax rejection" || (scoped && scenario.endsWith(" accepted")) || scenario === "contract accepted" || (selector && count === 4 && !malformed) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
       const model = handoff || correction || anchor || recorded ? "nemotron-nano:9b-v2-q4_K_M" : small
       const plan = scenario === "selector ambiguous target" ? selectorFixture.plan.replace("Files: `server.mjs`", "Files: `server.mjs`, `other.js`") :
         additive ? objectiveFixture.plan.replace(/- \[ \] .*/, "- [ ] Add a standalone direct-execution entry point after the existing createServer({ file }) factory. " +
           "When run directly, start the server using PORT and TASKS_FILE. Leave the factory body unchanged for the later API item and keep imports listener-free.") :
-        scoped ? scopedFixture.plan : contract ? contractFixture.plan : selector ? selectorFixture.plan : objective ? objectiveFixture.plan : replaceAll ? anchorFixture.plan : recorded ? saved.plan :
+        scoped ? scoped.plan : contract ? contractFixture.plan : selector ? selectorFixture.plan : objective ? objectiveFixture.plan : replaceAll ? anchorFixture.plan : recorded ? saved.plan :
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
         "\n- [ ] Inspect the display\n  Files: `display.js`\n  Check: `node check.js`"
       const items = Checklist.parseChecklist(plan, process.cwd(), "plan.md")
@@ -347,7 +354,7 @@ if (!sovereign) {
       const files = {
         "plan.md": plan,
         "sovereign.verify.json": manifest,
-        [file]: scoped ? scopedFixture.source : additive || contract || replaceAll || objective || selector ? anchorFixture.source : recorded ? saved.source : "export default 0",
+        [file]: scoped ? scoped.source : additive || contract || replaceAll || objective || selector ? anchorFixture.source : recorded ? saved.source : "export default 0",
         [item.read[0]]: recorded ? syntaxFixture.reference : "Export one." + (handoff ? "\nDetail.".repeat(39) + "\nBeyond first page." : ""),
       }
       if (contract) files["smoke.test.mjs"] = contractFixture.caller
@@ -442,11 +449,16 @@ if (!sovereign) {
               return { tool_calls: [{ function: proposal }] }
             }
             if (scoped) {
-              if (n === 2) return { tool_calls: [{ function: { name: "edit_lines", arguments: scopedFixture.selector } }] }
-              if (n === 3) return { tool_calls: [{ function: { name: "propose_file", arguments: scopedFixture.proposal } }] }
-              const content = accepted || scenario === "scoped contract denied" ? files[file].replace("writeHead(501)", "writeHead(404)")
-                : scopedFixture.proposal.content + (scenario.endsWith("second failure") ? "\n// distinct" : "")
-              return { tool_calls: [{ function: { name: "write", arguments: { filePath: path.join(box.path, file), content } } }] }
+              const filePath = path.join(box.path, file)
+              if (staticItem && n === 2) return { tool_calls: [{ function: { name: "edit_lines", arguments: { filePath, ...staticFixture.edit } } }] }
+              if (n === count - 2) return { tool_calls: [{ function: { name: "edit_lines",
+                arguments: { ...(staticItem && { filePath }), ...scoped.selector } } }] }
+              if (n === count - 1) return { tool_calls: [{ function: { name: "propose_file", arguments: scoped.proposal } }] }
+              const content = accepted || scenario.endsWith(" denied") ? files[file].replace("writeHead(501)", "writeHead(404)")
+                : scenario.endsWith("then contract") ? files[file].replace("export function createServer", "function createServer")
+                : scoped.proposal.content + (scenario.endsWith("second failure") ? "\n// distinct" : "")
+              return { tool_calls: [{ function: { name: "write",
+                arguments: { filePath: scenario.endsWith("different target") ? item.read[0] : filePath, content } } }] }
             }
             if (contract) {
               const filePath = path.join(box.path, file)
@@ -540,7 +552,7 @@ if (!sovereign) {
           }), "Missing checklist " + kind))
         const authorize = async (answer = "Authorize this target") => {
           const question = await pending("question")
-          if (scoped || (selector && calls.length === 4)) expect(question.questions[0].question).toContain("Authorize write")
+          if ((scoped && calls.length >= count - 1) || (selector && calls.length === 4)) expect(question.questions[0].question).toContain("Authorize write")
           if (fields || (selector && !omitted)) expect(calls).toHaveLength(4)
           expect(question.questions[0].question).toContain(path.join(box.path, file))
           const expected = scenario === "anchor stale read" && calls.length === 4 ? "export default 2"
@@ -549,8 +561,9 @@ if (!sovereign) {
           await request("/question/" + question.id + "/reply", { answers: [[answer]] })
         }
         if (scoped) {
+          if (staticItem) await authorize()
           await authorize()
-          if (!accepted) await authorize()
+          if (!accepted && !scenario.endsWith("different target")) await authorize()
         } else if (contract) {
           await authorize()
           await authorize()
@@ -560,7 +573,7 @@ if (!sovereign) {
         if ((additive && !accepted) || objective || (syntax && scenario !== "syntax different file")) await authorize()
         if (scenario === "anchor range denied") await authorize("Deny")
         if ((accepted && !syntax) || scenario === "anchor stale read") await authorize()
-        const denyDiff = scenario === "syntax denied" || scenario.endsWith("contract denied")
+        const denyDiff = scenario === "syntax denied" || scenario.endsWith("contract denied") || scenario === "scoped syntax denied"
         if (((anchor || recorded) && accepted) || denyDiff) {
           const diff = await pending("permission")
           expect(diff.permission).toBe("edit")
@@ -632,30 +645,39 @@ if (!sovereign) {
           return
         }
         if (contract) {
+          const prompt = calls[count - 1].at(-1)?.content
           if (scoped) {
-            expect(catalogs[2]).toEqual(["propose_file"])
-            expect(calls[2].at(-1)?.content).toContain("Missing required filePath, startLine, endLine")
-          } else expect(calls[2].at(-1)?.content).toContain("Unexpected reserved word 'await'. (17:17)")
-          const prompt = calls[3].at(-1)?.content
-          if (scoped) {
-            expect(prompt).toContain(scopedFixture.contract.diagnostic)
-            expect(prompt).toContain(JSON.stringify(scopedFixture.contract.source))
-            expect(prompt).toContain(JSON.stringify(scopedFixture.contract.related))
+            expect(catalogs[count - 2]).toEqual(["propose_file"])
+            expect(calls[count - 2].at(-1)?.content).toContain(staticItem ? "Missing required startLine." : "Missing required filePath, startLine, endLine")
+            const target = path.join(box.path, file)
+            const diagnostic = staticItem ? `Proposed change would break JavaScript in ${target}: ${staticFixture.diagnostic}` : scopedFixture.contract.diagnostic
+            expect(prompt).toContain(diagnostic)
+            if (staticItem) {
+              expect(calls[2].at(-1)?.content).toContain("(62:61)")
+              expect(prompt).toContain(JSON.stringify(staticFixture.excerpt))
+              expect(prompt).toContain(staticFixture.proposalHash)
+            } else {
+              expect(prompt).toContain(JSON.stringify(scopedFixture.contract.source))
+              expect(prompt).toContain(JSON.stringify(scopedFixture.contract.related))
+              expect(prompt).toContain(scopedFixture.contract.proposalHash)
+            }
             const messages = await Server.Default().app.request("/session/" + id + "/message", { headers: { "x-kilo-directory": box.path } })
             const parts = (await messages.json() as MessageV2.WithParts[]).flatMap(row => row.parts)
-            const target = path.join(box.path, file)
             const read = parts.find(p => p.type === "tool" && p.tool === "read" && p.state.input.filePath === target)
             const failed = parts.find(p => p.type === "tool" && p.tool === "write")
-            expect(failed).toMatchObject({ state: { status: "error", error: scopedFixture.contract.diagnostic,
-              input: { filePath: target, expectedSourceHash: scopedFixture.baseHash, content: scopedFixture.proposal.content } } })
-            expect(read).toMatchObject({ state: { status: "completed", metadata: { display: { sourceHash: scopedFixture.baseHash } } } })
+            expect(failed).toMatchObject({ state: { status: "error", error: diagnostic,
+              input: { filePath: target, expectedSourceHash: scoped.baseHash, content: scoped.proposal.content } } })
+            expect(read).toMatchObject({ state: { status: "completed", metadata: { display: { sourceHash: scoped.baseHash } } } })
             expect(prompt).toContain('"receipt":"' + failed!.id + '"')
             expect(prompt).toContain('"read":"' + read!.id + '"')
-          } else expect(prompt).toContain('Immutable caller smoke.test.mjs:6 imports "createServer". The current export is at server.mjs:3.')
-          expect(prompt).toContain(scoped ? scopedFixture.baseHash : anchorFixture.baseHash)
-          expect(prompt).toContain(scoped ? scopedFixture.contract.proposalHash : contractFixture.proposalHash)
+          } else {
+            expect(calls[2].at(-1)?.content).toContain("Unexpected reserved word 'await'. (17:17)")
+            expect(prompt).toContain('Immutable caller smoke.test.mjs:6 imports "createServer". The current export is at server.mjs:3.')
+            expect(prompt).toContain(contractFixture.proposalHash)
+          }
+          expect(prompt).toContain(scoped?.baseHash ?? anchorFixture.baseHash)
           expect(prompt).toContain(Checklist.instruction(item))
-          expect(catalogs[3].sort()).toEqual(scoped ? ["write"] : ["edit", "edit_lines"])
+          expect(catalogs[count - 1].sort()).toEqual(scoped ? ["write"] : ["edit", "edit_lines"])
           expect(await Bun.file(path.join(box.path, file)).text()).toBe(accepted ? files[file].replace("writeHead(501)", "writeHead(404)") : files[file])
           const state = await Checklist.load(id)
           expect(state?.reason).toContain(reason)

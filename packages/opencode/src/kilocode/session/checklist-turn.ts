@@ -530,23 +530,27 @@ export const run = Effect.fnUntraced(function* (input: {
   const failed = latestFailure(parts)
   if (failed?.type === "tool") {
     const rejection = rejectedProposal(parts, input.prior, state, item)
-    const budget = rejection && repairKey(rejection.kind === "draft" ? rejection.stage :
+    // Only one selector and its single-use proposal can schedule a mapped write this turn.
+    const scopedBudget = (receipt: string) => repairKey("scoped-write-" + receipt)
+    const budget = localWrite ? scopedBudget(failed.id) : rejection && repairKey(rejection.kind === "draft" ? rejection.stage :
       fieldProgress(retry, rejection) ? "field-progress" : rejection.kind)
     const scoped = rejection?.kind === "selector" && tools.write?.execute && user.tools?.write !== false &&
       (!retry || (retry.file === rejection.file && (retry.kind === "draft" ? retry.base === rejection.page.sourceHash :
         retry.page?.receipt === rejection.page.receipt)))
     // A distinct draft that passed syntax can expose a verified structural contract.
     // Spend its single repair on the same base, even after the parser retry was used.
-    const progress = retry?.kind === "draft" && retry.stage === "parser" &&
+    const progress = retry?.kind === "draft" && retry.stage === "parser" && !input.retries.has(scopedBudget(retry.id)) &&
       rejection?.kind === "draft" && rejection.stage === "contract" &&
       rejection.file === retry.file && rejection.base === retry.base &&
       rejection.evidence.proposalHash !== retry.evidence.proposalHash
-    // A scoped write can spend the same contract budget, but only for its own receipt and authorized read.
-    const derivedContract = localWrite && rejection?.kind === "draft" && rejection.stage === "contract" &&
+    // The selector can follow an earlier parser retry. Allow one correction of the mapped write
+    // across both rejection stages, bound to its own call, postimage and authorized read.
+    const derived = localWrite && rejection?.kind === "draft" &&
+      failed.state.status === "error" && failed.state.metadata?.rejectedDraft?.text === localWrite.input.content &&
       rejection.tool === "write" && rejection.callID === localWrite.id && rejection.file === localWrite.input.filePath &&
       rejection.base === localWrite.input.expectedSourceHash && submitted?.type === "tool" &&
       submitted.state.status === "completed" && rejection.evidence.read === submitted.state.metadata.read
-    if ((!localWrite || derivedContract) && retry?.kind !== "selector" && !input.last && result === "continue" && !handle.message.error &&
+    if ((!localWrite || derived) && retry?.kind !== "selector" && !input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
         rejection && (rejection.kind === "selector" ? scoped :
           (retry?.kind !== "draft" || progress) && (retry?.kind !== "anchor" || rejection.kind === "draft")) &&
