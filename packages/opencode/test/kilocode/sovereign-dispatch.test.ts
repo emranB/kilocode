@@ -785,11 +785,14 @@ if (!sovereign) {
     "repair malformed revision", "unchanged malformed revision", "denied malformed revision", "stale malformed revision",
     "stop during malformed revision", "invalid malformed revision", "repair assigned path", "repeat assigned path",
     "repair narrated reads", "repeat narrated reads",
+    "recover draft hash", "repeat draft hash", "changed draft hash", "unsaved draft hash",
   ] as const)(
     "native Plan replay: %s",
     async (scenario) => {
       const name = "plans/design.md"
       const content = "# Verified checklist\n- [ ] Validate the output\n  Files: `output.js`\n  Check: `node check.js`"
+      const hashReplay = scenario.endsWith("draft hash")
+      const initialDraft = scenario === "changed draft hash" ? "# Earlier draft" : ""
       const narrated = scenario.endsWith("narrated reads")
       const trace = "[runs read on README.md]\n[runs read on browser.smoke.cjs]\n[runs read on smoke.test.mjs]\n[runs read on sovereign.verify.json]"
       const publicTask = "Read the public requirements and checks in `README.md`, `browser.smoke.cjs`, `smoke.test.mjs`, `sovereign.verify.json`. "
@@ -804,7 +807,7 @@ if (!sovereign) {
         "*": "deny",
         read: "allow",
         edit: { [name]: "allow" },
-        plan_exit: scenario === "unsaved document" || malformed || pathReplay || narrated ? { [name]: "allow" as const } : "allow",
+        plan_exit: scenario === "unsaved document" || malformed || pathReplay || narrated || hashReplay ? { [name]: "allow" as const } : "allow",
       } as const
       await using box = await tmpdir({
         git: true,
@@ -815,7 +818,7 @@ if (!sovereign) {
           enabled_providers: ["ollama"],
           permission,
           agent: { plan: { permission, steps: scenario === "step limit" ? 2 : scenario === "unsaved document" || malformed ? 9 : 6 } },
-          immutable_inputs: { "sovereign.verify.json": sha(manifest), ...(narrated ? { "README.md": sha(publicTask) } : {}) },
+          immutable_inputs: { "sovereign.verify.json": sha(manifest), ...(narrated || hashReplay ? { "README.md": sha(publicTask) } : {}) },
           provider: {
             ollama: {
               npm: "@ai-sdk/openai-compatible",
@@ -830,7 +833,8 @@ if (!sovereign) {
       const file = path.join(box.path, name)
       if (malformed) await writeFile(file, content)
       if (pathReplay || narrated) await writeFile(file, "")
-      if (narrated) await writeFile(path.join(box.path, "README.md"), publicTask)
+      if (hashReplay) await writeFile(file, initialDraft)
+      if (narrated || hashReplay) await writeFile(path.join(box.path, "README.md"), publicTask)
       const pending = ["empty after failed submission", "repeated empty", "step limit"].includes(scenario)
       const opening = ["text before save", "unchanged evidence", "stop before save"].includes(scenario)
       const saveStep = scenario === "text before save" ? 4 : opening ? 2 : 1
@@ -847,7 +851,27 @@ if (!sovereign) {
           let message: object = { content: "Session title" }
           if (body.tools?.length) {
             calls++
-            if (narrated) {
+            if (hashReplay) {
+              const read = (filePath: string) => ({ function: { name: "read", arguments: { filePath } } })
+              const withHash = (expectedSourceHash: string) => ({ function: { name: "write", arguments: { filePath: file, expectedSourceHash, content } } })
+              if (calls === 1) message = { tool_calls: [read("README.md")] }
+              if (calls === 2) message = { tool_calls: scenario === "unsaved draft hash"
+                ? [read(file), submit(file)] : [withHash(sha(publicTask))] }
+              if (calls === 3) {
+                expect(body.tools.map((t: { function: { name: string } }) => t.function.name)).toEqual(["write"])
+                const cue = body.messages.at(-1).content
+                expect(cue).toContain("No native save succeeded")
+                expect(cue).toContain("reference files")
+                expect(cue).toContain(JSON.stringify({ filePath: file, expectedSourceHash: sha(initialDraft), content: "Complete Markdown plan" }))
+                expect(await Bun.file(file).text()).toBe(initialDraft)
+                if (scenario === "changed draft hash") await writeFile(file, "# Concurrent change")
+                message = { tool_calls: [withHash(scenario === "repeat draft hash" ? sha(publicTask) : sha(initialDraft))] }
+              }
+              if (calls === 4) {
+                expect(body.messages.at(-1).content).toContain("Submit the saved plan")
+                message = { tool_calls: [submit(file)] }
+              }
+            } else if (narrated) {
               expect(body.model).toBe(small)
               if (calls === 2) {
                 expect(body.messages.filter((m: { role: string }) => m.role === "tool")).toHaveLength(1)
@@ -987,6 +1011,33 @@ if (!sovereign) {
           }
         }
         try {
+          if (hashReplay) {
+            const writes = scenario === "unsaved draft hash" || scenario === "repeat draft hash" ? 1 : 2
+            for (let n = 0; n < writes; n++) {
+              const auth = await question()
+              expect(auth.questions[0].question).toBe("Authorize write on " + file + " for this call?")
+              await request("/question/" + auth.id + "/reply", { answers: [["Authorize this target"]] })
+            }
+            const saved = scenario === "recover draft hash" || scenario === "unsaved draft hash"
+            if (saved) {
+              const review = await question()
+              expect(review.questions[0].question).toContain(name + " (" + sha(content) + ")")
+              await request("/question/" + review.id + "/reject", {})
+            }
+            const answer = await turn
+            expect(answer.info.error).toBeUndefined()
+            expect(calls).toBe(saved ? 4 : 3)
+            const rows: MessageV2.WithParts[] = await request(url + "/message")
+            const receipts = rows.flatMap(row => row.parts).filter(p => p.type === "tool")
+            expect(receipts.filter(p => p.tool === "read").map(p => p.state.input.filePath)).toEqual(["README.md", file])
+            const commits = receipts.filter(p => p.tool === "write" && p.state.status === "completed")
+            expect(commits).toHaveLength(saved ? 1 : 0)
+            if (saved) expect(commits[0].state).toMatchObject({ input: { filePath: file, expectedSourceHash: sha(initialDraft) },
+              metadata: { committedWrite: { before: sha(initialDraft), after: sha(content) } } })
+            expect(await Bun.file(file).text()).toBe(saved ? content : scenario === "changed draft hash" ? "# Concurrent change" : initialDraft)
+            expect(await request("/question")).toEqual([])
+            return
+          }
           if (scenario === "repeat narrated reads") {
             const answer = await turn
             expect(calls).toBe(2)

@@ -561,7 +561,8 @@ export namespace KiloSessionPrompt {
   }
 
   export function assignedWriteExample(filePath: string) {
-    return "Use these native write arguments. Keep filePath exactly as shown and replace content with the complete plan.\n" +
+    return "Use these native write arguments. Keep filePath exactly as shown and replace content with the complete plan. " +
+      "Each reference SHA-256 belongs to its own file. Omit expectedSourceHash unless you have the SHA-256 from a read of this exact draft.\n" +
       JSON.stringify({ filePath, content: "Complete Markdown plan" })
   }
 

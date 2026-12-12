@@ -97,7 +97,7 @@ export function deletesBeyondReplacement(selected: readonly string[], replacemen
 }
 
 const changedAfterRead = "The file changed after the authorized read. Read the current file before preparing another edit."
-const staleSuppliedRevision = "The supplied expectedSourceHash does not match this file. Read the current file to obtain its revision, then retry using that read."
+export const staleSuppliedRevision = "The supplied expectedSourceHash does not match this file. Read the current file to obtain its revision, then retry using that read."
 const differsFromRead = (hash: string) => "The supplied expectedSourceHash differs from the authorized read (" + hash +
   "). Prepare a new edit from the read only if that revision meets the user's requirements."
 

@@ -10,6 +10,7 @@ import { declinesWorkspaceTools, namedWorkspaceFiles, turnEvidence } from "../se
 import { openReadable, protectedName, relative } from "./filesystem"
 
 import { ChecklistFormatError, heading, parseChecklist, type Item } from "./checklist"
+import { staleSuppliedRevision } from "./observed-lines"
 import { registeredParentChecks } from "./edit-build"
 
 const missingWrite = "Save the submitted plan with an authorized Plan write first"
@@ -155,6 +156,51 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
       `and ${location} in filePath. ` +
       "After the write succeeds, call plan_exit with that same path."
   return { key, phase: saved ? "submit" : "inspect", direction: direction + " If a material decision is missing, ask the user directly." }
+}
+
+// Only native receipts from this Plan turn can supply the draft precondition.
+export function unsavedDraftRevision(messages: MessageV2.WithParts[], user: MessageV2.User, root: string, file: string) {
+  const parts = planParts(messages, user).filter(p => p.type === "tool")
+  let base: string | undefined
+  let missing = false
+  let stale = false
+  for (const { tool, state } of parts.reverse()) {
+    if ((state.status !== "completed" && state.status !== "error") || state.metadata?.permissionDecision) return
+    const target = tool === "plan_exit" ? state.input.path : state.input.filePath
+    const assigned = typeof target === "string" && path.resolve(root, target) === file
+    if (tool === "read" && state.status === "completed") {
+      if (assigned && !stale && !base) {
+        const display = state.metadata.display
+        if (display?.type !== "file" || display.path !== file ||
+            typeof display.sourceHash !== "string" || !/^[a-f0-9]{64}$/.test(display.sourceHash)) return
+        base = display.sourceHash
+      }
+    } else if (assigned && tool === "plan_exit" && state.status === "error" && state.error === missingWrite) {
+      missing = true
+    } else if (assigned && tool === "write" && state.status === "error" && state.error === staleSuppliedRevision) {
+      stale = true
+    } else return // Preserve saves, denials, dismissed decisions and unrelated failures.
+  }
+  if (stale || (missing && base)) return { base }
+}
+
+export function observedDraftProposal(write: AITool, filePath: string, base: string) {
+  const schema = z.strictObject({ filePath: z.literal(filePath), expectedSourceHash: z.literal(base), content: z.string() })
+  let used = false
+  const tool: AITool = {
+    description: "Save the complete Markdown plan against the assigned draft's observed SHA-256.",
+    inputSchema: schema,
+    execute(args, options) {
+      if (used) throw new Error("Only one draft write can be proposed.")
+      used = true
+      return write.execute!(schema.parse(args), options)
+    },
+  }
+  const direction = "No native save succeeded. The authorized read of the assigned draft supplied the expectedSourceHash below. " +
+    "Other hashes identify reference files such as README.md. Call native write now with these exact arguments, " +
+    "replacing content with your complete Markdown plan.\n" +
+    JSON.stringify({ filePath, expectedSourceHash: base, content: "Complete Markdown plan" })
+  return { base, direction, key: filePath, tool }
 }
 
 // Confirm the parser still rejects the authorized bytes before offering a rewrite.

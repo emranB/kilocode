@@ -9,7 +9,7 @@ import { repairDrafts, rejectedFragments, syntaxRepairContent, syntaxRepairSchem
 import { parentAssertion } from "@/kilocode/sovereign/parent-assertion"
 import { checkFault } from "@/kilocode/sovereign/check-context"
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
-import { draftWrite, pendingPlan, planReadTrace } from "@/kilocode/sovereign/plan" // kilocode_change
+import { draftWrite, observedDraftProposal, pendingPlan, planReadTrace, unsavedDraftRevision } from "@/kilocode/sovereign/plan" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
@@ -3051,27 +3051,45 @@ export const layer = Layer.effect(
           const draftContinuation = allowedParentChecks && (directFailure || lastTool?.state.input.privateDraft?.edits) && !request && !ownedStop && !localBuild && !rewrite
             ? privateDraftContinuation(lastTool, ctx.directory, selectedDraft?.privateRepair, tools.background_process, turnTools.at(-2)) : undefined
           const staleAnchor = pending && turnTools.some(p => p.id === pending.failureReceipt && p.state.status === "error" && p.state.metadata?.rejectedAnchor)
-          // kilocode_change start - a native grammar rejection gets one exact-target rewrite before review
+          // kilocode_change start - bind one native Plan write to the assigned revision
           const malformed = lastTool?.tool === "plan_exit" && lastTool.state.status === "error" && lastTool.state.metadata?.checklistFormat
-          if (sovereign && assigned && malformed?.file === assigned && tools.write?.execute && tools.plan_exit) {
-            const draft = pendingPlan(msgs, lastUser, "", assigned)
-            const base = draft?.base
-            if (base && base === malformed.sha256) {
+          if (sovereign && assigned && tools.write?.execute && tools.plan_exit) {
+            const unsaved = unsavedDraftRevision(msgs, lastUser, ctx.directory, assigned)
+            if (unsaved && !unsaved.base) {
               if (KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
-              const phase = lastUser.id + ":format"
+              if (isLastStep || !tools.read || !canReadDeclaration(assigned))
+                return yield* stopRevision("Unable to read the assigned draft for a fresh write.")
+              yield* handle.process({
+                user: { ...lastUser, model: selection }, agent, model, sessionID,
+                permission: KiloSessionPrompt.guardPermissions({ agent, session }),
+                system: [], messages: [], tools: { read: tools.read }, localRead: { id: ulid(), input: { filePath: assigned } },
+              })
+              if (handle.message.error || KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
+              const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+              if (!unsavedDraftRevision([...msgs, { info: handle.message, parts }], lastUser, ctx.directory, assigned)?.base)
+                return yield* stopRevision("Unable to read the assigned draft for a fresh write.")
+              return "continue" as const
+            }
+            const proposal = unsaved?.base ? observedDraftProposal(tools.write, assigned, unsaved.base) : undefined
+            const format = malformed?.file === assigned ? pendingPlan(msgs, lastUser, "", assigned) : undefined
+            const draft = proposal ?? (format?.base === malformed?.sha256 ? format : undefined)
+            const base = draft?.base
+            if (base) {
+              if (KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
+              const phase = lastUser.id + (proposal ? ":draft-revision" : ":format")
               const retries = planRetries.get(phase) ?? new Set<string>()
-              if (isLastStep || retries.size >= 3 || retries.has(draft.key))
+              if (isLastStep || retries.size >= 3 || retries.has(draft.key) || !canReadDeclaration(assigned))
                 return yield* stopRevision("Planning stopped before the plan was submitted for review.")
-              const write = canReadDeclaration(assigned) && (yield* Effect.promise(() => draftWrite(tools.write, ctx.directory, assigned, base)))
+              const write = proposal?.tool ?? (yield* Effect.promise(() => draftWrite(tools.write, ctx.directory, assigned, base)))
               if (!write)
                 return yield* stopRevision("The assigned draft differs from the rejected revision. Planning stopped.")
               retries.add(draft.key)
               planRetries.set(phase, retries)
+              const direction = proposal ? proposal.direction : draft.direction + "\n" + KiloSessionPrompt.assignedWriteExample(assigned)
               const result = yield* handle.process({
                 user: { ...lastUser, model: selection }, agent, model, sessionID,
                 permission: KiloSessionPrompt.guardPermissions({ agent, session }),
-                system, messages: [...modelMsgs, { role: "user", content: draft.direction + "\n" +
-                  KiloSessionPrompt.assignedWriteExample(assigned) }],
+                system, messages: [...modelMsgs, { role: "user", content: direction }],
                 tools: { write }, toolChoice: "required",
               })
               if (handle.message.error || KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
