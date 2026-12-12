@@ -59,7 +59,7 @@ function planParts(messages: MessageV2.WithParts[], user: MessageV2.User) {
     .flatMap((message) => message.parts)
 }
 
-export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.User) {
+export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.User, reply = "") {
   let saved: ReturnType<typeof revision>
   let submissionError: string | undefined
   for (const part of planParts(messages, user).reverse()) {
@@ -80,6 +80,16 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
       submissionError ??= state.error
     }
   }
+  // A drafted document in chat is a different recovery stage, never write authority.
+  // Ask the provider for one actual call through the already-filtered native catalog.
+  const draft = !saved && /^(?:```(?:markdown|md)\s*\n|#{1,6} [^\n]+\n)/im.test(reply)
+  if (draft) return {
+    key: "draft-in-chat",
+    draft,
+    direction: "Your Markdown is still in chat. Issue a native write now with the complete document in content " +
+      "and the requested permitted path in filePath. In verified checklists Files and Read contain only workspace paths. " +
+      "Wait for the native write receipt before submitting for review.",
+  }
   const key = JSON.stringify([saved, submissionError, turnEvidence(messages, user.id).key])
   const direction = saved
     ? "The plan was saved at " + JSON.stringify(saved.file) + ". " +
@@ -89,7 +99,7 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
       "Use permitted reads for any missing evidence. When ready, issue a native write with the complete Markdown in content " +
       "and the user's exact permitted path in filePath (follow the Plan File reminder if unspecified). " +
       "After the write succeeds, call plan_exit with that same path."
-  return { key, direction: direction + " If a material decision is missing, ask the user directly." }
+  return { key, draft: false, direction: direction + " If a material decision is missing, ask the user directly." }
 }
 
 export function submittedPlan(messages: MessageV2.WithParts[], user: MessageV2.User, root: string) {

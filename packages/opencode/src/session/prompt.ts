@@ -1626,6 +1626,7 @@ export const layer = Layer.effect(
       let debugLookup: string | undefined
       let debugRead: string | undefined
       const debugRetries = new Set<string>()
+      let draftTurn: MessageID | undefined // kilocode_change
       const planRetries = new Map<MessageID, Set<string>>()
       let revisionRead: { input: { filePath: string; offset: number; limit: number }; accepted?: string } | undefined
       const editReplays = new Map<string, string>()
@@ -3028,6 +3029,8 @@ export const layer = Layer.effect(
           const draftContinuation = allowedParentChecks && (directFailure || lastTool?.state.input.privateDraft?.edits) && !request && !ownedStop && !localBuild && !rewrite
             ? privateDraftContinuation(lastTool, ctx.directory, selectedDraft?.privateRepair, tools.background_process, turnTools.at(-2)) : undefined
           const staleAnchor = pending && turnTools.some(p => p.id === pending.failureReceipt && p.state.status === "error" && p.state.metadata?.rejectedAnchor)
+          const requestDraft = controlledMode === "plan" && draftTurn === lastUser.id && !!tools.write // kilocode_change
+          draftTurn = undefined // kilocode_change
           const feedback = draftContinuation?.instruction ?? [assertion, denialGuidance, priorRepair, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
             staleAnchor && "The last anchor did not match. Use a different exact anchor from the current source.",
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
@@ -3511,9 +3514,9 @@ export const layer = Layer.effect(
               ...(feedback ? [{ role: "user" as const, content: feedback }] : []), // kilocode_change
               ...(isLastStep ? [{ role: "user" as const, content: MAX_STEPS_PROMPT }] : []), // kilocode_change - avoid provider-incompatible assistant prefill
             ],
-            tools: draftContinuation?.tools ?? (rewrite ? { write: tools.write } : tools),
+            tools: requestDraft ? { write: tools.write } : draftContinuation?.tools ?? (rewrite ? { write: tools.write } : tools), // kilocode_change
             model,
-            toolChoice: rewrite || format.type === "json_schema" ? "required" : undefined,
+            toolChoice: requestDraft || rewrite || format.type === "json_schema" ? "required" : undefined, // kilocode_change
             // kilocode_change start - provider-reported context size feeds the output-token cap
             // (see KiloLLM.capOutputTokens); summaries and trailing unfinished assistants invalidate it.
             recoveryBudgetStage: governed ? budgetStage : undefined,
@@ -3876,12 +3879,13 @@ export const layer = Layer.effect(
             ? yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database)) : undefined
           if (planStop && reviewParts && !reviewParts.some(part => part.type === "tool")) {
             if (awaitsModeDecision(visibleText(reviewParts))) return "break" as const
-            const pending = pendingPlan(msgs, lastUser)
+            const pending = pendingPlan(msgs, lastUser, visibleText(reviewParts))
             if (!pending) return "break" as const
             const retries = planRetries.get(lastUser.id) ?? new Set<string>()
             if (!isLastStep && retries.size < 3 && !retries.has(pending.key)) {
               retries.add(pending.key)
               planRetries.set(lastUser.id, retries)
+              if (pending.draft && tools.write) draftTurn = lastUser.id
               actionRetry = pending.direction
               return "continue" as const
             }

@@ -360,7 +360,7 @@ if (!sovereign) {
 
   test.each([
     "same response", "empty after failed submission", "repeated empty", "step limit", "denied save",
-    "text before save", "unchanged evidence", "planning question", "stop before save",
+    "text before save", "unchanged evidence", "planning question", "stop before save", "unsaved document",
   ] as const)(
     "native Plan replay: %s",
     async (scenario) => {
@@ -382,7 +382,7 @@ if (!sovereign) {
           snapshot: false,
           enabled_providers: ["ollama"],
           permission,
-          agent: { plan: { permission, steps: scenario === "step limit" ? 2 : 6 } },
+          agent: { plan: { permission, steps: scenario === "step limit" ? 2 : scenario === "unsaved document" ? 9 : 6 } },
           immutable_inputs: { "sovereign.verify.json": sha(manifest) },
           provider: {
             ollama: {
@@ -412,7 +412,18 @@ if (!sovereign) {
           let message: object = { content: "Session title" }
           if (body.tools?.length) {
             calls++
-            if (opening && calls === 1) message = { content: `plan_exit(path="${file}")` }
+            if (scenario === "unsaved document") {
+              // Premature native submission, empty stop, read, empty stop, narrated draft.
+              if (calls === 1 || calls === 7) message = { tool_calls: [submit(file)] }
+              if (calls === 2 || calls === 4) message = { content: "" }
+              if (calls === 3) message = { tool_calls: [{ function: { name: "read", arguments: { filePath: "sovereign.verify.json" } } }] }
+              if (calls === 5) message = { content: "Content for the file:\n```markdown\n" + content + "\n```" }
+              if (calls === 6) {
+                expect(body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(["write"])
+                expect(await Bun.file(file).exists()).toBe(false)
+                message = { tool_calls: [write] }
+              }
+            } else if (opening && calls === 1) message = { content: `plan_exit(path="${file}")` }
             else if (scenario === "planning question") message = { content: decision }
             else if (scenario === "unchanged evidence") message = { content: "I will save the plan now." }
             else if (scenario === "text before save" && calls === 2) {
@@ -504,7 +515,7 @@ if (!sovereign) {
           await request("/question/" + authorization.id + "/reply", {
             answers: [[scenario === "denied save" ? "Deny" : "Authorize this target"]],
           })
-          if (scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
+          if (scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
             const review = await question()
             expect(review.questions[0].question).toContain(name + " (" + sha(content) + ")")
             await request("/question/" + review.id + "/reject", {})
@@ -513,6 +524,13 @@ if (!sovereign) {
           expect(answer.info.error).toBeUndefined()
           const history: import("@/session/message-v2").WithParts[] = await request(url + "/message")
           const parts = history.flatMap((row) => row.parts).filter((p) => p.type === "tool")
+          if (scenario === "unsaved document") {
+            expect(parts.map((p) => [p.tool, p.state.status])).toEqual([
+              ["plan_exit", "error"], ["read", "completed"], ["write", "completed"], ["plan_exit", "completed"],
+            ])
+            expect(calls).toBe(7)
+            return
+          }
           if (scenario === "text before save") expect(parts.shift()?.tool).toBe("read")
           expect(parts.slice(0, 2).map((p) => p.tool)).toEqual(["write", "plan_exit"])
           expect(parts[0].messageID).toBe(parts[1].messageID)
