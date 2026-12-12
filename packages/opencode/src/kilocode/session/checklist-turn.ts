@@ -11,7 +11,9 @@ import type { SessionProcessor } from "@/session/processor"
 import type { StreamInput } from "@/session/llm"
 import { MessageV2 } from "@/session/message-v2"
 import { PartID } from "@/session/schema"
+import { InvalidArgumentsError } from "@/tool/tool"
 import { draftRepairScope, parserRejection } from "../sovereign/edit-build"
+import { lineEditInputError } from "../sovereign/edit-contract"
 import { observedPage } from "../sovereign/observed-lines"
 import * as Checklist from "../sovereign/checklist"
 import { awaitsModeDecision, turnEvidence, visibleText } from "./mode-continuity"
@@ -115,17 +117,26 @@ function latestFailure(parts: MessageV2.Part[]) {
 function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[], state: Checklist.Checklist, item: Checklist.Item) {
   const calls = parts.filter(p => p.type === "tool")
   const call = calls[0]
-  if (calls.length !== 1 || (call.tool !== "edit" && call.tool !== "write") || call.state.status !== "error" ||
+  if (calls.length !== 1 || !["edit", "edit_lines", "write"].includes(call.tool) || call.state.status !== "error" ||
       call.state.metadata?.permissionDecision) return
   const { input, metadata, error } = call.state
   const proposal = { id: call.id, tool: call.tool, callID: call.callID, error }
-  if (metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope") {
+  if (call.tool === "edit_lines" || metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope") {
     const target = typeof input.filePath === "string" ? path.resolve(state.root, input.filePath) : undefined
     const file = item.files.map(name => path.resolve(state.root, name)).find(name =>
       target ? name === target : input.filePath === undefined && item.files.length === 1)
-    const page = file && call.tool === "edit" ? observedPage(history, state.root, file) : undefined
-    const fields = [...new Set<string>(metadata.checklistFields ?? [])]
-    return { ...proposal, kind: "proposal" as const, fields, target, file, page }
+    const page = file && call.tool !== "write" ? observedPage(history, state.root, file) : undefined
+    // Only a missing selector on an explicit target qualifies. Never discard a supplied precondition.
+    const selector = !!target && !!file && !!page?.complete && page.end <= 80 && page.text.length <= 4096 &&
+      typeof input.newString === "string" && Object.keys(input).every(k => k === "filePath" || k === "newString")
+    if (call.tool === "edit_lines") {
+      const detail = lineEditInputError(input)
+      if (!selector || !detail || error !== new InvalidArgumentsError({ tool: call.tool, detail }).message) return
+      return { ...proposal, kind: "selector" as const, tool: "write", file, page }
+    }
+    const fields = [...new Set<string>(metadata?.checklistFields ?? [])]
+    return { ...proposal, kind: "proposal" as const, fields, target, file, page,
+      selector: selector && call.tool === "edit" && metadata?.checklistRejection === "arguments" }
   }
   const anchorRead = metadata?.missingAnchorRead ?? metadata?.ambiguousAnchorRead
   const draft = metadata?.rejectedDraft
@@ -176,6 +187,11 @@ function fieldHistory(rows: MessageV2.WithParts[]) {
 }
 
 function correction(retry: Rejection) {
+  if (retry.kind === "selector")
+    return `Both selector calls failed before execution. The last edit_lines (${retry.callID}) reported: ${retry.error}\n` +
+      `Authorized read ${retry.page.receipt}, lines ${retry.page.start}-${retry.page.end}, SHA-256 ${retry.page.sourceHash}:\n${retry.page.text}\n` +
+      "Submit one write with this argument shape: " + JSON.stringify({ filePath: retry.file, content: "<your complete updated file>" }) +
+      ". Supply the complete source for the current objective, preserving unrelated lines. The write requires fresh authorization."
   if (retry.kind === "draft")
     return `The native ${retry.tool} (${retry.callID}) rejected a proposal for ${JSON.stringify(retry.file)}.\n` +
       `${retry.error}\nRead-only evidence from the rejected proposal: ${JSON.stringify(retry.evidence)}\n` +
@@ -191,8 +207,10 @@ function correction(retry: Rejection) {
   const observation = page && `Authorized read ${page.receipt} of ${JSON.stringify(retry.file)}, lines ${page.start}-${page.end}, SHA-256 ${page.sourceHash}.\n` +
     (page.complete && page.text.length <= 4096 && page.end <= 80
       ? page.text.split("\n").map((line, i) => `${i + page.start} | ${line}`).join("\n") + "\n" : "") +
-    "For a checked line edit, choose the inclusive startLine and endLine from that read. " +
-    "Submit edit_lines with that explicit filePath, both line numbers and your own newString.\n"
+    (retry.selector ? "For a full-page correction, call edit_lines with " + JSON.stringify({ filePath: retry.file,
+      startLine: page.start, endLine: page.end, newString: "<your complete updated lines>" }) +
+      ". Supply your own replacement, preserving unrelated lines.\n" : "For a checked line edit, choose the inclusive startLine and endLine from that read. " +
+    "Submit edit_lines with that explicit filePath, both line numbers and your own newString.\n")
   return `The latest ${retry.tool} call (${retry.callID}) failed before execution: ${retry.error}\n` + (observation ?? "") +
     "Use the current source observation to submit one corrected native proposal. Include an explicit filePath " +
     "from the editable files and all required arguments. Implement only this item."
@@ -379,6 +397,12 @@ export const run = Effect.fnUntraced(function* (input: {
           }
           if (proposal.replaceAll === true)
             throw new Error("A checklist correction cannot use global replacement. Choose one exact span or checked line range.")
+          if (retry.kind === "selector") {
+            if (typeof proposal.content !== "string" || proposal.restoreChecked !== undefined ||
+                (proposal.expectedSourceHash !== undefined && proposal.expectedSourceHash !== retry.page.sourceHash))
+              throw new Error("Supply complete content for the authorized read revision.")
+            return execute({ ...proposal, expectedSourceHash: retry.page.sourceHash }, options)
+          }
           if (retry.kind === "draft") {
             if (proposal.restoreChecked !== undefined ||
                 (proposal.expectedSourceHash !== undefined && proposal.expectedSourceHash !== retry.base))
@@ -442,10 +466,11 @@ export const run = Effect.fnUntraced(function* (input: {
   const failed = latestFailure(parts)
   if (failed?.type === "tool") {
     const rejection = rejectedProposal(parts, input.prior, state, item)
-    // Keep the original one-per-kind budget. One further argument correction requires a
-    // strict reduction in failed fields on an observed target, independent of call IDs or draft text.
+    // A tool switch earns one distinct write only for the same missing selector and read receipt.
     const budget = rejection && repairKey(fieldProgress(retry, rejection) ? "field-progress" : rejection.kind)
-    if (!input.last && result === "continue" && !handle.message.error &&
+    const switched = rejection?.kind !== "selector" || (retry?.kind === "proposal" && retry.selector &&
+      retry.page?.receipt === rejection.page.receipt && retry.file === rejection.file && tools.write?.execute)
+    if (switched && retry?.kind !== "selector" && !input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
         rejection && retry?.kind !== "draft" && (retry?.kind !== "anchor" || rejection.kind === "draft") &&
         budget && !input.retries.has(budget)) {
@@ -457,6 +482,9 @@ export const run = Effect.fnUntraced(function* (input: {
     if (rejection?.kind === "proposal") for (const field of rejection.fields) fields.add(field)
     return yield* pending([`Checklist tool ${failed.tool} (${failed.callID}) ${detail}`, fieldFeedback()].filter(Boolean).join("\n"))
   }
+  if (retry?.kind === "selector" && !parts.some(p => p.type === "tool" && p.tool === "write" &&
+      p.state.status === "completed" && p.state.metadata.committedWrite))
+    return yield* pending("The checked write did not change the observed file.")
   if (result === "stop" || handle.message.error)
     return yield* pending(
       "Checklist processor stopped" + (handle.message.error ? ": " + handle.message.error.name : "."),
