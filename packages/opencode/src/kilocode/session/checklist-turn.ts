@@ -194,6 +194,8 @@ export const run = Effect.fnUntraced(function* (input: {
   // A later edit reopened this item's passing check. Recheck the current tree
   // through the same scoped bash tool before asking for another source change.
   const recheck = !previous && item.receipt && item.attempt?.part === item.receipt.partID
+  // Start with one page of the approved reference through the scoped read tool.
+  const reference = !previous && !recheck && tools.read && item.read[0]
   const history = yield* MessageV2.toModelMessagesEffect(prior, model)
   const instruction = Checklist.instruction(item)
   if (
@@ -224,6 +226,7 @@ export const run = Effect.fnUntraced(function* (input: {
       },
       ...history,
     ],
+    localRead: reference ? { id: ulid(), input: { filePath: path.resolve(state.root, reference), limit: 40 } } : undefined,
     localBuild: (recheck || changed) && tools.bash ? { id: ulid(), input: { command: item.check, workdir: state.root } } : undefined,
   })
   const parts = yield* MessageV2.parts(messageID)

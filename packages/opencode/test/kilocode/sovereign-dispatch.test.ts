@@ -238,14 +238,17 @@ if (!sovereign) {
 
   test.each([
     { scenario: "reopened check", count: 0, reason: "Checklist blocked" },
-    { scenario: "repeated stop", count: 4, reason: "without new tool evidence" },
-    { scenario: "repeated read", count: 5, reason: "without new tool evidence" },
-    { scenario: "step limit", count: 3, reason: "step limit" },
-    { scenario: "decision", count: 3, reason: "decision" },
-    { scenario: "denied tool", count: 4, reason: "failed" },
+    { scenario: "repeated stop", count: 3, reason: "without new tool evidence" },
+    { scenario: "repeated read", count: 4, reason: "without new tool evidence" },
+    { scenario: "step limit", count: 2, reason: "step limit" },
+    { scenario: "decision", count: 2, reason: "decision" },
+    { scenario: "first handoff asks for exact modifications", count: 1, reason: "decision" },
+    { scenario: "denied tool", count: 3, reason: "failed" },
   ])(
     "approved Code checklist replay: $scenario",
     async ({ scenario, count, reason }) => {
+      const handoff = scenario === "first handoff asks for exact modifications"
+      const model = handoff ? "nemotron-nano:9b-v2-q4_K_M" : small
       const item = { title: "Correct the export", files: ["value.js"], read: ["contract.md"], check: "node check.js" }
       const plan =
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
@@ -254,7 +257,7 @@ if (!sovereign) {
       const sha = (text: string) => createHash("sha256").update(text).digest("hex")
       await using box = await tmpdir({
         config: {
-          model: "ollama/" + small,
+          model: "ollama/" + model,
           snapshot: false,
           enabled_providers: ["ollama"],
           permission: { "*": "deny", read: "allow", edit: { "value.js": "allow" }, bash: { [item.check]: "allow" } },
@@ -264,7 +267,7 @@ if (!sovereign) {
             ollama: {
               npm: "@ai-sdk/openai-compatible",
               options: { baseURL: "http://127.0.0.1:11434/v1" },
-              models: { [small]: { name: small, tool_call: true, limit: { context: 32768, output: 2048 } } },
+              models: { [model]: { name: model, tool_call: true, limit: { context: 32768, output: 2048 } } },
             },
           },
         },
@@ -273,7 +276,7 @@ if (!sovereign) {
         "plan.md": plan,
         "sovereign.verify.json": manifest,
         "value.js": "export default 0",
-        "contract.md": "Export one.",
+        "contract.md": "Export one." + (handoff ? "\nDetail.".repeat(39) + "\nBeyond first page." : ""),
       }
       await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(box.path, file), text)))
       const request = async (route: string, body: unknown) => {
@@ -286,6 +289,7 @@ if (!sovereign) {
         return response.json()
       }
       const { id } = await request("/session", { title: "Checklist recovery" })
+      const messageID = MessageID.ascending()
       await Checklist.save({
         root: box.path,
         plan: "plan.md",
@@ -293,8 +297,8 @@ if (!sovereign) {
         submission: "approved",
         owner: id,
         session: id,
-        turn: "old",
-        status: "blocked",
+        turn: handoff ? messageID : "old",
+        status: handoff ? "running" : "blocked",
         items: Checklist.parseChecklist(plan, box.path, "plan.md").map((i, n) => ({
           ...i,
           status: n ? "planned" : "current",
@@ -311,21 +315,21 @@ if (!sovereign) {
       globalThis.fetch = Object.assign(
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const req = new Request(input, init)
-          if (req.method !== "POST") return Response.json({ models: [{ name: small }] })
+          if (req.method !== "POST") return Response.json({ models: [{ name: model }] })
           const body = await req.json()
           const n = body.tools?.length ? calls.push(body.messages) : 0
           const read = (filePath: string) => ({ tool_calls: [{ function: { name: "read", arguments: { filePath } } }] })
           const message = () => {
-            if (n === 1) return read(item.files[0])
-            if (n === 2 || (n === 4 && scenario === "repeated read")) return read(item.read[0])
-            if (n === 4 && scenario === "denied tool") return read("plan.md")
-            if (n === 3 && scenario === "decision") return { content: "Which export should I change?" }
-            return { content: n === 3 ? "I will modify the source to implement the contract." : "Done." }
+            if (n === 1 && handoff) return { content: "Could you provide the exact modifications needed?" }
+            if (n === 1 || (n === 3 && scenario === "repeated read")) return read(item.files[0])
+            if (n === 2 && scenario === "decision") return { content: "Which export should I change?" }
+            if (n === 3 && scenario === "denied tool") return read("plan.md")
+            return { content: n === 2 ? "I will modify the source to implement the contract." : "Done." }
           }
           return new Response(
             [
-              { model: small, message: message() },
-              { model: small, message: {}, done: true, done_reason: "stop", prompt_eval_count: 4824, eval_count: 148 },
+              { model, message: message() },
+              { model, message: {}, done: true, done_reason: "stop", prompt_eval_count: 4824, eval_count: 148 },
             ]
               .map((row) => JSON.stringify(row))
               .join("\n"),
@@ -336,7 +340,11 @@ if (!sovereign) {
       try {
         const turn = request("/session/" + id + "/message", {
           agent: "code",
-          parts: [{ type: "text", text: "Continue checklist" }],
+          messageID,
+          parts: [
+            handoff ? { type: "text", synthetic: true, text: Checklist.instruction(item) }
+              : { type: "text", text: "Continue checklist" },
+          ],
         })
         if (scenario === "reopened check") {
           const pending = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
@@ -357,16 +365,25 @@ if (!sovereign) {
           expect(state?.items[0].receipt?.turn).toBe("old")
           return
         }
-        expect(calls[2].filter((m) => m.role === "tool").map((m) => m.content)).toEqual([
-          expect.stringContaining(files["value.js"]),
-          expect.stringContaining(files["contract.md"]),
+        expect(calls[0].filter((m) => m.role === "tool").map((m) => m.content)).toEqual([
+          expect.stringContaining("Export one."),
         ])
-        if (count > 3) {
-          expect(calls[3].at(-1)).toMatchObject({
+        expect(JSON.stringify(calls[0])).not.toContain("Inspect the display")
+        if (handoff) {
+          expect(calls[0]).toContainEqual(expect.objectContaining({ role: "user", content: Checklist.instruction(item) }))
+          expect(JSON.stringify(calls[0])).toContain("Use offset=41 to continue")
+          expect(JSON.stringify(calls[0])).not.toContain("Beyond first page.")
+        }
+        if (count > 1) expect(calls[1].filter((m) => m.role === "tool").map((m) => m.content)).toEqual([
+          expect.stringContaining(files["contract.md"]),
+          expect.stringContaining(files["value.js"]),
+        ])
+        if (count > 2) {
+          expect(calls[2].at(-1)).toMatchObject({
             role: "user",
             content: expect.stringContaining(Checklist.instruction(item)),
           })
-          expect(JSON.stringify(calls[3])).not.toContain("Inspect the display")
+          expect(JSON.stringify(calls[2])).not.toContain("Inspect the display")
         }
         const state = await Checklist.load(id)
         expect(state?.reason).toContain(reason)
