@@ -121,13 +121,21 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
       call.state.metadata?.permissionDecision) return
   const { input, metadata, error } = call.state
   const proposal = { id: call.id, tool: call.tool, callID: call.callID, error }
-  if (call.tool === "edit_lines" || metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope") {
+  if (metadata?.outOfRangeRead || call.tool === "edit_lines" ||
+      metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope") {
     const target = typeof input.filePath === "string" ? path.resolve(state.root, input.filePath) : undefined
     const file = item.files.map(name => path.resolve(state.root, name)).find(name =>
       target ? name === target : !Object.hasOwn(input, "filePath") && item.files.length === 1)
     const page = file && call.tool !== "write" ? observedPage(history, state.root, file) : undefined
     // An omitted target is unambiguous only for a single approved file. Keep every supplied precondition.
     const small = item.files.length === 1 && !!file && !!page?.complete && page.end <= 80 && page.text.length <= 4096
+    if (metadata?.outOfRangeRead) {
+      if (small && call.tool === "edit" && page.receipt === metadata.outOfRangeRead &&
+          !lineEditInputError(input) && input.endLine > page.end &&
+          (input.expectedSourceHash === undefined || input.expectedSourceHash === page.sourceHash))
+        return { ...proposal, kind: "selector" as const, tool: "write", file, page }
+      return
+    }
     const selector = small &&
       typeof input.newString === "string" && Object.keys(input).every(k => k === "filePath" || k === "newString")
     const line = call.tool === "edit_lines" && lineEditInputError(input)
@@ -206,7 +214,7 @@ function correction(retry: Rejection) {
   if (retry.kind === "selector")
     return `The rejected selector call (${retry.callID}) reported: ${retry.error}\n` +
       `Authorized read ${retry.page.receipt}, lines ${retry.page.start}-${retry.page.end}, SHA-256 ${retry.page.sourceHash}:\n${retry.page.text}\n` +
-      "Call propose_file once with the complete updated file content, preserving unrelated lines. A separate checked write requires authorization."
+      "Call propose_file once with distinct, complete updated file content, preserving unrelated lines. A separate checked write requires authorization."
   if (retry.kind === "draft")
     return `The native ${retry.tool} (${retry.callID}) rejected a proposal for ${JSON.stringify(retry.file)}.\n` +
       `${retry.error}\nRead-only evidence from the rejected proposal: ${JSON.stringify(retry.evidence)}\n` +

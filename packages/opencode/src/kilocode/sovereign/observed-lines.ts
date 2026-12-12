@@ -181,6 +181,8 @@ export function checkedEditRevision(page: Page | undefined, bytes: Buffer, suppl
   return current
 }
 
+export class ObservedRangeError extends Error {}
+
 export function replaceObservedLines(
   page: Page | undefined,
   bytes: Buffer,
@@ -194,7 +196,7 @@ export function replaceObservedLines(
   if (sourceDigest(bytes) !== page.sourceHash)
     throw new Error("The file changed since this read. Read the current lines before selecting a range.")
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < page.start || end < start || end > page.end)
-    throw new Error(
+    throw new ObservedRangeError(
       `The current page covers lines ${page.start}-${page.end}. Choose inclusive startLine and endLine within this range, or read the intended lines.`,
     )
   const rows = source.match(/[^\n]*\n|[^\n]+$/g) ?? []

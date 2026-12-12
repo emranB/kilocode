@@ -18,7 +18,7 @@ import { assertMutablePath } from "@/kilocode/agent-manager/protection"
 import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
 import { ObservedSelectorError, replaceSource, sourceDigest, uniformCRLF } from "./source-edit"
 import { observedDraftRead } from "./confined-workers"
-import { checkedEditRevision, editRevisionKey, observedPage, replaceObservedLines } from "./observed-lines"
+import { checkedEditRevision, editRevisionKey, observedPage, ObservedRangeError, replaceObservedLines } from "./observed-lines"
 import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
 import { checkPythonRepair } from "./python-edit"
@@ -238,24 +238,20 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           : undefined
       const encoding = Encoding.detect(bytes)
       const before = Encoding.decode(bytes, encoding)
-      const selected =
-        range && id === "edit"
-          ? replaceObservedLines(
-              page,
-              bytes,
-              before,
-              params.startLine!,
-              params.endLine!,
-              params.newString!,
-            )
-          : undefined
+      let selected: ReturnType<typeof replaceObservedLines> | undefined
       let after: string
       try {
+        if (range && id === "edit")
+          selected = replaceObservedLines(page, bytes, before, params.startLine!, params.endLine!, params.newString!)
         after = id === "write"
           ? (restored?.text ?? params.content!)
           : (selected?.after ?? replaceSource(before, params.oldString!, params.newString!, params.replaceAll,
               page && { filePath: binding.target, page }))
       } catch (error) {
+        if (error instanceof ObservedRangeError && !spec && scope && ctx.extra?.checklist === true && page) {
+          yield* ctx.metadata({ metadata: { outOfRangeRead: page.receipt } })
+          throw error
+        }
         if (!spec && id === "edit" && !params.replaceAll && params.oldString && params.oldString !== params.newString &&
             !before.includes(params.oldString) && error instanceof Error && error.message.startsWith("Could not find oldString")) {
           const read = observedDraftRead(ctx, root, name, params.oldString)

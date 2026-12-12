@@ -10,6 +10,7 @@ import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { Instance } from "@/kilocode/instance"
 import contractFixture from "./fixtures/checklist-contract.json"
 import scopedFixture from "./fixtures/checklist-scoped-contract.json"
+import rangeFixture from "./fixtures/checklist-scoped-range.json"
 import staticFixture from "./fixtures/checklist-scoped-syntax.json"
 import syntaxFixture from "./fixtures/checklist-syntax.json"
 import anchorFixture from "./fixtures/checklist-replace-all.json"
@@ -269,6 +270,16 @@ if (!sovereign) {
     { scenario: "current objective after reads and duplicate draft", count: 3, reason: "same rejected file" },
     { scenario: "additive edit repeats invalid range", count: 4, reason: "Unexpected token (13:0)" },
     { scenario: "additive edit after syntax rejection", count: 4, reason: "Outstanding public check" },
+    { scenario: "scoped range accepted", count: 4, reason: "Outstanding public check" },
+    { scenario: "scoped range equivalent", count: 4, reason: "same rejected file" },
+    { scenario: "scoped range double proposal", count: 4, reason: "Expected one complete scoped file proposal" },
+    { scenario: "scoped range target denied", count: 3, reason: "Filesystem operation denied" },
+    { scenario: "scoped range denied", count: 4, reason: "failed" },
+    { scenario: "scoped range stale write", count: 4, reason: "expectedSourceHash does not match" },
+    { scenario: "scoped range stale edit", count: 3, reason: "file changed after the authorized read" },
+    { scenario: "scoped range partial read", count: 3, reason: "current page covers lines 2-13" },
+    { scenario: "scoped range different target", count: 3, reason: "must target the file" },
+    { scenario: "scoped range multiple targets", count: 3, reason: "current page covers lines 1-13" },
     { scenario: "scoped syntax accepted", count: 5, reason: "Outstanding public check" },
     { scenario: "scoped syntax equivalent", count: 5, reason: "same rejected file" },
     { scenario: "scoped syntax then contract", count: 5, reason: "Immutable caller" },
@@ -306,6 +317,7 @@ if (!sovereign) {
       const correction = scenario.startsWith("edit correction")
       const anchor = scenario.startsWith("anchor ")
       const direct = scenario === "anchor range accepted"
+      const range = scenario.startsWith("scoped range ")
       const staticItem = scenario.startsWith("scoped syntax ")
       const scoped = staticItem ? staticFixture : scenario.startsWith("scoped contract ") ? scopedFixture : undefined
       const contract = scoped || scenario.startsWith("contract ")
@@ -318,18 +330,19 @@ if (!sovereign) {
       const malformed = scenario === "scoped proposal with selector"
       const selector = scenario === "missing selectors across tools" || unchanged || omitted || malformed || !!line
       const additive = scenario.startsWith("additive edit ")
-      const recorded = additive || contract || syntax || fields || replaceAll || objective || selector
+      const recorded = range || additive || contract || syntax || fields || replaceAll || objective || selector
       const saved = fields ? fieldFixture : syntaxFixture
-      const accepted = scenario === "additive edit after syntax rejection" || (scoped && scenario.endsWith(" accepted")) || scenario === "contract accepted" || (selector && count === 4 && !malformed) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
+      const accepted = scenario === "scoped range accepted" || scenario === "additive edit after syntax rejection" || (scoped && scenario.endsWith(" accepted")) || scenario === "contract accepted" || (selector && count === 4 && !malformed) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
       const model = handoff || correction || anchor || recorded ? "nemotron-nano:9b-v2-q4_K_M" : small
       const plan = scenario === "selector ambiguous target" ? selectorFixture.plan.replace("Files: `server.mjs`", "Files: `server.mjs`, `other.js`") :
         additive ? objectiveFixture.plan.replace(/- \[ \] .*/, "- [ ] Add a standalone direct-execution entry point after the existing createServer({ file }) factory. " +
           "When run directly, start the server using PORT and TASKS_FILE. Leave the factory body unchanged for the later API item and keep imports listener-free.") :
+        range ? (scenario.endsWith("multiple targets") ? rangeFixture.plan.replace(/(Implement GET[^\n]*\n  Files: `server.mjs`)/, "$1, `other.js`") : rangeFixture.plan) :
         scoped ? scoped.plan : contract ? contractFixture.plan : selector ? selectorFixture.plan : objective ? objectiveFixture.plan : replaceAll ? anchorFixture.plan : recorded ? saved.plan :
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
         "\n- [ ] Inspect the display\n  Files: `display.js`\n  Check: `node check.js`"
       const items = Checklist.parseChecklist(plan, process.cwd(), "plan.md")
-      const current = syntax || fields ? 1 : 0
+      const current = range || syntax || fields ? 1 : 0
       const item = items[current]
       const file = item.files[0]
       const manifest = recorded ? syntaxFixture.manifest : JSON.stringify({ success: { test: item.check } })
@@ -354,7 +367,7 @@ if (!sovereign) {
       const files = {
         "plan.md": plan,
         "sovereign.verify.json": manifest,
-        [file]: scoped ? scoped.source : additive || contract || replaceAll || objective || selector ? anchorFixture.source : recorded ? saved.source : "export default 0",
+        [file]: range ? rangeFixture.source : scoped ? scoped.source : additive || contract || replaceAll || objective || selector ? anchorFixture.source : recorded ? saved.source : "export default 0",
         [item.read[0]]: recorded ? syntaxFixture.reference : "Export one." + (handoff ? "\nDetail.".repeat(39) + "\nBeyond first page." : ""),
       }
       if (contract) files["smoke.test.mjs"] = contractFixture.caller
@@ -370,8 +383,9 @@ if (!sovereign) {
       }
       const { id } = await request("/session", { title: "Checklist recovery" })
       const messageID = MessageID.ascending()
+      const receipt = range ? rangeFixture.prior : saved.prior
       const prior = {
-        ...saved.prior, messageID: MessageID.make(saved.prior.messageID), partID: PartID.make(saved.prior.partID),
+        ...receipt, messageID: MessageID.make(receipt.messageID), partID: PartID.make(receipt.partID),
         sessionID: id, workdir: box.path, outputPath: path.join(box.path, "prior-output"),
       }
       await Checklist.save({
@@ -405,10 +419,10 @@ if (!sovereign) {
           const body = await req.json()
           const n = body.tools?.length ? calls.push(body.messages) : 0
           if (n) catalogs.push(body.tools.map((tool: { function: { name: string } }) => tool.function.name))
-          if (selector && n === 4) {
+          if ((range || selector) && n === 4) {
             const spec = body.tools[0].function
             expect(spec.description).toContain(path.join(box.path, file))
-            expect(spec.description).toContain("lines 1-5")
+            expect(spec.description).toContain(range ? "lines 1-13" : "lines 1-5")
             expect(spec.description).toContain(sha(files[file]))
             expect(Object.keys(spec.parameters.properties)).toEqual(["content"])
             expect(spec.parameters).toMatchObject({ required: ["content"], additionalProperties: false })
@@ -417,7 +431,23 @@ if (!sovereign) {
           if (scenario === "anchor stale read" && n === 4)
             await writeFile(path.join(box.path, file), "export default 2")
           if (scenario === "syntax stale write" && n === 3) await writeFile(path.join(box.path, file), saved.source + "// newer\n")
+          if ((scenario === "scoped range stale edit" && n === 3) || (scenario === "scoped range stale write" && n === 4))
+            await writeFile(path.join(box.path, file), files[file] + "// newer\n")
           const message = () => {
+            if (range && n) {
+              const filePath = path.join(box.path, file)
+              if (n === 1) return { tool_calls: [{ function: { name: "read", arguments: {
+                filePath, ...(scenario.endsWith("partial read") && { offset: 2 }),
+              } } }] }
+              if (n <= 3) return { tool_calls: [{ function: { name: "edit_lines", arguments: {
+                filePath: n === 3 && scenario.endsWith("different target") ? item.read[0] : filePath,
+                ...(n === 2 ? rangeFixture.edit : rangeFixture.selector), newString: rangeFixture.newString,
+              } } }] }
+              const content = scenario.endsWith("equivalent") ? files[file].trimEnd().slice(0, -1) + rangeFixture.newString + "\n"
+                : files[file].replace("writeHead(501)", "writeHead(404)")
+              const proposal = { function: { name: "propose_file", arguments: { content } } }
+              return { tool_calls: scenario.endsWith("double proposal") ? [proposal, proposal] : [proposal] }
+            }
             if (n === 1 && handoff) return { content: "Could you provide the exact modifications needed?" }
             if ((n === 1 && scenario !== "unobserved anchor") || (n === 3 && scenario === "repeated read")) return read(replaceAll || objective || selector || scoped ? path.join(box.path, file) : file)
             if (additive) {
@@ -541,7 +571,7 @@ if (!sovereign) {
           agent: "code",
           messageID,
           parts: [
-            additive || contract || handoff || replaceAll || objective || selector ? { type: "text", synthetic: true, text: Checklist.instruction(item) }
+            range || additive || contract || handoff || replaceAll || objective || selector ? { type: "text", synthetic: true, text: Checklist.instruction(item) }
               : { type: "text", text: "Continue checklist" },
           ],
         })
@@ -555,12 +585,18 @@ if (!sovereign) {
           if ((scoped && calls.length >= count - 1) || (selector && calls.length === 4)) expect(question.questions[0].question).toContain("Authorize write")
           if (fields || (selector && !omitted)) expect(calls).toHaveLength(4)
           expect(question.questions[0].question).toContain(path.join(box.path, file))
-          const expected = scenario === "anchor stale read" && calls.length === 4 ? "export default 2"
+          if (range) expect(question.questions[0].question).toContain(calls.length === 4 ? "Authorize write" : "Authorize edit")
+          const expected = range && scenario.includes("stale") && calls.length === count ? files[file] + "// newer\n"
+            : scenario === "anchor stale read" && calls.length === 4 ? "export default 2"
             : scenario === "syntax stale write" && calls.length === 3 ? saved.source + "// newer\n" : files[file]
           expect(await Bun.file(path.join(box.path, file)).text()).toBe(expected)
           await request("/question/" + question.id + "/reply", { answers: [[answer]] })
         }
-        if (scoped) {
+        if (range) {
+          await authorize()
+          if (!scenario.endsWith("different target")) await authorize(scenario.endsWith("target denied") ? "Deny" : undefined)
+          if (count === 4 && !accepted && !scenario.endsWith("double proposal")) await authorize()
+        } else if (scoped) {
           if (staticItem) await authorize()
           await authorize()
           if (!accepted && !scenario.endsWith("different target")) await authorize()
@@ -573,12 +609,12 @@ if (!sovereign) {
         if ((additive && !accepted) || objective || (syntax && scenario !== "syntax different file")) await authorize()
         if (scenario === "anchor range denied") await authorize("Deny")
         if ((accepted && !syntax) || scenario === "anchor stale read") await authorize()
-        const denyDiff = scenario === "syntax denied" || scenario.endsWith("contract denied") || scenario === "scoped syntax denied"
+        const denyDiff = scenario === "scoped range denied" || scenario === "syntax denied" || scenario.endsWith("contract denied") || scenario === "scoped syntax denied"
         if (((anchor || recorded) && accepted) || denyDiff) {
           const diff = await pending("permission")
           expect(diff.permission).toBe("edit")
           if (additive) expect(diff.metadata.observedRange).toMatchObject({ startLine: 5, endLine: 5, oldString: "}" })
-          if (contract) expect(diff.metadata.diff).toContain("writeHead(404)")
+          if (contract || range) expect(diff.metadata.diff).toContain("writeHead(404)")
           if (fields) {
             expect(diff.metadata.observedRange).toMatchObject({ startLine: 16, endLine: 16, oldString: "      // Read and return tasks array" })
             expect(diff.metadata.diff).toMatch(/^\+ +response\.end\('\[\]'\);$/m)
@@ -598,6 +634,39 @@ if (!sovereign) {
         }
         const reply = await turn
         expect(calls).toHaveLength(count)
+        if (range) {
+          const target = path.join(box.path, file)
+          const res = await Server.Default().app.request("/session/" + id + "/message", { headers: { "x-kilo-directory": box.path } })
+          const parts = (await res.json() as MessageV2.WithParts[]).flatMap(row => row.parts).filter(p => p.type === "tool")
+          const read = parts.find(p => p.tool === "read" && p.state.input.filePath === target)!
+          const [draft, bounds] = parts.filter(p => p.tool === "edit")
+          expect(draft.state).toMatchObject({ status: "error", input: { ...rangeFixture.edit, newString: rangeFixture.newString },
+            error: expect.stringContaining(rangeFixture.diagnostic), metadata: { rejectedDraft: { baseHash: rangeFixture.baseHash } } })
+          expect(bounds.state).toMatchObject({ status: "error", input: { ...rangeFixture.selector, newString: rangeFixture.newString } })
+          if (count === 4) {
+            expect(bounds.state).toMatchObject({ error: rangeFixture.error, metadata: { outOfRangeRead: read.id } })
+            expect(catalogs[3]).toEqual(["propose_file"])
+            const prompt = calls[3].at(-1)?.content
+            for (const evidence of [rangeFixture.error, bounds.callID, read.id, rangeFixture.baseHash, files[file].trimEnd()])
+              expect(prompt).toContain(evidence)
+            const double = scenario.endsWith("double proposal")
+            expect(parts.filter(p => p.tool === "propose_file")).toHaveLength(double ? 2 : 1)
+            expect(parts.filter(p => p.tool === "write").map(p => p.state.input)).toEqual(double ? [] : [
+              expect.objectContaining({ filePath: target, expectedSourceHash: rangeFixture.baseHash }),
+            ])
+          } else {
+            expect(parts.some(p => p.tool === "propose_file" || p.tool === "write")).toBe(false)
+          }
+          const expected = accepted ? files[file].replace("writeHead(501)", "writeHead(404)") :
+            scenario.includes("stale") ? files[file] + "// newer\n" : files[file]
+          expect(await Bun.file(target).text()).toBe(expected)
+          const state = await Checklist.load(id)
+          expect(state?.reason).toContain(reason)
+          expect(state?.items[0].receipt).toEqual(prior)
+          expect(state?.items[1].status).toBe("current")
+          expect(state?.items[1].receipt).toBeUndefined()
+          return
+        }
         if (scenario === "reopened check") {
           const state = await Checklist.load(id)
           expect(reply.parts).toContainEqual(expect.objectContaining({
