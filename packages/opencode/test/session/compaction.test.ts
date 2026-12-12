@@ -290,6 +290,7 @@ const snap = Layer.succeed(
     init: () => Effect.void,
     cleanup: () => Effect.void,
     track: () => Effect.succeed(undefined),
+    covers: () => Effect.succeed(false),
     patch: (hash) => Effect.succeed({ hash, files: [] }),
     restore: () => Effect.void,
     revert: () => Effect.void,

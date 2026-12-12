@@ -1,3 +1,4 @@
+import { coversTree } from "../kilocode/snapshot/coverage" // kilocode_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder" // kilocode_change
 import { Cause, Duration, Effect, Layer, Schedule, Schema, Semaphore, Context } from "effect"
@@ -68,6 +69,7 @@ export interface Interface {
     snapshotInitialization?: KiloSnapshotTrack.SnapshotInitialization
   }) => Effect.Effect<string | undefined>
   // kilocode_change end
+  readonly covers: (tree: string, files: string[]) => Effect.Effect<boolean> // kilocode_change
   readonly patch: (hash: string) => Effect.Effect<Patch>
   readonly restore: (snapshot: string) => Effect.Effect<void>
   readonly revert: (patches: Patch[]) => Effect.Effect<void>
@@ -956,7 +958,9 @@ export const layer: Layer.Layer<Service, never, Requirements> =
           })
           // kilocode_change end
 
-          return { cleanup, prepare, track, patch, restore, revert, diff, diffFull, diffFile } // kilocode_change
+          const covers = (tree: string, files: string[]) => coversTree(tree, files, state.directory, state.worktree, // kilocode_change
+            cmd => git(args(cmd), { cwd: state.worktree })) // kilocode_change
+          return { cleanup, prepare, track, covers, patch, restore, revert, diff, diffFull, diffFile } // kilocode_change
         }),
       )
 
@@ -993,6 +997,7 @@ export const layer: Layer.Layer<Service, never, Requirements> =
             operation: "track",
           })
         }),
+        covers: (tree, files) => InstanceState.useEffect(state, s => s.covers(tree, files)),
         patch: Effect.fn("Snapshot.patch")(function* (hash: string) {
           if ((yield* config.get()).snapshot === false) return { hash, files: [] }
           const ctx = yield* InstanceState.context

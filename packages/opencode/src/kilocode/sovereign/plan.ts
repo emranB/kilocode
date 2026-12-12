@@ -6,6 +6,9 @@ import type { MessageV2 } from "@/session/message-v2"
 import * as Tool from "@/tool/tool"
 import { openReadable, protectedName, relative } from "./filesystem"
 
+import { heading, parseChecklist, type Item } from "./checklist"
+import { registeredParentChecks } from "./edit-build"
+
 function planParts(messages: MessageV2.WithParts[], user: MessageV2.User) {
   return messages
     .filter(
@@ -25,7 +28,8 @@ export function submittedPlan(messages: MessageV2.WithParts[], user: MessageV2.U
   )
   if (exit?.type !== "tool" || exit.state.status !== "completed") return
   const { plan, sha256, root: directory } = exit.state.metadata
-  if (directory === root && typeof plan === "string" && typeof sha256 === "string") return { plan, sha256 }
+  if (directory === root && typeof plan === "string" && typeof sha256 === "string")
+    return { plan, sha256, submission: exit.id }
 }
 
 export async function verifyPlan(root: string, plan: string, sha256: string) {
@@ -36,13 +40,39 @@ export async function verifyPlan(root: string, plan: string, sha256: string) {
   const hash = createHash("sha256")
   const chunk = Buffer.alloc(65536)
   let nonempty = false
+  let prefix = Buffer.alloc(0)
+  let size = 0
   for (;;) {
     const { bytesRead } = await handle.read(chunk, 0, chunk.length, null)
     if (!bytesRead) break
+    size += bytesRead
+    if (prefix.length < 65536)
+      prefix = Buffer.concat([prefix, chunk.subarray(0, Math.min(bytesRead, 65536 - prefix.length))])
     hash.update(chunk.subarray(0, bytesRead))
     nonempty ||= !!chunk.toString("utf8", 0, bytesRead).trim()
   }
   if (!nonempty || hash.digest("hex") !== sha256) throw new Error("The saved plan differs from the approved write")
+  if (prefix.toString("utf8").split(/\r?\n/, 1)[0].trimEnd() !== heading) return
+  if (size > 65536) throw new Error("A verified checklist must fit in 64 KiB")
+  return parseChecklist(prefix.toString("utf8"), root, plan)
+}
+
+export async function publicChecks(
+  root: string,
+  items: Item[],
+  pins: Record<string, string> | undefined,
+  readable: boolean,
+) {
+  const name = "sovereign.verify.json"
+  if (!readable || !pins?.[name]) throw new Error("A readable pinned public check declaration is required")
+  await using handle = await openReadable(root, path.join(root, name))
+  const bytes = await handle.readFile()
+  if (createHash("sha256").update(bytes).digest("hex") !== pins[name])
+    throw new Error("The public check declaration changed")
+  const text = bytes.toString("utf8")
+  const checks = registeredParentChecks(text, true)
+  if (items.some((item) => !checks?.has(item.check) || item.files.some((file) => Object.hasOwn(pins, file))))
+    throw new Error("Use a published project check and mutable source files for each checklist item")
 }
 
 export const ConfinedPlanExit = Tool.define(
@@ -78,7 +108,23 @@ export const ConfinedPlanExit = Tool.define(
           always: [],
           metadata: { filepath: file, disableAlways: true },
         })
-        yield* Effect.promise(() => verifyPlan(root, plan, sha256))
+        const items = yield* Effect.promise(() => verifyPlan(root, plan, sha256))
+        if (
+          !items &&
+          ctx.messages
+            .find((row) => row.info.id === user.id)
+            ?.parts.some((p) => p.type === "text" && !p.synthetic && /\bverified checklist\b/i.test(p.text))
+        )
+          throw new Error("The requested verified checklist must start with " + heading)
+        if (items)
+          yield* Effect.promise(() =>
+            publicChecks(
+              root,
+              items,
+              ctx.extra?.immutableInputs as Record<string, string> | undefined,
+              !!ctx.filesystem?.read(path.join(root, "sovereign.verify.json")),
+            ),
+          )
         return {
           title: "Planning complete",
           output: `Plan is ready at ${plan}. Ending planning turn.`,

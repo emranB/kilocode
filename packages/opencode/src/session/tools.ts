@@ -5,6 +5,7 @@ import type { Question } from "@/question" // kilocode_change
 import type { Intent } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import { sovereign, choose } from "@/kilocode/sovereign/authorization" // kilocode_change
 import type { Check } from "@/kilocode/sovereign/evidence"
+import * as Checklist from "@/kilocode/sovereign/checklist" // kilocode_change
 import { dispatchEdit } from "@/kilocode/sovereign/stale-edit" // kilocode_change
 import { workerCheckScope, type workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { Agent } from "@/agent/agent"
@@ -71,6 +72,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   parallelModelContexts?: Record<string, number>
   workerCatalog?: Record<string, { id: string; context: number }> // kilocode_change
   onWorkerPublication?: (receipt:import("@/kilocode/sovereign/confined-workers").WorkerPublication)=>void // kilocode_change
+  checklist?: { item: Checklist.Item; validate: () => Promise<void> } // kilocode_change
   diagnosticChecks?: Set<string>
   checkedRepair?: CheckedRepair
   approvedScope?: { directory: string; files: string[] }
@@ -141,6 +143,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       throw new Error("Worker authority changed during the request")
   }))
   // kilocode_change end
+  const projected = input.checklist && Checklist.projection(input.session.directory, input.checklist.item, cfg.immutable_inputs) // kilocode_change
   const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => {
     const extra = {
       model: input.model,
@@ -189,11 +192,13 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         editCheckpoint: input.editCheckpoint,
         scope: input.approvedScope,
         read: (file: string) => {
+          if (projected && !projected.has(file)) return false
           const relative = path.relative(location?.worktree && location.worktree !== "/" ? location.worktree : input.session.directory, file)
           return Permission.resolve("read", relative, input.agent.permission).action === "allow" &&
             Permission.resolve("read", relative, [...input.agent.permission, ...(input.session.permission ?? [])]).action === "allow"
         },
         packageWrite: (file: string) => {
+          if (input.checklist) return false // kilocode_change - a public check cannot publish package outputs
           const relative = path.relative(location?.worktree && location.worktree !== "/" ? location.worktree : input.session.directory, file)
           return Permission.resolve("edit", relative, input.agent.permission).action !== "deny" &&
             Permission.resolve("edit", relative, [...input.agent.permission, ...(input.session.permission ?? [])]).action !== "deny"
@@ -257,6 +262,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
               },
             }),
           ),
+          Effect.tap(() => input.checklist ? Effect.promise(input.checklist.validate) : Effect.void), // kilocode_change - recheck after waiting for a grant
           Effect.asVoid,
           Effect.orDie,
         ),
@@ -272,6 +278,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     permission: input.session.permission,
     networkRestricted: restricted, // kilocode_change - let the registry suppress code-mode in restricted sessions
   })) {
+    if (input.checklist && !["read", "edit", "write", "bash"].includes(item.id)) continue // kilocode_change
     const scopedEdit = input.approvedScope && (item.id === "edit" || item.id === "write")
     if (input.diagnosticChecks && !availableDuringDiagnosis(item.id) && !scopedEdit) continue
     const base = ToolJsonSchema.fromTool(item)
@@ -300,6 +307,13 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
               { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID },
               { args },
             )
+            // kilocode_change start - bind even mixed model tool calls to the current approved item
+            if (input.checklist) {
+              if (!Checklist.allowed(input.checklist.item, item.id, toRecord(args), input.session.directory))
+                throw new Error("The tool request is outside the current approved checklist item.")
+              yield* Effect.promise(input.checklist.validate)
+            }
+            // kilocode_change end
             // kilocode_change start
             const execute = item.id === "edit" && input.editCheckpoint
               ? dispatchEdit(toRecord(args), ctx, () => item.execute(args, ctx)) : item.execute(args, ctx)

@@ -29,6 +29,13 @@ Your job is to gather context, challenge assumptions, resolve design questions, 
 - Do not run mutating commands.
 - If implementation requires source edits or mutating commands, tell the user to switch to an implementation-capable agent.
 
+For an explicitly requested verified checklist with public checks, start the Markdown file with exactly "# Verified checklist". For each item in execution order, write these lines:
+- [ ] One concrete outcome
+  Files: `relative/source`
+  Read: `relative/context`
+  Check: `exact published command`
+Use comma-separated backticked paths for multiple files. Omit Read when unnecessary. Choose the check from the readable pinned sovereign.verify.json. Files must exclude the plan and protected inputs. The user reviews the exact list before Code can work on its first item.
+
 ## Completion Behavior
 
 - Keep planning until the important design decisions are resolved or explicitly marked out of scope.

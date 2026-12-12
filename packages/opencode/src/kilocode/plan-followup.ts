@@ -1,4 +1,5 @@
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
+import * as Checklist from "./sovereign/checklist"
 import { submittedPlan, verifyPlan } from "./sovereign/plan"
 import { Telemetry } from "@kilocode/kilo-telemetry"
 import { Agent } from "@/agent/agent"
@@ -272,6 +273,7 @@ export namespace PlanFollowup {
     model: MessageV2.User["model"]
     text: string
     synthetic?: boolean
+    checklist?: Approval
   }) {
     const msg: MessageV2.User = {
       id: MessageID.ascending(),
@@ -282,6 +284,19 @@ export namespace PlanFollowup {
       },
       agent: input.agent,
       model: input.model,
+    }
+    if (input.checklist) {
+      const { items, ...approval } = input.checklist
+      await Checklist.save(
+        {
+          ...approval,
+          session: input.sessionID,
+          turn: msg.id,
+          status: "running",
+          items: items.map((item, index) => ({ ...item, status: index === 0 ? "current" : "planned" })),
+        },
+        true,
+      )
     }
     await PlanFollowupRuntime.session((svc) =>
       Effect.gen(function* () {
@@ -305,14 +320,30 @@ export namespace PlanFollowup {
     reject: (requestID: Parameters<Question.Interface["reject"]>[0]) => Promise<void>
   }
 
-  function prompt(input: { sessionID: SessionID; abort: AbortSignal; question: QuestionRuntime }) {
+  type Approval = Pick<Checklist.Checklist, "root" | "plan" | "sha256" | "owner" | "submission"> & {
+    items: Checklist.Item[]
+  }
+
+  function prompt(input: {
+    sessionID: SessionID
+    abort: AbortSignal
+    question: QuestionRuntime
+    checklist?: Approval
+  }) {
     if (input.abort.aborted) return Promise.resolve(undefined)
     const promise = input.question.ask({
       sessionID: input.sessionID,
       questions: [
         {
-          question: "Ready to implement?",
-          questionKey: "plan.followup.question",
+          question: input.checklist
+            ? "Approve this ordered checklist, one item per Code turn?\n" +
+              input.checklist.plan +
+              " (" +
+              input.checklist.sha256 +
+              ")\n" +
+              input.checklist.items.map((item, i) => i + 1 + ". " + Checklist.instruction(item)).join("\n\n")
+            : "Ready to implement?",
+          ...(!input.checklist && { questionKey: "plan.followup.question" }),
           header: "Implement",
           headerKey: "plan.followup.header",
           // On CLI the main prompt input is hidden while a blocking question is active,
@@ -372,6 +403,7 @@ export namespace PlanFollowup {
   async function startNew(input: {
     sessionID: SessionID
     file?: string
+    checklist?: Approval
     messages: MessageV2.WithParts[]
     model: MessageV2.User["model"]
     abort?: AbortSignal
@@ -416,7 +448,49 @@ export namespace PlanFollowup {
             log.warn("failed to clear follow-up busy status", { sessionID: next.id, err })
           })
 
+        const schedule = () => {
+          const queue = provide({
+            directory: next.directory,
+            fn: async () => {
+              if (ctl.signal.aborted) {
+                await idle()
+                return
+              }
+              await PlanFollowupRuntime.loop(next.id)
+            },
+          })
+
+          void queue
+            .catch((error) => {
+              log.error("failed to start follow-up session", { sessionID: next.id, error })
+              void idle()
+            })
+            .finally(() => {
+              if (pending.get(next.id) === ctl) pending.delete(next.id)
+            })
+        }
+
         try {
+          if (input.checklist) {
+            if (input.abort?.aborted || ctl.signal.aborted) {
+              if (pending.get(next.id) === ctl) pending.delete(next.id)
+              await idle()
+              return
+            }
+            await inject({
+              sessionID: next.id,
+              agent: "code",
+              model: code.model,
+              checklist: input.checklist,
+              text: Checklist.instruction(input.checklist.items[0]),
+            })
+            if (!ctl.signal.aborted && !input.abort?.aborted) schedule()
+            else {
+              if (pending.get(next.id) === ctl) pending.delete(next.id)
+              await idle()
+            }
+            return
+          }
           const file = input.file ?? Session.plan(session, Instance.current)
           const todos = await PlanFollowupRuntime.todo.get(input.sessionID)
           const todoList = formatTodos(todos)
@@ -490,25 +564,7 @@ export namespace PlanFollowup {
             return
           }
 
-          const queue = provide({
-            directory: next.directory,
-            fn: async () => {
-              if (ctl.signal.aborted) {
-                await idle()
-                return
-              }
-              await PlanFollowupRuntime.loop(next.id)
-            },
-          })
-
-          void queue
-            .catch((error) => {
-              log.error("failed to start follow-up session", { sessionID: next.id, error })
-              void idle()
-            })
-            .finally(() => {
-              if (pending.get(next.id) === ctl) pending.delete(next.id)
-            })
+          schedule()
         } catch (error) {
           if (pending.get(next.id) === ctl) pending.delete(next.id)
           await idle()
@@ -538,7 +594,15 @@ export namespace PlanFollowup {
     if (sovereign ? !saved : !(await resolvePlan({ assistant, messages: input.messages, sessionID: input.sessionID })))
       return "break"
 
-    const answers = await prompt({ sessionID: input.sessionID, abort: input.abort, question: input.question })
+    const root = saved ? Instance.current.directory : ""
+    const items = saved && (await verifyPlan(root, saved.plan, saved.sha256))
+    const checklist = saved && items ? { ...saved, items, root, owner: input.sessionID } : undefined
+    const answers = await prompt({
+      sessionID: input.sessionID,
+      abort: input.abort,
+      question: input.question,
+      checklist,
+    })
     if (!answers) {
       Telemetry.trackPlanFollowup(input.sessionID, "dismissed")
       return "break"
@@ -561,6 +625,7 @@ export namespace PlanFollowup {
       const file = saved ? undefined : (await locatePlan(input.sessionID, input.messages)).file
       await startNew({
         sessionID: input.sessionID,
+        checklist,
         file: saved?.plan ?? (file && PlanFile.display(file, ctx)),
         messages: input.messages,
         model: user.model,
@@ -574,11 +639,20 @@ export namespace PlanFollowup {
       const code = await resolveCodeModel({
         model: user.model,
       })
+      if (saved && !checklist) {
+        const previous = await Checklist.load(input.sessionID)
+        if (previous && previous.status !== "archived") {
+          previous.status = "archived"
+          await Checklist.save(previous)
+        }
+      }
+      if (input.abort.aborted) return "break"
       const msg = await inject({
         sessionID: input.sessionID,
         agent: "code",
         model: code.model,
-        text: "Implement the plan above.",
+        checklist,
+        text: checklist ? Checklist.instruction(checklist.items[0]) : "Implement the plan above.",
       })
       await PlanFollowupRuntime.session((svc) =>
         svc.setAgentModel({

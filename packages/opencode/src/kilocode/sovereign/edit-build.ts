@@ -54,13 +54,13 @@ export function permitsPublicTest(task: string) {
 
 // These are the published parent checks. A parallel branch's private plan
 // can use different arguments and does not authorize a parent shell command.
-export function registeredParentChecks(manifest: string) {
+export function registeredParentChecks(manifest: string, includeSingle = false) {
   const data = JSON.parse(manifest)
   const success = data?.success?.success ?? data?.success
   if (!success || Array.isArray(success) || typeof success !== "object") return
   const commands = Object.values(success).filter((command): command is string =>
     typeof command === "string" && command.trim().length > 0 && command.length <= 1000)
-  if (commands.length && (commands.length > 1 || data.parallel) && commands.length <= 32) return new Set(commands)
+  if (commands.length && (includeSingle || commands.length > 1 || data.parallel) && commands.length <= 32) return new Set(commands)
 }
 
 // A branch check may also have its own exact parent shell grant. It is a

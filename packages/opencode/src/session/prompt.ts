@@ -1,3 +1,4 @@
+import * as ChecklistTurn from "@/kilocode/session/checklist-turn" // kilocode_change
 import { nativePublicApi, nativeFunctionScope, nativeBodyAlternatives, type NativeFunctionScope } from "@/kilocode/sovereign/module-fragment"
 import { candidateChange, candidateDiagnostic, checkedSourceKey, checkedProposalMessage, validationFeedback, type EditValidation, type CheckedComparison, type CheckedTrace, improvedPublicCandidate, registerCandidateCheck, type CandidateCheckResult } from "@/kilocode/sovereign/candidate-check" // kilocode_change
 import { receipt } from "@/kilocode/session/local-read" // kilocode_change
@@ -2171,16 +2172,26 @@ export const layer = Layer.effect(
         if (input.resume && step === 0 && KiloSessionContinuation.target(msgs) !== input.resume) break // kilocode_change
         if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
 
+        // kilocode_change start - restore the approved scope independently of model history
+        const checklist = sovereign && lastUser.agent === "code" && latest.userMessage
+          ? yield* ChecklistTurn.restore(latest.userMessage, ctx.directory, snapshots) : undefined
+        if (checklist?.turn === lastUser.id && checklist.status !== "running") break
+        const item = checklist?.items.find(i => i.status === "current")
+        if (checklist) {
+          msgs = msgs.filter(row => row.info.id === lastUser.id || row.info.role === "assistant" && row.info.parentID === lastUser.id)
+        }
+        // kilocode_change end
+
         // kilocode_change start - resolve a standalone workspace question from the executing session
         const localQuestion =
-          step === 0 && !input.resume && !session.parentID && !GoalState.active(sessionID) &&
+          !checklist && step === 0 && !input.resume && !session.parentID && !GoalState.active(sessionID) &&
           lastUser.model.providerID === "ollama" && ["code", "ask", "plan"].includes(lastUser.agent) &&
           !lastUser.system && lastUser.format?.type !== "json_schema" && lastAssistant?.parentID !== lastUser.id && latest.userMessage
         const cwdQuestion = localQuestion && KiloSessionPrompt.asksWorkingDirectory(localQuestion.parts)
         const folder = localQuestion && directoryName(localQuestion.parts)
         const ownedStop = localQuestion && lastUser.agent === "code" && trackedStop(localQuestion.parts, msgs, sessionID)
         const authored = latest.userMessage?.parts.filter(part => part.type === "text" && !part.synthetic && !part.ignored)
-        const request = !session.parentID && authored?.length === 1 && authored[0].type === "text" ? intent(authored[0].text) : undefined
+        const request = !checklist && !session.parentID && authored?.length === 1 && authored[0].type === "text" ? intent(authored[0].text) : undefined
         const local = sovereign && request && (request.operation === "mkdir" || removal(request.operation)) && step === 0 && !input.resume && lastAssistant?.parentID !== lastUser.id &&
           !GoalState.active(sessionID) && !lastUser.system && lastUser.format?.type !== "json_schema" &&
           lastUser.agent === "code"
@@ -2281,7 +2292,7 @@ export const layer = Layer.effect(
         // kilocode_change end
 
         if (
-          !strategy && !guidance && !actionRetry && !parentRepair && !checkedWrite && !completeRecovery.pending && !privateCheck && // kilocode_change - the verifier can continue a completed turn
+          !checklist && !strategy && !guidance && !actionRetry && !parentRepair && !checkedWrite && !completeRecovery.pending && !privateCheck && // kilocode_change - the verifier can continue a completed turn
           lastAssistant?.finish &&
           !["tool-calls"].includes(lastAssistant.finish) &&
           lastAssistant.id !== input.resume && // kilocode_change
@@ -2320,7 +2331,7 @@ export const layer = Layer.effect(
         // kilocode_change - only the native runner can reject the actual next tool request.
         const protectedOllamaTurn = model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" &&
           KiloSessionMessageOrder.latestInstructionIndex(msgs) === 0
-        const task = tasks.pop()
+        const task = checklist ? undefined : tasks.pop() // kilocode_change
 
         if (task?.type === "subtask") {
           yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs })
@@ -2359,7 +2370,7 @@ export const layer = Layer.effect(
         }
 
         if (
-          lastFinished &&
+          !checklist && lastFinished && // kilocode_change
           !strategy && lastFinished.summary !== true && // kilocode_change
           !(protectedOllamaTurn && lastFinished.id === lastAssistant?.id && hasToolCalls && lastFinished.finish === "tool-calls") && // kilocode_change
           (yield* compaction.isOverflow({ tokens: lastFinished.tokens, model }))
@@ -2407,7 +2418,7 @@ export const layer = Layer.effect(
         const maxSteps = agent.steps ?? Infinity
         const isLastStep = step >= maxSteps
         // kilocode_change start - factual replies do not enter the plan workflow
-        if (!cwdQuestion) {
+        if (!cwdQuestion && !checklist) {
           msgs = yield* SessionReminders.apply({ messages: msgs, agent, session }).pipe(
             Effect.provideService(RuntimeFlags.Service, flags),
             Effect.provideService(FSUtil.Service, fsys),
@@ -2540,13 +2551,13 @@ export const layer = Layer.effect(
           continue
         }
         // kilocode_change end
-        const outcome: "break" | "continue" | "retry" = yield* Effect.gen(function* () {
+        const outcome = yield* Effect.gen(function* () { // kilocode_change
           const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
           const namedAgentTypes = lastUserMsg?.parts.flatMap((p) => (p.type === "agent" ? [p.name] : [])) ?? [] // kilocode_change
           const promptOps = yield* ops(sessionID) // kilocode_change
 
           // kilocode_change start
-          const notify = BoardContext.allowed({ session, agent, user: lastUser })
+          const notify = !checklist && BoardContext.allowed({ session, agent, user: lastUser })
             ? yield* BoardContext.notifier({ cache: board, session, agent, user: lastUser }).pipe(
                 Effect.provideService(Config.Service, config),
                 Effect.provideService(Database.Service, database),
@@ -2578,7 +2589,11 @@ export const layer = Layer.effect(
               new Set(pendingWorkerChecks(msgs, lastUser.id, ctx.directory)?.commands)) : undefined
           const repairSite = repairState?.site
           let publication:import("@/kilocode/sovereign/confined-workers").WorkerPublication|undefined
+          // kilocode_change start
+          const validate = () => ChecklistTurn.validate(checklist!, ctx.worktree, agent, session, immutableInputs)
+          // kilocode_change end
           const tools = yield* SessionTools.resolve({
+            checklist: item ? { item, validate } : undefined, // kilocode_change
             onWorkerPublication:r=>{publication=r},
             checkedRepair: repairSite,
             // kilocode_change start - bind native replay suppression to the current work turn
@@ -2588,7 +2603,7 @@ export const layer = Layer.effect(
             // kilocode_change end
             filesystem: sovereign ? { intent: request, question } : undefined, // kilocode_change
             diagnosticChecks: diagnosing || (controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length) ? declared : undefined,
-            approvedScope: controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length ? { directory: ctx.directory, files: approvedDebugFiles } : undefined,
+            approvedScope: item ? { directory: ctx.directory, files: item.files } : controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length ? { directory: ctx.directory, files: approvedDebugFiles } : undefined,
             retainedWorkerGuidance: evidence.workerGuidance(),
             parallelModelContexts: Object.fromEntries(Object.values(workerCatalog ?? {}).map(entry => [entry.id, entry.limit.context])),
             workerCatalog: Object.fromEntries(Object.values(workerCatalog ?? {}).map(entry => [entry.id, { id: entry.api.id, context: entry.limit.context }])), // kilocode_change
@@ -2600,7 +2615,7 @@ export const layer = Layer.effect(
             model,
             processor: handle,
             namedAgentTypes, // kilocode_change
-            messages: msgs,
+            messages: checklist && item ? ChecklistTurn.context(msgs, lastUser.id, item) : msgs, // kilocode_change
             promptOps,
             goalOps: goals, // kilocode_change
             memoryCache, // kilocode_change
@@ -2621,6 +2636,17 @@ export const layer = Layer.effect(
             // kilocode_change end
           )
 
+          // kilocode_change start
+          if (checklist) {
+            const result = yield* ChecklistTurn.run({
+              state: checklist, user: lastUser, prior: msgs, handle, sessions, tools, agent, model, session, validate,
+              paused: checklist.turn !== lastUser.id, last: isLastStep, covers: snapshots.covers,
+              checkpoint: snapshots.track({ sessionID, messageID: msg.id, snapshotInitialization: "wait" }),
+            }).pipe(Effect.provideService(Database.Service, database), Effect.onInterrupt(() => ChecklistTurn.interrupt(checklist, lastUser.id)))
+            if (result === "blocked") closeReasons.set(sessionID, "error")
+            return result === "retry" ? result : "checklist" as const
+          }
+          // kilocode_change end
           const stopRevision = (text: string) => Effect.gen(function* () {
             const end = Date.now()
             yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
@@ -4860,6 +4886,7 @@ export const layer = Layer.effect(
           Effect.ensuring(instruction.clear(handle.message.id)),
           Effect.onInterrupt(() => finalize),
         )
+        if (outcome === "checklist") break // kilocode_change
         if (outcome === "retry") continue
         if (outcome === "break") {
           if (terminal || stoppedNoChange || stoppedEdit || stoppedInvalidTool) break
