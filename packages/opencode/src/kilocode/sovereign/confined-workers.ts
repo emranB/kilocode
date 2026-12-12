@@ -423,8 +423,17 @@ function rejectedChanges(files: Record<string, string | null>, proposal: { path:
   })
 }
 
-function wholeFileProposal(check: FailedCheck, editable: readonly string[], observations: CheckObservation[], edits: Output) {
-  if (!check.contract) return
+export function wholeFileProposal(previous: FailedCheck, check: FailedCheck, editable: readonly string[],
+  observations: CheckObservation[], edits: Output, commands: readonly (readonly string[])[],
+  diagnosed: boolean, rejectionRepair: boolean) {
+  if (!check.contract || advancedCheck(previous, check, commands, editable)) return
+  if (check.contract.endOfInput) {
+    // A tail-only repair has returned to the same EOF fault on a distinct checked revision.
+    const file = check.contract.endOfInput.file
+    if (rejectionRepair || !editable.includes(file) || previous.contract?.endOfInput?.file !== file ||
+      previous.command !== check.command || previous.snapshot === check.snapshot || !previous.receipt ||
+      !check.receipt || previous.receipt === check.receipt) return
+  } else if (!diagnosed || check.contract.parser || browserParserFailure(check.contract.page)) return
   const publicSite = (site: { file: string }) => !editable.includes(site.file)
   const priorAttempt = {
     checkedCandidate: check.snapshot,
@@ -1279,13 +1288,9 @@ export function confinedWorkers(
                   !textOpportunity && !triedWholeFile &&
                   !widen &&
                   index === attempts.length - 1 &&
-                  latestCheck?.contract &&
-                  !advancedCheck(draft.latestCheck, latestCheck, commands, branch.files) &&
-                  (triedStatement || Object.values(diagnoses).some(Boolean)) &&
-                  !latestCheck.contract.parser &&
-                  !latestCheck.contract.endOfInput &&
-                  !browserParserFailure(latestCheck.contract.page)
-                    ? wholeFileProposal(latestCheck, branch.files, observations, edits)
+                  latestCheck
+                    ? wholeFileProposal(draft.latestCheck, latestCheck, branch.files, observations, edits, commands,
+                        triedStatement || Object.values(diagnoses).some(Boolean), !!repairRejection)
                     : undefined
                 // Keep a different eligible approach available after the scoped response is checked.
                 const localizedTarget = target && target.kind !== "public source selection"
