@@ -144,7 +144,8 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
       target ? name === target : !Object.hasOwn(input, "filePath") && item.files.length === 1)
     const page = file && call.tool !== "write" ? observedPage(history, state.root, file) : undefined
     // An omitted target is unambiguous only for a single approved file. Keep every supplied precondition.
-    const small = item.files.length === 1 && !!file && !!page?.complete && page.end <= 80 && page.text.length <= 4096
+    const bounded = item.files.length === 1 && !!file && !!page?.complete && page.text.length <= 4096
+    const small = bounded && page.end <= 80
     if (metadata?.outOfRangeRead) {
       if (!file || !page || call.tool !== "edit" || page.receipt !== metadata.outOfRangeRead || lineEditInputError(input) ||
           (input.expectedSourceHash !== undefined && input.expectedSourceHash !== page.sourceHash)) return
@@ -161,7 +162,8 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
       call.tool === "edit" && metadata?.checklistRejection === "arguments" && ("startLine" in input || "endLine" in input)
     // The full-file proposal discards both selectors. A positive endpoint past EOF
     // cannot identify a line to edit, but does not invalidate the complete read.
-    if (small && rejectedRange && typeof input.newString === "string" &&
+    // This retry sends unnumbered content. Its size is bounded independently of line count.
+    if (bounded && rejectedRange && typeof input.newString === "string" &&
         (input.startLine === undefined || input.endLine === undefined) &&
         Object.keys(input).every(key => ["filePath", "startLine", "endLine", "newString"].includes(key)) &&
         [input.startLine, input.endLine].every(n => n === undefined || (Number.isSafeInteger(n) && n >= 1)))

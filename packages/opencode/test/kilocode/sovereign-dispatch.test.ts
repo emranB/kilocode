@@ -356,6 +356,7 @@ if (!sovereign) {
     { scenario: "scoped proposal with selector", count: 4, reason: "endLine" },
     { scenario: "selector write unchanged", count: 4, reason: "checked write did not change" },
     { scenario: "missing selectors across tools", count: 4, reason: "Checklist blocked" },
+    { scenario: "selector omitted targets on a longer complete read", count: 4, reason: "Checklist blocked", line: {} },
     { scenario: "selector omitted targets", count: 4, reason: "Checklist blocked", line: {} },
     { scenario: "selector malformed target", count: 3, reason: "filePath must be a string", line: { filePath: null } },
     { scenario: "selector different target", count: 3, reason: "Missing required startLine, endLine", line: { filePath: "README.md" } },
@@ -438,6 +439,7 @@ if (!sovereign) {
       const objective = scenario === "current objective after reads and duplicate draft"
       const unchanged = scenario === "selector write unchanged"
       const omitted = endLine !== undefined
+      const longer = scenario === "selector omitted targets on a longer complete read"
       const malformed = scenario === "scoped proposal with selector"
       const selector = scenario === "missing selectors across tools" || unchanged || omitted || malformed || !!line
       const additive = scenario.startsWith("additive edit ")
@@ -478,7 +480,7 @@ if (!sovereign) {
       const files = {
         "plan.md": plan,
         "sovereign.verify.json": manifest,
-        [file]: range ? range.source : scoped ? scoped.source : additive || contract || replaceAll || objective || selector ? anchorFixture.source : recorded ? saved.source : "export default 0",
+        [file]: longer ? "// observed line\n".repeat(83) + anchorFixture.source : range ? range.source : scoped ? scoped.source : additive || contract || replaceAll || objective || selector ? anchorFixture.source : recorded ? saved.source : "export default 0",
         [item.read[0]]: recorded ? syntaxFixture.reference : "Export one." + (handoff ? "\nDetail.".repeat(39) + "\nBeyond first page." : ""),
       }
       if (contract) files["smoke.test.mjs"] = contractFixture.caller
@@ -534,7 +536,7 @@ if (!sovereign) {
           if ((range || selector) && n >= proposalAt) {
             const spec = body.tools[0].function
             expect(spec.description).toContain(path.join(box.path, file))
-            expect(spec.description).toContain(range ? "lines 1-13" : "lines 1-5")
+            expect(spec.description).toContain(range ? "lines 1-13" : longer ? "lines 1-88" : "lines 1-5")
             expect(spec.description).toContain(sha(files[file]))
             expect(Object.keys(spec.parameters.properties)).toEqual(["content"])
             expect(spec.parameters).toMatchObject({ required: ["content"], additionalProperties: false })
@@ -952,14 +954,14 @@ if (!sovereign) {
             expect(await Bun.file(target).text()).toBe(files[file])
             return
           }
-          if (!omitted) expect(calls[2].at(-1)?.content).toContain(JSON.stringify({ filePath: target, startLine: 1, endLine: 5,
+          if (!omitted && !longer) expect(calls[2].at(-1)?.content).toContain(JSON.stringify({ filePath: target, startLine: 1, endLine: 5,
             newString: "<your complete updated lines>" }))
           expect(calls[3].at(-2)?.content).toContain(omitted ? "Missing required startLine." : line ? "Missing required filePath, startLine, endLine" : "Missing required startLine, endLine")
           const prompt = calls[3].at(-1)?.content
           expect(catalogs[3]).toEqual(["propose_file"])
           expect(prompt).not.toContain("<your addition>")
           expect(prompt).toContain("propose_file")
-          expect(prompt).toContain(anchorFixture.baseHash)
+          expect(prompt).toContain(sha(files[file]))
           expect(prompt).toContain(files[file].trimEnd())
           expect(prompt).toContain(Checklist.instruction(item))
           expect(await Bun.file(target).text()).toBe(unchanged ? files[file] : files[file] + "// model-supplied correction\n")
