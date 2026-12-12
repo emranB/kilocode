@@ -9,6 +9,7 @@ import { repairDrafts, rejectedFragments, syntaxRepairContent, syntaxRepairSchem
 import { parentAssertion } from "@/kilocode/sovereign/parent-assertion"
 import { checkFault } from "@/kilocode/sovereign/check-context"
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
+import { pendingPlan } from "@/kilocode/sovereign/plan" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
@@ -3869,8 +3870,23 @@ export const layer = Layer.effect(
           const workspaceTask = controlledMode === "code" && requestsWorkspaceWork(taskText)
           const review = (guidedMode || (workspaceTask && !terminal && !outcomeReviewOffered)) && !isLastStep && result === "continue"
           const nativeStop = workspaceTask && result === "stop"
-          const reviewParts = (review || nativeStop || (workspaceTask && isLastStep && !terminal && result === "continue")) && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)
+          const planStop = sovereign && controlledMode === "plan" && tools.plan_exit && result === "continue" && handle.message.finish === "stop" // kilocode_change
+          const reviewParts = (review || nativeStop || planStop || (workspaceTask && isLastStep && !terminal && result === "continue")) && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)
             ? yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database)) : undefined
+          if (planStop && reviewParts && !visibleText(reviewParts) && !reviewParts.some(part => part.type === "tool")) {
+            const pending = pendingPlan(msgs, lastUser)
+            if (pending) {
+              if (!isLastStep && !debugRetries.has(pending.key)) {
+                debugRetries.add(pending.key)
+                actionRetry = pending.direction
+                return "continue" as const
+              }
+              const end = Date.now()
+              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+                text: "Planning stopped before the plan was submitted for review.", time: { start: end, end } })
+              return "break" as const
+            }
+          }
           const workerVerdict = reviewParts && workspaceTask
             ? pendingWorkerChecks([...msgs, {info:handle.message, parts:reviewParts}], lastUser.id, ctx.directory) : undefined
           const pendingWorker = reviewParts && pendingWorkerExit(workerVerdict, result, handle.message.finish, reviewParts)

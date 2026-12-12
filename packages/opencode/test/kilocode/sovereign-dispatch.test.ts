@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { createHash } from "node:crypto"
 import { mkdir, readdir, rename, symlink, writeFile } from "node:fs/promises"
 import { Effect, Exit, Fiber, Layer } from "effect"
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
@@ -232,6 +233,165 @@ if (!sovereign) {
       expect((await readdir(box.path)).filter((f) => f === "encode.js" || f === "decode.js")).toEqual([])
     },
     17000,
+  )
+
+  test.each(["same response", "empty after failed submission", "repeated empty", "step limit", "denied save"] as const)(
+    "native Plan replay: %s",
+    async (scenario) => {
+      const name = "plans/design.md"
+      const content = "# Verified checklist\n- [ ] Validate the output\n  Files: `output.js`\n  Check: `node check.js`"
+      const manifest = JSON.stringify({ success: { test: "node check.js" } })
+      const sha = (text: string) => createHash("sha256").update(text).digest("hex")
+      const permission = {
+        "*": "deny",
+        read: "allow",
+        edit: { [name]: "allow" },
+        plan_exit: "allow",
+      } as const
+      await using box = await tmpdir({
+        git: true,
+        config: {
+          model: "ollama/" + small,
+          small_model: "ollama/" + small,
+          snapshot: false,
+          enabled_providers: ["ollama"],
+          permission,
+          agent: { plan: { permission, steps: scenario === "step limit" ? 2 : 6 } },
+          immutable_inputs: { "sovereign.verify.json": sha(manifest) },
+          provider: {
+            ollama: {
+              npm: "@ai-sdk/openai-compatible",
+              options: { baseURL: "http://127.0.0.1:11434/v1" },
+              models: { [small]: { name: small, tool_call: true, limit: { context: 32768, output: 2048 } } },
+            },
+          },
+        },
+      })
+      await mkdir(path.join(box.path, "plans"))
+      await writeFile(path.join(box.path, "sovereign.verify.json"), manifest)
+      const file = path.join(box.path, name)
+      const pending = scenario !== "denied save" && scenario !== "same response"
+      const write = { function: { name: "write", arguments: { filePath: file, content } } }
+      const submit = (path: string) => ({ function: { name: "plan_exit", arguments: { path } } })
+      let calls = 0
+      const original = globalThis.fetch
+      globalThis.fetch = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const req = new Request(input, init)
+          if (req.method !== "POST") return Response.json({ models: [{ name: small }] })
+          const body = await req.json()
+          let message: object = { content: "Session title" }
+          if (body.tools?.length) {
+            calls++
+            if (calls === 1)
+              message = {
+                content: "I will save the plan and submit it.",
+                tool_calls: [write, submit(pending ? path.join(box.path, "plans", "unsaved.md") : file)],
+              }
+            else if (pending && calls === 2) message = { content: "" }
+            else if (pending && calls === 3) {
+              expect(JSON.stringify(body.messages)).toContain("Submit the saved plan with plan_exit")
+              message = scenario === "repeated empty" ? { content: "" } : { tool_calls: [submit(file)] }
+            } else message = { content: "I am blocked by the declined save." }
+          }
+          return new Response(
+            [
+              { model: small, message },
+              { model: small, message: {}, done: true, done_reason: "stop", prompt_eval_count: 7264, eval_count: 1 },
+            ]
+              .map((row) => JSON.stringify(row))
+              .join("\n"),
+          )
+        },
+        { preconnect: original.preconnect },
+      )
+
+      async function request(route: string, body?: unknown) {
+        const res = await Server.Default().app.request(route, {
+          method: body === undefined ? "GET" : "POST",
+          body: JSON.stringify(body),
+          headers: { "content-type": "application/json", "x-kilo-directory": box.path },
+        })
+        if (!res.ok) throw new Error(await res.text())
+        return res.json()
+      }
+      try {
+        const session = await request("/session", { title: "Plan replay" })
+        const url = "/session/" + session.id
+        const turn = request(url + "/message", {
+          agent: "plan",
+          model: { providerID: "ollama", modelID: small },
+          parts: [
+            { type: "text", text: "The requested plan belongs at `" + file + "`. Save and submit it for review." },
+          ],
+        })
+        async function question() {
+          for (;;) {
+            const rows = (await request("/question")) as {
+              id: string
+              sessionID: string
+              questions: { question: string }[]
+            }[]
+            const row = rows.find((row) => row.sessionID === session.id)
+            if (row) return row
+            await Promise.race([
+              Bun.sleep(10),
+              turn.then((value) => {
+                throw new Error(JSON.stringify(value))
+              }),
+            ])
+          }
+        }
+        try {
+          const authorization = await question()
+          expect(authorization.questions[0].question).toContain(file)
+          await request("/question/" + authorization.id + "/reply", {
+            answers: [[scenario === "denied save" ? "Deny" : "Authorize this target"]],
+          })
+          if (scenario === "same response" || scenario === "empty after failed submission") {
+            const review = await question()
+            expect(review.questions[0].question).toContain(name + " (" + sha(content) + ")")
+            await request("/question/" + review.id + "/reject", {})
+          }
+          const answer = await turn
+          expect(answer.info.error).toBeUndefined()
+          const history: import("@/session/message-v2").WithParts[] = await request(url + "/message")
+          const parts = history.flatMap((row) => row.parts).filter((p) => p.type === "tool")
+          expect(parts.slice(0, 2).map((p) => p.tool)).toEqual(["write", "plan_exit"])
+          expect(parts[0].messageID).toBe(parts[1].messageID)
+          expect(parts[0].state.status).toBe(scenario === "denied save" ? "error" : "completed")
+          if (pending)
+            expect(parts[1].state).toMatchObject({
+              status: "error",
+              error: "Save the submitted plan with an authorized Plan write first",
+            })
+          if (scenario === "denied save") {
+            expect(parts[1].state.status).toBe("error")
+            expect(await Bun.file(file).exists()).toBe(false)
+          } else if (scenario === "repeated empty" || scenario === "step limit") {
+            expect(calls).toBe(scenario === "step limit" ? 2 : 3)
+            expect(answer.parts).toContainEqual(
+              expect.objectContaining({ text: "Planning stopped before the plan was submitted for review." }),
+            )
+          } else {
+            expect(calls).toBe(pending ? 3 : 1)
+            expect(parts.at(-1)?.state).toMatchObject({
+              status: "completed",
+              metadata: {
+                plan: name,
+                sha256: sha(content),
+              },
+            })
+          }
+        } finally {
+          await request(url + "/abort", {})
+          await turn
+        }
+      } finally {
+        globalThis.fetch = original
+      }
+    },
+    15000,
   )
 
   const it = testEffect(Layer.mergeAll(AppNodeBuilder.build(ToolRegistry.node), AppNodeBuilder.build(Permission.node)))

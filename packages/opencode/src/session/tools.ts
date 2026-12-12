@@ -6,6 +6,7 @@ import type { Intent } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import { sovereign, choose } from "@/kilocode/sovereign/authorization" // kilocode_change
 import type { Check } from "@/kilocode/sovereign/evidence"
 import * as Checklist from "@/kilocode/sovereign/checklist" // kilocode_change
+import { planSequence } from "@/kilocode/sovereign/plan" // kilocode_change
 import { dispatchEdit } from "@/kilocode/sovereign/stale-edit" // kilocode_change
 import { workerCheckScope, type workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { Agent } from "@/agent/agent"
@@ -94,6 +95,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
 }) {
   const location = sovereign ? yield* InstanceState.context : undefined // kilocode_change
   if (location && location.directory !== input.session.directory) throw new Error("Session workspace mismatch") // kilocode_change
+  const sequence = sovereign && input.agent.name === "plan" ? planSequence(input.processor.message) : undefined // kilocode_change
   const tools: Record<string, AITool> = {}
   const run = yield* EffectBridge.make()
   const plugin = yield* Plugin.Service
@@ -346,7 +348,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
               output,
             )
             return yield* finish(item.id, output, options) // kilocode_change
-          }),
+          }).pipe(effect => sequence ? sequence(item.id, toRecord(args).filePath, effect) : effect), // kilocode_change
           options.abortSignal, // kilocode_change - interrupt the permission waiter with its owning SDK call
         )
       },

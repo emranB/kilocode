@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import path from "node:path"
-import { Effect, Schema } from "effect"
+import { Context, Effect, Schema, Semaphore } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import type { MessageV2 } from "@/session/message-v2"
 import * as Tool from "@/tool/tool"
@@ -8,6 +8,43 @@ import { openReadable, protectedName, relative } from "./filesystem"
 
 import { heading, parseChecklist, type Item } from "./checklist"
 import { registeredParentChecks } from "./edit-build"
+
+const missingWrite = "Save the submitted plan with an authorized Plan write first"
+
+function revision(metadata: Tool.ExecuteResult["metadata"]) {
+  const file = metadata.filepath
+  const sha256 = metadata.committedWrite?.after
+  if (typeof file === "string" && typeof sha256 === "string") return { file, sha256 }
+}
+
+// A catalog belongs to one assistant response. Sibling calls can start before
+// the SDK has delivered their tool results to the session processor.
+const Batch = Context.Reference<
+  | {
+      owner: MessageV2.Assistant
+      writes: ReadonlyMap<string, string | undefined>
+    }
+  | undefined
+>("kilo/plan/Batch", { defaultValue: () => undefined })
+
+export function planSequence(owner: MessageV2.Assistant) {
+  const lock = Semaphore.makeUnsafe(1)
+  const writes = new Map<string, string | undefined>()
+  return <A extends Tool.ExecuteResult, E, R>(tool: string, target: unknown, execute: Effect.Effect<A, E, R>) => {
+    if (tool === "plan_exit") return execute.pipe(Effect.provideService(Batch, { owner, writes }), lock.withPermits(1))
+    if (tool !== "write" && tool !== "edit") return execute
+    return lock.withPermits(1)(
+      Effect.gen(function* () {
+        // A failed replacement must not fall back to an older revision in this batch.
+        if (typeof target === "string") writes.set(path.resolve(owner.path.cwd, target), undefined)
+        const result = yield* execute
+        const saved = revision(result.metadata)
+        if (saved) writes.set(saved.file, saved.sha256)
+        return result
+      }),
+    )
+  }
+}
 
 function planParts(messages: MessageV2.WithParts[], user: MessageV2.User) {
   return messages
@@ -19,6 +56,33 @@ function planParts(messages: MessageV2.WithParts[], user: MessageV2.User) {
         info.sessionID === user.sessionID,
     )
     .flatMap((message) => message.parts)
+}
+
+export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.User) {
+  const parts = planParts(messages, user)
+  // Skip empty model steps, but stop at a user-facing answer or decision.
+  const last = parts.findLastIndex(
+    (part) => part.type === "tool" || (part.type === "text" && !part.synthetic && !!part.text.trim()),
+  )
+  const tail = parts[last]
+  if (tail?.type !== "tool") return
+  const failed = tail.tool === "plan_exit" && tail.state.status === "error" ? tail.state : undefined
+  // A missing receipt or a validation failure after an authorized submission is recoverable.
+  if (failed && (failed.metadata?.permissionDecision || (failed.error !== missingWrite && !failed.metadata?.approval)))
+    return
+  const save = failed ? parts.slice(0, last).findLast((part) => part.type === "tool") : tail
+  if (save?.type !== "tool" || !["write", "edit"].includes(save.tool) || save.state.status !== "completed") return
+  const saved = revision(save.state.metadata)
+  if (!saved) return
+  return {
+    key: save.id,
+    direction:
+      "The plan was saved at " +
+      JSON.stringify(saved.file) +
+      ". " +
+      (failed && failed.error !== missingWrite ? "Address the recorded submission error using permitted tools. " : "") +
+      "Submit the saved plan with plan_exit for user review, or ask a necessary planning question.",
+  }
 }
 
 export function submittedPlan(messages: MessageV2.WithParts[], user: MessageV2.User, root: string) {
@@ -99,9 +163,18 @@ export const ConfinedPlanExit = Tool.define(
             part.state.metadata.filepath === file &&
             part.state.metadata.committedWrite,
         )
-        const sha256 =
-          write?.type === "tool" && write.state.status === "completed" && write.state.metadata.committedWrite.after
-        if (typeof sha256 !== "string") throw new Error("Save the submitted plan with an authorized Plan write first")
+        const batch = yield* Batch
+        const current =
+          batch?.owner.id === ctx.messageID &&
+          batch.owner.sessionID === ctx.sessionID &&
+          batch.owner.parentID === user.id &&
+          batch.owner.agent === "plan"
+            ? batch.writes
+            : undefined
+        const sha256 = current?.has(file)
+          ? current.get(file)
+          : write?.type === "tool" && write.state.status === "completed" && revision(write.state.metadata)?.sha256
+        if (typeof sha256 !== "string") throw new Error(missingWrite)
         yield* ctx.ask({
           permission: "plan_exit",
           patterns: [plan],
