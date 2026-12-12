@@ -613,18 +613,22 @@ if (!sovereign) {
   test.each([
     "same response", "empty after failed submission", "repeated empty", "step limit", "denied save",
     "text before save", "unchanged evidence", "planning question", "stop before save", "unsaved document",
+    "repair malformed revision", "unchanged malformed revision",
   ] as const)(
     "native Plan replay: %s",
     async (scenario) => {
       const name = "plans/design.md"
       const content = "# Verified checklist\n- [ ] Validate the output\n  Files: `output.js`\n  Check: `node check.js`"
+      const malformed = scenario.endsWith("malformed revision")
+      const corrected = content.replace("  Check:", "  Read: `check.js`\n  Check:")
+      const duplicated = content.split("\n").slice(0, 2).join("\n") + "\n" + corrected
       const manifest = JSON.stringify({ success: { test: "node check.js" } })
       const sha = (text: string) => createHash("sha256").update(text).digest("hex")
       const permission = {
         "*": "deny",
         read: "allow",
         edit: { [name]: "allow" },
-        plan_exit: scenario === "unsaved document" ? { [name]: "allow" as const } : "allow",
+        plan_exit: scenario === "unsaved document" || malformed ? { [name]: "allow" as const } : "allow",
       } as const
       await using box = await tmpdir({
         git: true,
@@ -634,7 +638,7 @@ if (!sovereign) {
           snapshot: false,
           enabled_providers: ["ollama"],
           permission,
-          agent: { plan: { permission, steps: scenario === "step limit" ? 2 : scenario === "unsaved document" ? 9 : 6 } },
+          agent: { plan: { permission, steps: scenario === "step limit" ? 2 : scenario === "unsaved document" || malformed ? 9 : 6 } },
           immutable_inputs: { "sovereign.verify.json": sha(manifest) },
           provider: {
             ollama: {
@@ -648,6 +652,7 @@ if (!sovereign) {
       await mkdir(path.join(box.path, "plans"))
       await writeFile(path.join(box.path, "sovereign.verify.json"), manifest)
       const file = path.join(box.path, name)
+      if (malformed) await writeFile(file, content)
       const pending = ["empty after failed submission", "repeated empty", "step limit"].includes(scenario)
       const opening = ["text before save", "unchanged evidence", "stop before save"].includes(scenario)
       const saveStep = scenario === "text before save" ? 4 : opening ? 2 : 1
@@ -664,7 +669,28 @@ if (!sovereign) {
           let message: object = { content: "Session title" }
           if (body.tools?.length) {
             calls++
-            if (scenario === "unsaved document") {
+            if (malformed) {
+              const read = { function: { name: "read", arguments: { filePath: file } } }
+              if (calls === 1 || calls === 5) message = { tool_calls: [read] }
+              if (calls === 2) message = { tool_calls: [{ function: { name: "edit_lines",
+                arguments: { filePath: file, startLine: 3, endLine: 4, newString: corrected } } }] }
+              if (calls === 3 || calls === 6) message = { tool_calls: [submit(file)] }
+              if (calls === 4) message = { content: "The revised checklist is saved." }
+              if (calls === 5) {
+                const direction = body.messages.at(-1).content
+                expect(direction).toContain("Checklist line 3: expected Files:")
+                expect(direction).toContain("3 | # Verified checklist")
+                expect(direction).toContain(sha(duplicated))
+                expect(direction).toContain(file)
+                expect(direction).toContain("Use native write with the complete corrected checklist")
+              }
+              if (calls === 7) {
+                expect(JSON.stringify(body.messages)).toContain("These exact bytes already failed the format check")
+                message = scenario === "repair malformed revision" ? { tool_calls: [
+                  { function: { name: "write", arguments: { filePath: file, content: corrected } } }, submit(file),
+                ] } : { content: "The revised checklist is saved." }
+              }
+            } else if (scenario === "unsaved document") {
               const instructions = body.messages.filter((m: { role: string }) =>
                 m.role === "user" || m.role === "system").map((m: { content: string }) => m.content).join("\n")
               expect(instructions).toContain("Write the plan only at " + JSON.stringify(file))
@@ -776,15 +802,38 @@ if (!sovereign) {
           await request("/question/" + authorization.id + "/reply", {
             answers: [[scenario === "denied save" ? "Deny" : "Authorize this target"]],
           })
-          if (scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
+          if (scenario === "repair malformed revision") {
+            const rewrite = await question()
+            expect(rewrite.questions[0].question).toContain(file)
+            await request("/question/" + rewrite.id + "/reply", { answers: [["Authorize this target"]] })
+          }
+          if (scenario === "repair malformed revision" || scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
             const review = await question()
-            expect(review.questions[0].question).toContain(name + " (" + sha(content) + ")")
+            expect(review.questions[0].question).toContain(name + " (" + sha(malformed ? corrected : content) + ")")
             await request("/question/" + review.id + "/reject", {})
           }
           const answer = await turn
           expect(answer.info.error).toBeUndefined()
           const history: import("@/session/message-v2").WithParts[] = await request(url + "/message")
           const parts = history.flatMap((row) => row.parts).filter((p) => p.type === "tool")
+          if (malformed) {
+            expect(parts[1].state).toMatchObject({ status: "completed", metadata: {
+              observedRange: { startLine: 3, endLine: 4 }, committedWrite: { after: sha(duplicated) },
+            } })
+            expect(parts[2].state).toMatchObject({ status: "error",
+              metadata: { checklistFormat: { file, sha256: sha(duplicated) } } })
+            expect(calls).toBe(7)
+            if (scenario === "repair malformed revision") {
+              expect(parts.at(-1)?.state).toMatchObject({ status: "completed", metadata: { sha256: sha(corrected) } })
+            } else {
+              expect(parts.at(-1)?.state).toMatchObject({ status: "error",
+                error: expect.stringContaining("These exact bytes already failed") })
+              expect(answer.parts).toContainEqual(expect.objectContaining({
+                text: "Planning stopped before the plan was submitted for review.",
+              }))
+            }
+            return
+          }
           if (scenario === "unsaved document") {
             expect(parts.map((p) => [p.tool, p.state.status])).toEqual([
               ["plan_exit", "error"], ["read", "completed"], ["write", "completed"], ["plan_exit", "completed"],

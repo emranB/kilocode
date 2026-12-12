@@ -11,20 +11,27 @@ import { workerCommands } from "./worker-turn"
 export type Item = { title: string; files: string[]; read: string[]; check: string }
 export const heading = "# Verified checklist"
 
+export class ChecklistFormatError extends Error {}
+
 export function parseChecklist(text: string, root: string, plan: string): Item[] {
-  const [header, ...lines] = text
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-  const invalid = () =>
-    new Error(
-      "Each verified checklist item needs an unchecked title, Files, optional Read, and one Check in backticks.",
-    )
-  if (header !== heading) throw invalid()
-  const paths = (line: string, label: string) => {
+  const source = text.split(/\r?\n/)
+  const lines = source.map((line, index) => ({ text: line.trim(), number: index + 1 })).filter(line => line.text)
+  let i = 0
+  function invalid(expected: string) {
+    const number = lines[i]?.number ?? source.length + (source.at(-1) ? 1 : 0)
+    const start = Math.max(0, number - 3)
+    const context = source.slice(start, number + 2).map((line, offset) =>
+      (start + offset + 1) + " | " + (line.length > 240 ? line.slice(0, 240) + "…" : line))
+    return new ChecklistFormatError(`Checklist line ${number}: expected ${expected}.\n${context.join("\n")}`)
+  }
+  if (lines[i]?.text !== heading) throw invalid(heading)
+  i++
+  const paths = (label: string) => {
+    const line = lines[i]?.text ?? ""
     const value = line.slice(label.length)
-    if (!line.startsWith(label) || !/^`[^`]+`(?:,\s*`[^`]+`)*$/.test(value)) throw invalid()
+    if (!line.startsWith(label) || !/^`[^`]+`(?:,\s*`[^`]+`)*$/.test(value))
+      throw invalid(label + "`relative/path` (separate multiple paths with commas)")
+    i++
     return value.split(/`\s*,\s*`/).map((s) => {
       const file = s.replace(/^`|`$/g, "")
       if (
@@ -39,16 +46,19 @@ export function parseChecklist(text: string, root: string, plan: string): Item[]
     })
   }
   const items: Item[] = []
-  for (let i = 0; i < lines.length; ) {
-    const title = /^- \[ \] (.+)$/.exec(lines[i++])?.[1]
-    if (!title) throw invalid()
-    const files = paths(lines[i++] ?? "", "Files: ")
-    const read = lines[i]?.startsWith("Read: ") ? paths(lines[i++], "Read: ") : []
-    const check = /^Check: `([^`]+)`$/.exec(lines[i++] ?? "")?.[1]
-    if (!check || items.length >= 64) throw invalid()
+  while (i < lines.length) {
+    if (items.length >= 64) throw invalid("the end of the checklist after item 64")
+    const title = /^- \[ \] (.+)$/.exec(lines[i].text)?.[1]
+    if (!title) throw invalid("an unchecked item title beginning with - [ ]")
+    i++
+    const files = paths("Files: ")
+    const read = lines[i]?.text.startsWith("Read: ") ? paths("Read: ") : []
+    const check = /^Check: `([^`]+)`$/.exec(lines[i]?.text ?? "")?.[1]
+    if (!check) throw invalid("Check: `command`")
+    i++
     items.push({ title, files, read, check })
   }
-  if (!items.length) throw invalid()
+  if (!items.length) throw invalid("an unchecked item title beginning with - [ ]")
   return items
 }
 

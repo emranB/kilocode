@@ -45,6 +45,17 @@ test("submission binds ordered scopes and public checks to the saved bytes", asy
     expect(Checklist.allowed(first, tool, args, box.path)).toBe(false)
 })
 
+test("format diagnostics use physical lines from the digest-verified draft", async () => {
+  await using box = await tmpdir()
+  const name = "plan.md"
+  const malformed = plan.replace("  Files:", "\n# Verified checklist\n- [ ] Repair the meter\n  Files:").replaceAll("\n", "\r\n")
+  await writeFile(path.join(box.path, name), malformed)
+  await expect(verifyPlan(box.path, name, sha(malformed))).rejects.toThrow(
+    /Checklist line 4: expected Files:[^\n]*\n2 \| - \[ \] Repair the meter\n3 \| \n4 \| # Verified checklist/,
+  )
+  await expect(verifyPlan(box.path, name, sha(plan))).rejects.toThrow("differs from the approved write")
+})
+
 test("only the current item's exact receipt advances the saved checklist", async () => {
   await using box = await tmpdir()
   const state: Checklist.Checklist = {

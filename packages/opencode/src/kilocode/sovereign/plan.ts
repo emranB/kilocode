@@ -7,7 +7,7 @@ import * as Tool from "@/tool/tool"
 import { turnEvidence } from "../session/mode-continuity"
 import { openReadable, protectedName, relative } from "./filesystem"
 
-import { heading, parseChecklist, type Item } from "./checklist"
+import { ChecklistFormatError, heading, parseChecklist, type Item } from "./checklist"
 import { registeredParentChecks } from "./edit-build"
 
 const missingWrite = "Save the submitted plan with an authorized Plan write first"
@@ -59,10 +59,20 @@ function planParts(messages: MessageV2.WithParts[], user: MessageV2.User) {
     .flatMap((message) => message.parts)
 }
 
+// Only the native parser records this marker, after verifying the authorized save.
+function formatFailure(parts: MessageV2.Part[], file: string, sha256: string) {
+  for (const part of parts) {
+    if (part.type !== "tool" || part.tool !== "plan_exit" || part.state.status !== "error") continue
+    const rejected = part.state.metadata?.checklistFormat
+    if (rejected?.file === file && rejected.sha256 === sha256) return part.state.error
+  }
+}
+
 export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.User, reply = "", assigned?: string) {
   let saved: ReturnType<typeof revision>
   let submissionError: string | undefined
-  for (const part of planParts(messages, user).reverse()) {
+  const parts = planParts(messages, user).reverse()
+  for (const part of parts) {
     if (part.type !== "tool") continue
     const { tool, state } = part
     // Only a normal model stop can reopen planning. Preserve interrupted tools,
@@ -92,6 +102,12 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
     direction: "Your Markdown is still in chat. Issue a native write now with the complete document in content " +
       `and ${location} in filePath. In verified checklists Files and Read contain only workspace paths. ` +
       "Wait for the native write receipt before submitting for review.",
+  }
+  const format = saved && formatFailure(parts, saved.file, saved.sha256)
+  if (saved && format) return {
+    phase: "format",
+    key: JSON.stringify([saved.file, saved.sha256]),
+    direction: format,
   }
   const key = JSON.stringify([saved, submissionError, turnEvidence(messages, user.id).key])
   const direction = saved
@@ -201,7 +217,21 @@ export const ConfinedPlanExit = Tool.define(
           always: [],
           metadata: { filepath: file, disableAlways: true },
         })
-        const items = yield* Effect.promise(() => verifyPlan(root, plan, sha256))
+        const items = yield* Effect.tryPromise({
+          try: () => verifyPlan(root, plan, sha256),
+          catch: (error) => error,
+        }).pipe(Effect.catch((error) => Effect.gen(function* () {
+          if (!(error instanceof ChecklistFormatError)) return yield* Effect.die(error)
+          const repeated = formatFailure(planParts(ctx.messages, user), file, sha256)
+          yield* ctx.metadata({ metadata: { checklistFormat: { file, sha256 } } })
+          const status = repeated ? "These exact bytes already failed the format check." : "The saved checklist has a format error."
+          return yield* Effect.die(new Error(
+            `${status} ${JSON.stringify(file)} (sha256 ${sha256})\n${error.message}\n` +
+            "Use native write with the complete corrected checklist at that exact path. " +
+            "Keep the review corrections, with one heading and each complete item once. " +
+            "After the changed bytes are saved, call plan_exit.",
+          ))
+        })))
         if (
           !items &&
           ctx.messages
