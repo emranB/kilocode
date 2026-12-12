@@ -2810,7 +2810,8 @@ unix(
             const part = msgs.flatMap((msg) => msg.parts).find((part) => part.type === "tool")
             if (part?.type !== "tool") return
             if (part.state.status !== "running") return
-            if (!String(part.state.metadata?.output ?? "").includes("03999")) return
+            // kilocode_change - Stop after the reader has stored the final bytes.
+            if (!String(part.state.metadata?.output ?? "").includes("03999\ntruncation-ready")) return // kilocode_change
             return part
           }),
         ),
@@ -2830,6 +2831,16 @@ unix(
       expect(tool.state.output).toMatch(/\.\.\.output truncated\.\.\./)
       expect(tool.state.output).toMatch(/Full output saved to:\s+\S+/)
       expect(tool.state.output).not.toContain("Tool execution aborted")
+      // kilocode_change start - the receipt must point to every byte preceding Stop
+      expect(exit.value.info).toMatchObject({ role: "assistant", error: { name: "MessageAbortedError" } })
+      expect(tool.state.output).toContain("User aborted the command")
+      expect(tool.state.metadata.exit).toBeNull()
+      const rows = Array.from({ length: 4000 }, (_, i) => `${"x".repeat(100)} ${String(i).padStart(5, "0")}\n`)
+      const expected = rows.join("") + "truncation-ready"
+      expect(tool.state.metadata.byteLength).toBe(Buffer.byteLength(expected))
+      const fs = yield* FSUtil.Service
+      expect(yield* fs.readFileString(tool.state.metadata.outputPath)).toBe(expected)
+      // kilocode_change end
     }),
   { git: true },
   30_000,

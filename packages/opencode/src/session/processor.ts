@@ -24,6 +24,7 @@ import { SessionSummary } from "./summary"
 import { Provider } from "@/provider/provider"
 import { Question } from "@/question"
 // kilocode_change start
+import { ShellReceipts } from "@/kilocode/session/shell-receipts"
 import { KiloSessionProcessor, type ReviewTelemetry } from "@/kilocode/session/processor"
 import { PermissionProvenance } from "@/kilocode/permission/provenance" // kilocode_change
 import { KiloToolInput } from "@/kilocode/session/tool-input" // kilocode_change
@@ -53,6 +54,7 @@ export interface Handle {
     update: (part: SessionV1.ToolPart) => SessionV1.ToolPart,
   ) => Effect.Effect<SessionV1.ToolPart | undefined>
   // kilocode_change start
+  readonly shellReceipts?: ShellReceipts
   readonly metadata: (
     toolCallID: string,
     input: { title?: string; metadata?: Record<string, any> },
@@ -165,6 +167,7 @@ const layer = Layer.effect(
         step: { reasoning: false, text: false, tool: false },
         // kilocode_change end
       }
+      const shellReceipts = new ShellReceipts() // kilocode_change
       let aborted = false
       const ac = new AbortController() // kilocode_change — abort controller for offline handler
       let recoverInvalidTool: GovernedToolRecovery | undefined
@@ -906,6 +909,7 @@ const layer = Layer.effect(
         }
         ctx.reasoningMap = {}
 
+        yield* shellReceipts.waitForStopped() // kilocode_change - join stopped shell output before generic cleanup
         yield* Effect.forEach(
           Object.values(ctx.toolcalls),
           (call) => Deferred.await(call.done).pipe(Effect.timeout("250 millis"), Effect.ignore),
@@ -1153,6 +1157,7 @@ const layer = Layer.effect(
           return ctx.assistantMessage
         },
         updateToolCall,
+        shellReceipts, // kilocode_change
         metadata, // kilocode_change
         completeToolCall,
         ...output, // kilocode_change

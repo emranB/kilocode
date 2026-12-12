@@ -8,6 +8,8 @@ import type { Check } from "@/kilocode/sovereign/evidence"
 import { dispatchEdit } from "@/kilocode/sovereign/stale-edit" // kilocode_change
 import { workerCheckScope, type workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { Agent } from "@/agent/agent"
+import { isBuiltin } from "@/kilocode/sandbox/network" // kilocode_change
+import { RunShell } from "@/kilocode/session/shell-receipts" // kilocode_change
 import { KiloSessionPrompt } from "@/kilocode/session/prompt" // kilocode_change
 import { GoalPolicy } from "@/kilocode/session/goal/policy" // kilocode_change
 import type { Goal } from "@/kilocode/session/goal/runner" // kilocode_change
@@ -78,7 +80,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   agent: Agent.Info
   model: Provider.Model
   session: Session.Info
-  processor: Pick<SessionProcessor.Handle, "message" | "metadata" | "completeToolCall"> // kilocode_change
+  processor: Pick<SessionProcessor.Handle, "message" | "metadata" | "completeToolCall" | "shellReceipts"> // kilocode_change
   namedAgentTypes: string[] // kilocode_change
   messages: SessionV1.WithParts[]
   promptOps: TaskPromptOps
@@ -304,7 +306,14 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             const worker = input.workerCheck
             const scope = worker && workerCheckScope(item.id, args, worker.checks, worker.directory)
             const guarded = worker && scope ? worker.guard(worker.checkpoint, execute, scope, worker.directory) : execute
-            const result = yield* SandboxPolicy.executeTool(ctx.sessionID, item, guarded, toRecord(args).action)
+            const runShell = !sovereign && item.id === "bash" && isBuiltin(item) && options.abortSignal
+              ? input.processor.shellReceipts?.run(options.abortSignal, (result) =>
+                  input.processor.completeToolCall(options.toolCallId, result))
+              : undefined
+            const result = yield* SandboxPolicy.executeTool(
+              ctx.sessionID, item, runShell ? guarded.pipe(Effect.provideService(RunShell, runShell)) : guarded,
+              toRecord(args).action,
+            )
             // kilocode_change end
             const output = {
               ...result,

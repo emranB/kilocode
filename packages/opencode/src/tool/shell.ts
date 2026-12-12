@@ -1,3 +1,4 @@
+import { RunShell } from "@/kilocode/session/shell-receipts" // kilocode_change
 import { Effect, Fiber, Stream } from "effect" // kilocode_change - Fiber
 import os from "os"
 import { appendFile } from "node:fs/promises" // kilocode_change
@@ -590,6 +591,7 @@ export const ShellTool = Tool.define(
         Effect.gen(function* () {
           // kilocode_change start - POSIX provides an owned process group after the shell exits
           const child = cmd(input.shell, input.command, input.cwd, input.env)
+          if (ctx.abort.aborted) return yield* Effect.interrupt
           const handle = yield* spawner.spawn(process.platform === "win32" ? child : SpawnExit.attach(child))
           // kilocode_change end
 
@@ -730,6 +732,7 @@ export const ShellTool = Tool.define(
               }) // kilocode_change
               const approved = ctx.extra?.["sandboxEscalation"] === true
               if (ctx.extra) ctx.extra["sandboxEscalation"] = false
+              const runShell = yield* RunShell // kilocode_change
               return yield* SandboxPolicy.executeEscalated(
                 approved,
                 run(
@@ -742,7 +745,7 @@ export const ShellTool = Tool.define(
                     description: params.description ?? params.command, // kilocode_change
                   },
                   ctx,
-                ),
+                ).pipe(runShell), // kilocode_change - supervise only the approved process and its receipt
               )
             }),
         }
