@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
-import { mkdir, readdir, writeFile } from "node:fs/promises"
+import { mkdir, readdir, rename, symlink, writeFile } from "node:fs/promises"
 import { Effect, Exit, Fiber, Layer } from "effect"
 import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
+import { Instance } from "@/kilocode/instance"
+import { PlanFollowup } from "@/kilocode/plan-followup"
 import { Permission } from "@/permission"
 import { ToolRegistry } from "@/tool/registry"
-import { MessageID, SessionID } from "@/session/schema"
+import { MessageID, PartID, SessionID } from "@/session/schema"
 import { TestInstance, tmpdir } from "../fixture/fixture"
 import { Server } from "@/server/server"
 import { testEffect, pollWithTimeout } from "../lib/effect"
@@ -233,6 +235,153 @@ if (!sovereign) {
   )
 
   const it = testEffect(Layer.mergeAll(AppNodeBuilder.build(ToolRegistry.node), AppNodeBuilder.build(Permission.node)))
+  it.instance("confined plan submission requires the current authorized Markdown write", () =>
+    Effect.gen(function* () {
+      const root = (yield* TestInstance).directory
+      const tools = yield* ToolRegistry.Service
+      const model = { providerID: ProviderV2.ID.make("ollama"), modelID: ModelV2.ID.make(small) }
+      const permission = Permission.fromConfig({
+        "*": "deny",
+        edit: { "plans/check.md": "allow" },
+        plan_exit: { "plans/check.md": "allow" },
+      })
+      const catalog = (name: string) =>
+        tools.tools({ ...model, agent: { name, mode: "primary", permission, options: {} } })
+      for (const mode of ["code", "debug"])
+        expect((yield* catalog(mode)).map((tool) => tool.id)).not.toContain("plan_exit")
+      const blocked = yield* tools.tools({
+        ...model,
+        agent: { name: "plan", mode: "primary", permission, options: {} },
+        permission: Permission.fromConfig({ "*": "deny" }),
+      })
+      expect(blocked.map((tool) => tool.id)).not.toContain("plan_exit")
+      const plan = yield* catalog("plan")
+      const submit = plan.find((tool) => tool.id === "plan_exit")!
+      const write = plan.find((tool) => tool.id === "write")!
+      const name = "plans/check.md"
+      const sessionID = SessionID.make("ses_plan")
+      const user = MessageID.make("msg_owner")
+      const ctx: Tool.Context = {
+        sessionID,
+        messageID: MessageID.make("msg_saved"),
+        agent: "plan",
+        abort: AbortSignal.any([]),
+        messages: [],
+        metadata: () => Effect.void,
+        filesystem: {
+          root,
+          read: () => true,
+          choose: () => Effect.succeed("Authorize this target"),
+        },
+        ask: (req) =>
+          Permission.evaluate(req.permission, req.patterns[0], permission).action === "allow"
+            ? Effect.void
+            : Effect.die(new Error("Unapproved target")),
+      }
+      yield* Effect.promise(() => mkdir(path.join(root, "plans")))
+      const input = { filePath: name, content: "- [ ] Inspect the public check" }
+      const result = yield* write.execute(input, ctx)
+      ctx.messages = [
+        { info: { role: "user", agent: "plan", id: user, sessionID, model, time: { created: 0 } }, parts: [] },
+        {
+          info: {
+            role: "assistant",
+            agent: "plan",
+            parentID: user,
+            sessionID,
+            id: ctx.messageID,
+            mode: "plan",
+            ...model,
+            time: { created: 1 },
+            path: { cwd: root, root },
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          },
+          parts: [
+            {
+              type: "tool",
+              tool: "write",
+              id: PartID.ascending(),
+              sessionID,
+              messageID: ctx.messageID,
+              callID: "save",
+              state: {
+                status: "completed",
+                input,
+                time: { start: 0, end: 1 },
+                output: result.output,
+                title: result.title,
+                metadata: result.metadata,
+              },
+            },
+          ],
+        },
+      ]
+      const denied = (args: unknown, context = ctx) =>
+        submit.execute(args, context).pipe(Effect.exit, Effect.map(Exit.isFailure))
+      for (const args of [{}, { path: "plans/other.md" }, { path: "../check.md" }, { path: ".kilo/plans/check.md" }])
+        expect(yield* denied(args)).toBe(true)
+      for (const changes of [
+        { messages: [] },
+        { agent: "debug" },
+        { ask: () => Effect.die("denied") },
+        { filesystem: { ...ctx.filesystem!, root: path.dirname(root) } },
+        { filesystem: { ...ctx.filesystem!, read: () => false } },
+      ])
+        expect(yield* denied({ path: name }, { ...ctx, ...changes })).toBe(true)
+      const submission = yield* submit.execute({ path: name }, ctx)
+      expect(submission.metadata).toMatchObject({
+        root,
+        plan: name,
+        sha256: result.metadata.committedWrite.after,
+      })
+      ctx.messages[1].parts.push({
+        type: "tool",
+        tool: "plan_exit",
+        sessionID,
+        messageID: ctx.messageID,
+        id: PartID.ascending(),
+        callID: "submit",
+        state: {
+          status: "completed",
+          input: { path: name },
+          title: submission.title,
+          output: submission.output,
+          metadata: submission.metadata,
+          time: { start: 1, end: 2 },
+        },
+      })
+      const review = Instance.bind(PlanFollowup.ask)
+      yield* Effect.promise(async () => {
+        await expect(
+          review({
+            sessionID,
+            messages: ctx.messages,
+            abort: ctx.abort,
+            question: {
+              ask: async (request) => {
+                expect(request.questions[0].questionKey).toBe("plan.followup.question")
+                await writeFile(path.join(root, name), "changed during review")
+                return [[PlanFollowup.ANSWER_CONTINUE]]
+              },
+              list: async () => [],
+              reject: async () => {},
+            },
+          }),
+        ).rejects.toThrow("differs from the approved write")
+      })
+      expect(yield* denied({ path: name })).toBe(true)
+      if (process.platform === "linux") {
+        yield* Effect.promise(async () => {
+          await rename(path.join(root, name), path.join(root, "original.md"))
+          await writeFile(path.join(root, "original.md"), input.content)
+          await symlink(path.join(root, "original.md"), path.join(root, name))
+        })
+        expect(yield* denied({ path: name })).toBe(true)
+      }
+    }),
+  )
+
   it.instance("E4B and stronger model catalogs enforce the same one-shot bash decision", () =>
     Effect.gen(function* () {
       const root = (yield* TestInstance).directory

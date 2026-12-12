@@ -1,3 +1,5 @@
+import { sovereign } from "@opencode-ai/core/kilocode/sovereign"
+import { submittedPlan, verifyPlan } from "./sovereign/plan"
 import { Telemetry } from "@kilocode/kilo-telemetry"
 import { Agent } from "@/agent/agent"
 import { TuiEvent } from "@/server/tui-event"
@@ -389,6 +391,7 @@ export namespace PlanFollowup {
         // the SSE event that drives the webview tab switch.
         const next = await PlanFollowupRuntime.session((svc) =>
           svc.create({
+            ...(sovereign && { permission: session.permission }),
             agent: "code",
             model: {
               id: code.model.modelID,
@@ -527,11 +530,13 @@ export namespace PlanFollowup {
     const assistant = latest.find((msg) => msg.info.role === "assistant")
     if (!assistant) return "break"
 
-    const plan = await resolvePlan({ assistant, messages: input.messages, sessionID: input.sessionID })
-    if (!plan) return "break"
-
     const user = latest.find((msg) => msg.info.role === "user")?.info
     if (!user || user.role !== "user" || !user.model) return "break"
+
+    if (sovereign && user.sessionID !== input.sessionID) return "break"
+    const saved = sovereign ? submittedPlan(input.messages, user, Instance.current.directory) : undefined
+    if (sovereign ? !saved : !(await resolvePlan({ assistant, messages: input.messages, sessionID: input.sessionID })))
+      return "break"
 
     const answers = await prompt({ sessionID: input.sessionID, abort: input.abort, question: input.question })
     if (!answers) {
@@ -545,13 +550,18 @@ export namespace PlanFollowup {
       return "break"
     }
 
+    if (saved && (answer === ANSWER_CONTINUE || answer === ANSWER_NEW_SESSION)) {
+      await verifyPlan(Instance.current.directory, saved.plan, saved.sha256)
+      if (input.abort.aborted) return "break"
+    }
+
     if (answer === ANSWER_NEW_SESSION) {
       Telemetry.trackPlanFollowup(input.sessionID, "new_session")
       const ctx = Instance.current
-      const { file } = await locatePlan(input.sessionID, input.messages)
+      const file = saved ? undefined : (await locatePlan(input.sessionID, input.messages)).file
       await startNew({
         sessionID: input.sessionID,
-        file: file ? PlanFile.display(file, ctx) : undefined,
+        file: saved?.plan ?? (file && PlanFile.display(file, ctx)),
         messages: input.messages,
         model: user.model,
         abort: input.abort,

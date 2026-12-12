@@ -1,3 +1,4 @@
+import { ConfinedPlanExit } from "@/kilocode/sovereign/plan" // kilocode_change
 import { sovereign, workspace } from "@/kilocode/sovereign/authorization" // kilocode_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder" // kilocode_change
@@ -151,7 +152,7 @@ const layer = Layer.effect(
     const contextInfoTool = yield* ContextInfoTool
     const compactTool = yield* CompactTool
     // kilocode_change end
-    const confined = sovereign ? yield* workspace : undefined // kilocode_change
+    const confined = sovereign ? [...(yield* workspace), yield* Tool.init(yield* ConfinedPlanExit)] : undefined // kilocode_change
     const shell = yield* ShellTool
     const globtool = yield* GlobTool
     const writetool = yield* WriteTool
@@ -420,6 +421,12 @@ const layer = Layer.effect(
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const cfg = yield* config.get() // kilocode_change
       const filtered = (yield* all()).filter((tool) => {
+        // kilocode_change start - advertise submission only to an enabled confined Plan agent
+        if (sovereign && tool.id === "plan_exit" && (!["cli", "vscode", "jetbrains"].includes(flags.client) || input.agent.name !== "plan" ||
+          Permission.disabled([tool.id], input.agent.permission).has(tool.id) ||
+          Permission.disabled([tool.id], Permission.merge(input.agent.permission, input.permission ?? [])).has(tool.id)))
+          return false
+        // kilocode_change end
         if (!KiloToolRegistry.available(tool)) return false // kilocode_change
         if (tool.id === WebSearchTool.id) {
           if (cfg.web_search === true) return true // kilocode_change
