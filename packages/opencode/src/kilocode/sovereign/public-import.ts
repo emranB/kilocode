@@ -86,11 +86,14 @@ export async function missingPublicImport(
         if (line !== undefined && name.length <= 256 && binding.length <= 256) {
           const alias = binding === name ? "" : " as " + JSON.stringify(binding)
           const operation = forwarded ? "re-exports" : "imports"
-          return (
-            `Immutable caller ${caller}:${spec.loc!.start.line} ${operation} ${JSON.stringify(name)}${alias}. ` +
-            `The current export is at ${path.relative(root, target)}:${line}. The proposed module omits it. ` +
-            "Keep or re-export the required binding, or narrow the edit to its implementation. The file was not changed."
-          )
+          const source = { file: path.relative(root, target), line }
+          const related = { file: caller, line: spec.loc!.start.line }
+          return {
+            source, related,
+            diagnostic: `Immutable caller ${related.file}:${related.line} ${operation} ${JSON.stringify(name)}${alias}. ` +
+              `The current export is at ${source.file}:${line}. The proposed module omits it. ` +
+              "Keep or re-export the required binding, or narrow the edit to its implementation. The file was not changed.",
+          }
         }
       }
     }

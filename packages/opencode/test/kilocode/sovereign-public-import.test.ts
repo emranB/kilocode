@@ -18,7 +18,7 @@ test.if(process.platform === "linux")(
     await writeFile(path.join(tmp.path, caller), imports)
     const inspect = (after: string, before = source) =>
       missingPublicImport(tmp.path, target, before, after, pins, () => true)
-    expect(await inspect("const lens = 4")).toContain(
+    expect((await inspect("const lens = 4"))?.diagnostic).toContain(
       'run.mjs:1 imports "lens" as "focus". The current export is at glass.mjs:3',
     )
     for (const proposal of [
@@ -35,13 +35,13 @@ test.if(process.platform === "linux")(
     const forward = 'export { lens as focus } from "../glass.mjs"'
     await writeFile(path.join(tmp.path, caller), forward)
     pins[caller] = sourceDigest(Buffer.from(forward))
-    expect(await inspect("export const focus = 4")).toContain('run.mjs:1 re-exports "lens" as "focus"')
+    expect((await inspect("export const focus = 4"))?.diagnostic).toContain('run.mjs:1 re-exports "lens" as "focus"')
 
     const useDefault = 'import focus from "../glass.mjs"'
     await writeFile(path.join(tmp.path, caller), useDefault)
     pins[caller] = sourceDigest(Buffer.from(useDefault))
     // A bare export star never forwards default.
-    expect(await inspect('export * from "./optics.mjs"')).toContain('imports "default" as "focus"')
+    expect((await inspect('export * from "./optics.mjs"'))?.diagnostic).toContain('imports "default" as "focus"')
     expect(await inspect('export { lens as default } from "./optics.mjs"')).toBeUndefined()
   },
 )

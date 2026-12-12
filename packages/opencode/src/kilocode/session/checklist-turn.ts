@@ -151,13 +151,24 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
   if (draft?.file !== path.relative(state.root, file) || typeof draft.text !== "string" ||
       typeof base !== "string" || !/^[0-9a-f]{64}$/.test(base) ||
       (page && page.sourceHash !== base)) return
+  // Contract sites refer to saved inputs. Parser sites below refer to the draft.
+  const contract = draft.contract
+  if (contract?.diagnostic === error && contract.source?.file === draft.file &&
+      Number.isSafeInteger(contract.source.line) && contract.source.line > 0 &&
+      typeof contract.proposalHash === "string" && /^[0-9a-f]{64}$/.test(contract.proposalHash)) {
+    return {
+      ...proposal, kind: "draft" as const, stage: "contract" as const, file, base,
+      evidence: { receipt: call.id, baseHash: base, proposalHash: contract.proposalHash, read: page?.receipt,
+        source: contract.source, related: contract.related },
+    }
+  }
   const rejection = parserRejection(file, draft.text, error)
   if (!rejection) return
   const rows = draft.text.split(/\r?\n/)
   const line = rejection.line ?? rows.length
   const scope = draftRepairScope(page?.complete ? page.text : undefined, draft.text, line)
   return {
-    ...proposal, kind: "draft" as const, file, base,
+    ...proposal, kind: "draft" as const, stage: "parser" as const, file, base,
     evidence: {
       receipt: call.id, baseHash: base, proposalHash: rejection.sourceHash, read: page?.receipt,
       diagnosticLine: rejection.line, changes: scope.changes,
@@ -195,7 +206,8 @@ function correction(retry: Rejection) {
   if (retry.kind === "draft")
     return `The native ${retry.tool} (${retry.callID}) rejected a proposal for ${JSON.stringify(retry.file)}.\n` +
       `${retry.error}\nRead-only evidence from the rejected proposal: ${JSON.stringify(retry.evidence)}\n` +
-      "The diagnostic and draft line numbers refer to the proposed file. Use the saved file as the base. " +
+      (retry.stage === "contract" ? "The contract locations refer to the saved files. " :
+        "The diagnostic and draft line numbers refer to the proposed file. ") + "Use the saved file as the base. " +
       "Discard draft changes unrelated to the current objective. Submit one distinct native correction on that same file, preserving the previously verified source behavior."
   if (retry.kind === "anchor")
     return `The native edit (${retry.callID}) on ${JSON.stringify(retry.file)} rejected oldString ${JSON.stringify(retry.anchor)}.\n` +
@@ -482,12 +494,19 @@ export const run = Effect.fnUntraced(function* (input: {
   if (failed?.type === "tool") {
     const rejection = rejectedProposal(parts, input.prior, state, item)
     // A tool switch earns one distinct write only for the same missing selector and read receipt.
-    const budget = rejection && repairKey(fieldProgress(retry, rejection) ? "field-progress" : rejection.kind)
+    const budget = rejection && repairKey(rejection.kind === "draft" ? rejection.stage :
+      fieldProgress(retry, rejection) ? "field-progress" : rejection.kind)
     const switched = rejection?.kind !== "selector" || (retry?.kind === "proposal" && retry.selector &&
       retry.page?.receipt === rejection.page.receipt && retry.file === rejection.file && tools.write?.execute)
+    // A distinct draft that passed syntax can expose a verified structural contract.
+    // Spend its single repair on the same base, even after the parser retry was used.
+    const progress = retry?.kind === "draft" && retry.stage === "parser" &&
+      rejection?.kind === "draft" && rejection.stage === "contract" &&
+      rejection.file === retry.file && rejection.base === retry.base &&
+      rejection.evidence.proposalHash !== retry.evidence.proposalHash
     if (switched && retry?.kind !== "selector" && !input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
-        rejection && retry?.kind !== "draft" && (retry?.kind !== "anchor" || rejection.kind === "draft") &&
+        rejection && (retry?.kind !== "draft" || progress) && (retry?.kind !== "anchor" || rejection.kind === "draft") &&
         budget && !input.retries.has(budget)) {
       input.retries.add(budget)
       input.retries.add(failed.id)

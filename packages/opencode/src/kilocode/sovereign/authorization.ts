@@ -323,7 +323,14 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           (encoding === Encoding.DEFAULT || encoding === Encoding.UTF8_BOM)) {
         const read = ctx.filesystem.read
         const loss = yield* Effect.promise(() => missingPublicImport(root, binding.target, before, after, inputs, read))
-        if (loss) throw new Error(loss)
+        if (loss) {
+          if (ctx.extra?.checklist === true)
+            yield* ctx.metadata({ metadata: { rejectedDraft: {
+              file: name, baseHash: sourceDigest(bytes), text: after,
+              contract: { ...loss, proposalHash: sourceDigest(Encoding.encode(after, encoding)) },
+            } } })
+          throw new Error(loss.diagnostic)
+        }
       }
       const diff = trimDiff(createTwoFilesPatch(binding.target, binding.target, before, after))
       const filediff = buildFileDiff(binding.target, before, after)
