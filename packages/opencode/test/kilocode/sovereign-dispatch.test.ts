@@ -248,12 +248,22 @@ if (!sovereign) {
     { scenario: "edit correction accepted", count: 3, reason: "Checklist blocked" },
     { scenario: "edit correction missing target", count: 3, reason: "filePath" },
     { scenario: "edit correction outside scope", count: 3, reason: "outside the current approved checklist item" },
+    { scenario: "unobserved anchor", count: 1, reason: "Could not find oldString" },
+    { scenario: "anchor range accepted", count: 3, reason: "Checklist blocked" },
+    { scenario: "anchor exact accepted", count: 4, reason: "Checklist blocked" },
+    { scenario: "anchor repeated", count: 4, reason: "Choose a different exact anchor" },
+    { scenario: "anchor different file", count: 4, reason: "must target the file" },
+    { scenario: "anchor stale read", count: 4, reason: "file changed after the authorized read" },
+    { scenario: "anchor range denied", count: 4, reason: "denied" },
   ])(
     "approved Code checklist replay: $scenario",
     async ({ scenario, count, reason }) => {
       const handoff = scenario === "first handoff asks for exact modifications"
       const correction = scenario.startsWith("edit correction")
-      const model = handoff || correction ? "nemotron-nano:9b-v2-q4_K_M" : small
+      const anchor = scenario.startsWith("anchor ")
+      const direct = scenario === "anchor range accepted"
+      const accepted = scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct
+      const model = handoff || correction || anchor ? "nemotron-nano:9b-v2-q4_K_M" : small
       const item = { title: "Correct the export", files: ["value.js"], read: ["contract.md"], check: "node check.js" }
       const plan =
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
@@ -265,7 +275,7 @@ if (!sovereign) {
           model: "ollama/" + model,
           snapshot: false,
           enabled_providers: ["ollama"],
-          permission: { "*": "deny", read: "allow", edit: { "value.js": "allow" }, bash: { [item.check]: "allow" } },
+          permission: { "*": "deny", read: "allow", edit: { "value.js": anchor ? "ask" : "allow" }, bash: { [item.check]: "allow" } },
           agent: { code: { steps: scenario === "step limit" ? 3 : 8 } },
           immutable_inputs: { "sovereign.verify.json": sha(manifest) },
           provider: {
@@ -316,6 +326,7 @@ if (!sovereign) {
         })),
       })
       const original = globalThis.fetch
+      const catalogs: string[][] = []
       const calls: { role: string; content: string }[][] = []
       globalThis.fetch = Object.assign(
         async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -323,10 +334,27 @@ if (!sovereign) {
           if (req.method !== "POST") return Response.json({ models: [{ name: model }] })
           const body = await req.json()
           const n = body.tools?.length ? calls.push(body.messages) : 0
+          if (n) catalogs.push(body.tools.map((tool: { function: { name: string } }) => tool.function.name))
           const read = (filePath: string) => ({ tool_calls: [{ function: { name: "read", arguments: { filePath } } }] })
+          if (scenario === "anchor stale read" && n === 4)
+            await writeFile(path.join(box.path, "value.js"), "export default 2")
           const message = () => {
             if (n === 1 && handoff) return { content: "Could you provide the exact modifications needed?" }
-            if (n === 1 || (n === 3 && scenario === "repeated read")) return read(item.files[0])
+            if ((n === 1 && scenario !== "unobserved anchor") || (n === 3 && scenario === "repeated read")) return read(item.files[0])
+            if (anchor || scenario === "unobserved anchor") {
+              const exact = { name: "edit", arguments: {
+                ...((direct || n > 2 || scenario === "unobserved anchor") && { filePath: path.join(box.path, "value.js") }),
+                oldString: "export default 99", newString: "export default 9",
+              } }
+              if (n < (direct ? 3 : 4) || scenario === "anchor repeated") return { tool_calls: [{ function: exact }] }
+              const proposal = scenario === "anchor exact accepted"
+                ? { name: "edit", arguments: { filePath: "value.js", oldString: files["value.js"], newString: "export default 1" } }
+                : { name: "edit_lines", arguments: {
+                    filePath: scenario === "anchor different file" ? "contract.md" : "value.js",
+                    startLine: 1, endLine: 1, newString: "export default 1",
+                  } }
+              return { tool_calls: [{ function: proposal }] }
+            }
             if (correction || scenario === "mixed rejected edits") {
               const edit = (filePath?: string) => ({ function: {
                 name: "edit", arguments: { oldString: "default 0", newString: "default 1", filePath },
@@ -359,22 +387,33 @@ if (!sovereign) {
               : { type: "text", text: "Continue checklist" },
           ],
         })
-        if (scenario === "edit correction accepted") {
-          const question = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
-            const res = await Server.Default().app.request("/question", { headers: { "x-kilo-directory": box.path } })
+        const pending = (kind: "question" | "permission") =>
+          Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
+            const res = await Server.Default().app.request("/" + kind, { headers: { "x-kilo-directory": box.path } })
             return (await res.json()).find((r: { sessionID: string }) => r.sessionID === id)
-          }), "Missing corrected edit approval"))
+          }), "Missing checklist " + kind))
+        const authorize = async (answer = "Authorize this target") => {
+          const question = await pending("question")
           expect(question.questions[0].question).toContain(path.join(box.path, "value.js"))
-          expect(await Bun.file(path.join(box.path, "value.js")).text()).toBe(files["value.js"])
-          await request("/question/" + question.id + "/reply", { answers: [["Authorize this target"]] })
+          const expected = scenario === "anchor stale read" && calls.length === 4 ? "export default 2" : files["value.js"]
+          expect(await Bun.file(path.join(box.path, "value.js")).text()).toBe(expected)
+          await request("/question/" + question.id + "/reply", { answers: [[answer]] })
         }
-        if (scenario === "reopened check" || scenario === "edit correction accepted") {
-          const pending = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
-            const res = await Server.Default().app.request("/permission", { headers: { "x-kilo-directory": box.path } })
-            return (await res.json()).find((r: { sessionID: string }) => r.sessionID === id)
-          }), "Missing recheck permission"))
-          expect(pending.patterns).toEqual([item.check])
-          await request("/permission/" + pending.id + "/reply", { reply: "reject" })
+        if (anchor || scenario === "unobserved anchor") await authorize()
+        if (scenario === "anchor range denied") await authorize("Deny")
+        if (accepted || scenario === "anchor stale read") await authorize()
+        if (anchor && accepted) {
+          const diff = await pending("permission")
+          expect(diff.permission).toBe("edit")
+          if (direct) expect(diff.metadata.observedRange).toMatchObject({ startLine: 1, endLine: 1, oldString: files["value.js"] })
+          expect(diff.metadata.expectedSourceHash).toBe(sha(files["value.js"]))
+          expect(await Bun.file(path.join(box.path, "value.js")).text()).toBe(files["value.js"])
+          await request("/permission/" + diff.id + "/reply", { reply: "once" })
+        }
+        if (scenario === "reopened check" || accepted) {
+          const check = await pending("permission")
+          expect(check.patterns).toEqual([item.check])
+          await request("/permission/" + check.id + "/reply", { reply: "reject" })
         }
         const reply = await turn
         expect(calls).toHaveLength(count)
@@ -405,12 +444,24 @@ if (!sovereign) {
           expect(calls[2].at(-1)?.content).toContain(Checklist.instruction(item))
           expect(JSON.stringify(calls[2])).not.toContain("Inspect the display")
         }
-        if (correction) {
-          expect(calls[2].at(-1)?.content).toMatch(/latest edit call .*invalid arguments:.*filePath/s)
+        if (anchor) {
+          expect(catalogs.at(-1)?.sort()).toEqual(["edit", "edit_lines"])
+          const prompt = calls.at(-1)?.at(-1)?.content
+          expect(prompt).toContain(path.join(box.path, "value.js"))
+          expect(prompt).toContain('oldString "export default 99"')
+          expect(prompt).toContain("Could not find oldString")
+          expect(prompt).toContain(JSON.stringify({ line: 1, source: files["value.js"] }))
+          expect(prompt).toMatch(/Authorized read prt_\w+, lines 1-1/)
+          expect(prompt).toContain(sha(files["value.js"]))
+          expect(prompt).toContain("edit_lines")
+          expect(prompt).toContain(Checklist.instruction(item))
+        }
+        if (correction || anchor) {
+          if (!direct) expect(calls[2].at(-1)?.content).toMatch(/latest edit call .*invalid arguments:.*filePath/s)
           expect(calls[2].at(-1)?.content).not.toContain("diagnosis decision")
           expect(await Bun.file(path.join(box.path, "contract.md")).text()).toBe(files["contract.md"])
-          const accepted = scenario === "edit correction accepted"
-          expect(await Bun.file(path.join(box.path, "value.js")).text()).toBe(accepted ? "export default 1" : files["value.js"])
+          const expected = scenario === "anchor stale read" ? "export default 2" : files["value.js"]
+          expect(await Bun.file(path.join(box.path, "value.js")).text()).toBe(accepted ? "export default 1" : expected)
           if (accepted) {
             const state = await Checklist.load(id)
             expect(state?.status).toBe("blocked")

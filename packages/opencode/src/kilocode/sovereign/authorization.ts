@@ -263,12 +263,15 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
             JSON.stringify(read) + ". Review the returned page before submitting a separate private correction.")
         }
         const selector = error instanceof ObservedSelectorError ? error.selector : undefined
-        const stale = ctx.filesystem.editCheckpoint && !spec && params.oldString && error instanceof Error &&
-          error.message.startsWith("Could not find oldString") && typeof ctx.extra?.workerAuthority === "string"
-        if (stale || selector) {
+        const missing = !spec && id === "edit" && params.oldString && error instanceof Error && error.message.startsWith("Could not find oldString")
+        const stale = missing && ctx.filesystem.editCheckpoint && typeof ctx.extra?.workerAuthority === "string"
+        // The checked revision matched the bound bytes before replacement was attempted.
+        const read = missing && scope && !params.replaceAll && page?.receipt
+        if (stale || selector || read) {
           const hash = stale && (revision ?? sourceDigest(bytes))
           const crlf = !!hash && uniformCRLF(before)
           yield* ctx.metadata({ metadata: {
+            ...(read && { missingAnchorRead: read }),
             ...(selector && { observedSelector: selector }),
             ...(hash && { rejectedAnchor: { file: name, hash, crlf, key: editRevisionKey(name, hash, params, crlf), authority: ctx.extra?.workerAuthority } }),
           } })
