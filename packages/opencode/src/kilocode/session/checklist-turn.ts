@@ -508,6 +508,13 @@ export const run = Effect.fnUntraced(function* (input: {
     ? observedPage(input.prior, state.root, retry.file) : undefined
   const narrow = page?.complete && retry?.kind === "draft" && page.receipt === retry.evidence.read && page.sourceHash === retry.base
   if (retry?.kind === "selector") {
+    const branch = handoff && report?.status === "branch-failed" && report.failures?.[0]
+    const newer = !failure || prior.slice(failure.index + 1).some(row => batch && row.parts.includes(batch))
+    if (newer && branch?.branch === "item" && branch.model === handoff && branch.command === item.check &&
+        branch.checkedFailure && branch.draftPath) {
+      const { candidate, receipt, excerpt } = branch.checkedFailure
+      directions.push(`Historical private candidate ${candidate}, check ${item.check}, receipt ${receipt}:\n${excerpt}`)
+    }
     directions.push(correction(retry))
     offered = {
       propose_file: {

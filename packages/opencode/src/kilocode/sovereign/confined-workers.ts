@@ -1072,7 +1072,10 @@ export function confinedWorkers(
       const receiptHome = () => outputPath(ctx.sessionID)
       const session = ctx.sessionID
       if (resume && !prior) throw new Error("No retained worker evidence matches this session, root and policy")
-      const failures: { branch: string; model: string; diagnostic: string; command?: string; draftPath?: string; rejectedDraftAnchor?: boolean }[] = []
+      const failures: {
+        branch: string; model: string; diagnostic: string; command?: string; draftPath?: string; rejectedDraftAnchor?: boolean
+        checkedFailure?: { candidate: string; receipt: string; excerpt: string }
+      }[] = []
       const drafts: Draft[] = []
       const results = yield* Effect.forEach(
         branches,
@@ -1322,7 +1325,7 @@ export function confinedWorkers(
                   // An expression-only request leaves the enclosing statement available for repair.
                   lastStatementScope = statement.textValue ? undefined : scope
                 }
-                const pages = workerCheckPages(session, evidenceScope, checkReceipts)
+                const pages = workerCheckPages(session, evidenceScope, checkReceipts, currentCandidate)
                 const modelRequest = {
                   currentCandidate,
                   previousFailureCandidate: diagnosticCandidate,
@@ -1801,7 +1804,12 @@ export function confinedWorkers(
                 "The checked source is private. Its revision and page action appear above.",
               ].join("\n")
             }
+            const retainedCheck = latestCheck && checkReceipts.find(row => row.receipt === latestCheck.receipt &&
+              row.candidate === latestCheck.snapshot && !row.passed && !row.rejected)
             failures.push({ branch: branch.name, model: finalModel, diagnostic, command: latestCheck?.command, draftPath,
+              ...(draftPath && retainedCheck && latestCheck?.excerpt && {
+                checkedFailure: { candidate: retainedCheck.candidate, receipt: retainedCheck.receipt, excerpt: latestCheck.excerpt },
+              }),
               ...(rejectedDraftAnchor && { rejectedDraftAnchor }) })
             return undefined
           }),

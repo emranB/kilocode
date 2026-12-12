@@ -104,3 +104,30 @@ test("empty check output returns a single empty EOF page", async () => {
   expect(await pages.read({ receipt: saved.row.receipt, byteOffset: 0 }, signal, allow))
     .toMatchObject({ text: "", byteOffset: 0, nextByteOffset: null, totalBytes: 0 })
 })
+
+test("complete output is carried only after authorization on the same proposal candidate", async () => {
+  await using saved = await artifact(Buffer.from([0, 255]))
+  const { session, row } = saved
+  const request = { receipt: row.receipt, byteOffset: 0 }
+  const open = (candidate: string) => workerCheckPages(session, row.scope, [row], candidate)
+  const pages = open("A")
+  await expect(pages.read(request, signal, async () => { throw Error("denied") })).rejects.toThrow("denied")
+  expect(open("A").checks[0]).not.toHaveProperty("completeOutput")
+  await pages.read(request, signal, allow)
+  expect(workerCheckPages(session, row.scope, [{ ...row }], "A").checks[0]).toMatchObject({ completeOutput: { base64: "AP8=" } })
+  expect(workerCheckPages("another session", row.scope, [{ ...row }], "A").checks[0]).not.toHaveProperty("completeOutput")
+  expect(workerCheckPages(session, "another scope", [row], "A").checks).toEqual([])
+  expect(open("B").checks[0]).not.toHaveProperty("completeOutput")
+  expect(open("A").checks[0]).not.toHaveProperty("completeOutput")
+})
+
+test("a multi-page receipt stays pageable at every retry", async () => {
+  await using saved = await artifact("z".repeat(2049))
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const pages = workerCheckPages(saved.session, saved.row.scope, [saved.row], "same candidate")
+    expect(pages.checks[0]).not.toHaveProperty("completeOutput")
+    const request = { receipt: saved.row.receipt, byteOffset: 0 }
+    expect((await pages.read(request, signal, allow)).nextByteOffset).toBe(2048)
+    expect(await pages.read({ ...request, byteOffset: 2048 }, signal, allow)).toMatchObject({ text: "z", nextByteOffset: null })
+  }
+})

@@ -56,7 +56,12 @@ export function confirmedRunnerTests(output: string, labels: Map<string, boolean
   if (names.size === rows.length && sites.size === rows.length) return rows
 }
 
+// Kept only in the scoped in-memory receipt, including its explicit continuation.
+const delivered = Symbol("authorized complete check output")
+type OutputPage = { text: string } | { base64: string }
+
 export type WorkerCheckReceipt = {
+  [delivered]?: { session: string; scope: string; candidate: string; content: OutputPage }
   receipt: string
   scope: string
   branch: string
@@ -150,11 +155,17 @@ function validateOutput(row: WorkerCheckReceipt, stat: BigIntStats) {
 
 // The storage identity comes from the writer's descriptor after the child closes.
 // Revalidate the opened object on both sides of the positional read.
-export function workerCheckPages(session: string, scope: string, receipts: WorkerCheckReceipt[]) {
+export function workerCheckPages(session: string, scope: string, receipts: WorkerCheckReceipt[], candidate?: string) {
   const available = new Map(receipts.filter(row => row.scope === scope).map(row => [row.receipt, row]))
   const next = new Map<string, number | null>()
   return {
-    checks: [...available.values()].map(checkDescription),
+    checks: [...available.values()].map(row => {
+      const prior = row[delivered]
+      if (prior && prior.session === session && prior.scope === scope && prior.candidate === candidate)
+        return { ...checkDescription(row), completeOutput: prior.content }
+      delete row[delivered]
+      return checkDescription(row)
+    }),
     async read(request: unknown, signal: AbortSignal, authorize: (row: WorkerCheckReceipt, offset: number) => Promise<void>) {
       signal.throwIfAborted()
       if (!request || typeof request !== "object" || Object.keys(request).length !== 2 ||
@@ -188,7 +199,7 @@ export function workerCheckPages(session: string, scope: string, receipts: Worke
           signal.throwIfAborted()
           const more = offset + bytes.length < row.outputBytes
           // Streaming decode withholds a partial final scalar. Resume at its first byte.
-          let content: { text: string } | { base64: string }
+          let content: OutputPage
           try {
             content = { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, { stream: more }) }
           } catch {
@@ -201,6 +212,8 @@ export function workerCheckPages(session: string, scope: string, receipts: Worke
         }), root)
       }), { signal })
       signal.throwIfAborted()
+      if (candidate && offset === 0 && page.nextByteOffset === null)
+        row[delivered] = { session, scope, candidate, content: "text" in page ? { text: page.text } : { base64: page.base64 } }
       next.set(row.receipt, page.nextByteOffset)
       return page
     },
