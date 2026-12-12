@@ -1074,7 +1074,7 @@ if (!sovereign) {
     "text before save", "unchanged evidence", "planning question", "stop before save", "unsaved document",
     "repair malformed revision", "unchanged malformed revision", "denied malformed revision", "stale malformed revision",
     "stop during malformed revision", "invalid malformed revision", "repair assigned path", "repeat assigned path",
-    "repair narrated reads", "repeat narrated reads",
+    "repair narrated reads", "repeat narrated reads", "checklist in chat",
     "edit before first save", "recover draft hash", "repeat draft hash", "changed draft hash", "unsaved draft hash",
     "null draft arguments", "mistyped draft arguments", "misnamed draft arguments", "repeat draft arguments", "deny draft arguments",
   ] as const)(
@@ -1083,6 +1083,7 @@ if (!sovereign) {
       const name = "plans/design.md"
       const content = "# Verified checklist\n- [ ] Validate the output\n  Files: `output.js`\n  Check: `node check.js`"
       const schemaReplay = scenario.endsWith("draft arguments")
+      const checklist = scenario === "checklist in chat"
       const blankReplay = scenario === "edit before first save"
       const revisionReplay = blankReplay || schemaReplay || scenario.endsWith("draft hash")
       const initialDraft = scenario === "changed draft hash" ? "# Earlier draft" : ""
@@ -1100,7 +1101,7 @@ if (!sovereign) {
         "*": "deny",
         read: "allow",
         edit: { [name]: "allow" },
-        plan_exit: scenario === "unsaved document" || malformed || pathReplay || narrated || revisionReplay ? { [name]: "allow" as const } : "allow",
+        plan_exit: scenario === "unsaved document" || malformed || pathReplay || narrated || revisionReplay || checklist ? { [name]: "allow" as const } : "allow",
       } as const
       await using box = await tmpdir({
         git: true,
@@ -1125,7 +1126,7 @@ if (!sovereign) {
       await writeFile(path.join(box.path, "sovereign.verify.json"), manifest)
       const file = path.join(box.path, name)
       if (malformed) await writeFile(file, content)
-      if (pathReplay || narrated) await writeFile(file, "")
+      if (pathReplay || narrated || checklist) await writeFile(file, "")
       if (revisionReplay) await writeFile(file, initialDraft)
       if (narrated || revisionReplay) await writeFile(path.join(box.path, "README.md"), publicTask)
       const pending = ["empty after failed submission", "repeated empty", "step limit"].includes(scenario)
@@ -1235,6 +1236,22 @@ if (!sovereign) {
                   { function: { name: "write", arguments: { filePath: file,
                     content: scenario === "invalid malformed revision" ? duplicated : corrected } } },
                 ] }
+              }
+            } else if (checklist) {
+              if (calls === 1) message = { content: "I have prepared a plan." }
+              if (calls === 2) {
+                expect(body.messages.at(-1).content).toContain("No authorized draft write")
+                message = { content: "Draft follows below.\n" + item }
+              }
+              if (calls === 3) {
+                expect(await Bun.file(file).text()).toBe("")
+                expect(body.tools.map((t: { function: { name: string } }) => t.function.name)).toEqual(["write"])
+                message = { tool_calls: [write] }
+              }
+              if (calls === 4) message = { content: "" }
+              if (calls === 5) {
+                expect(body.messages.at(-1).content).toContain("Submit the saved plan with plan_exit")
+                message = { tool_calls: [submit(file)] }
               }
             } else if (scenario === "unsaved document") {
               const instructions = body.messages.filter((m: { role: string }) =>
@@ -1419,7 +1436,7 @@ if (!sovereign) {
               answers: [[scenario === "denied malformed revision" ? "Deny" : "Authorize this target"]],
             })
           }
-          if (scenario === "repair narrated reads" || scenario === "repair assigned path" || scenario === "repair malformed revision" || scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
+          if (checklist || scenario === "repair narrated reads" || scenario === "repair assigned path" || scenario === "repair malformed revision" || scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
             const review = await question()
             expect(review.questions[0].question).toContain(name + " (" + sha(malformed ? corrected : content) + ")")
             await request("/question/" + review.id + "/reject", {})
@@ -1428,6 +1445,13 @@ if (!sovereign) {
           expect(answer.info.error).toBeUndefined()
           const history: import("@/session/message-v2").WithParts[] = await request(url + "/message")
           const parts = history.flatMap((row) => row.parts).filter((p) => p.type === "tool")
+          if (checklist) {
+            expect(calls).toBe(5)
+            expect(parts.map(p => [p.tool, p.state.status])).toEqual([["write", "completed"], ["plan_exit", "completed"]])
+            expect(parts[0].state).toMatchObject({ metadata: { committedWrite: { before: sha(""), after: sha(content) } } })
+            expect(parts[1].state).toMatchObject({ metadata: { plan: name, sha256: sha(content) } })
+            return
+          }
           if (scenario === "repair narrated reads") {
             expect(parts.map(p => [p.tool, p.state.status])).toEqual([["read", "completed"], ["write", "completed"], ["plan_exit", "completed"]])
             expect(parts[0].state.input.filePath).toBe(path.join(box.path, "README.md"))

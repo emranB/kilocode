@@ -131,7 +131,7 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
   }
   // A drafted document in chat is a different recovery stage, never write authority.
   // Ask the provider for one actual call through the already-filtered native catalog.
-  const draft = !saved && /^(?:```(?:markdown|md)\s*\n|#{1,6} [^\n]+\n)/im.test(reply)
+  const draft = !saved && /^(?:```(?:markdown|md)\s*\n|#{1,6} [^\n]+\n|[ \t]*[-*+] \[ \] \S)/im.test(reply)
   const location = assigned ? JSON.stringify(assigned) : "the path in the Plan File reminder"
   if (draft) return {
     key: "draft-in-chat",
