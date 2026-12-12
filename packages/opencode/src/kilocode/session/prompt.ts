@@ -560,6 +560,11 @@ export namespace KiloSessionPrompt {
     if (candidates.size === 1) return [...candidates][0]
   }
 
+  export function assignedWriteExample(filePath: string) {
+    return "Use these native write arguments. Keep filePath exactly as shown and replace content with the complete plan.\n" +
+      JSON.stringify({ filePath, content: "Complete Markdown plan" })
+  }
+
   /**
    * Injects plan-specific reminders into the user message when using the plan agent.
    * Ensures the plan file directory exists and tells the agent where to write.
@@ -595,7 +600,7 @@ export namespace KiloSessionPrompt {
     if (!assigned && (!saved || !(await Filesystem.exists(target)))) await ensurePlanDir(dir)
 
     const info = assigned
-      ? `Write the plan only at ${JSON.stringify(assigned)} and pass that exact path to plan_exit.`
+      ? assignedWriteExample(assigned) + "\nAfter the write succeeds, pass the same filePath value as path to plan_exit."
       : saved
         ? `The current saved plan file is ${target}. Read and edit this file when refining the plan.`
         : `Use any exact plan file path from user or project instructions unchanged. If only a directory is specified, create the plan there; otherwise create it in ${dir}. For generated filenames, use ${time}-<concise-kebab-case-suffix>.md, choosing the suffix from the plan details, for example ${time}-database-cache-plan.md.`
@@ -605,8 +610,8 @@ export namespace KiloSessionPrompt {
       "Use the chosen plan path as the main plan file. Do not write or edit other files unless the user explicitly asks and your permissions allow it.",
       ...(assigned ? [] : [
         "Project/user instructions about plan location (for example plans/ or .plans/) are authorized when permissions allow them; they do not conflict with this reminder. When finalizing, call plan_exit with the path of the plan file you wrote.",
+        "In the visible final response, cite the saved plan path as an inline code span so the client can open it as a document. Cite other user-facing files you create the same way instead of pasting the full file into chat.",
       ]),
-      "In the visible final response, cite the saved plan path as an inline code span so the client can open it as a document. Cite other user-facing files you create the same way instead of pasting the full file into chat.",
       ...(Flag.KILO_CLIENT === "vscode"
         ? ["When the plan is ready for user review, call open_plan with the saved path before calling plan_exit."]
         : []),

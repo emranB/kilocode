@@ -644,13 +644,14 @@ if (!sovereign) {
   test.each([
     "same response", "empty after failed submission", "repeated empty", "step limit", "denied save",
     "text before save", "unchanged evidence", "planning question", "stop before save", "unsaved document",
-    "repair malformed revision", "unchanged malformed revision",
+    "repair malformed revision", "unchanged malformed revision", "repair assigned path", "repeat assigned path",
   ] as const)(
     "native Plan replay: %s",
     async (scenario) => {
       const name = "plans/design.md"
       const content = "# Verified checklist\n- [ ] Validate the output\n  Files: `output.js`\n  Check: `node check.js`"
       const malformed = scenario.endsWith("malformed revision")
+      const pathReplay = scenario.endsWith("assigned path")
       const corrected = content.replace("  Check:", "  Read: `check.js`\n  Check:")
       const duplicated = content.split("\n").slice(0, 2).join("\n") + "\n" + corrected
       const manifest = JSON.stringify({ success: { test: "node check.js" } })
@@ -659,7 +660,7 @@ if (!sovereign) {
         "*": "deny",
         read: "allow",
         edit: { [name]: "allow" },
-        plan_exit: scenario === "unsaved document" || malformed ? { [name]: "allow" as const } : "allow",
+        plan_exit: scenario === "unsaved document" || malformed || pathReplay ? { [name]: "allow" as const } : "allow",
       } as const
       await using box = await tmpdir({
         git: true,
@@ -684,6 +685,7 @@ if (!sovereign) {
       await writeFile(path.join(box.path, "sovereign.verify.json"), manifest)
       const file = path.join(box.path, name)
       if (malformed) await writeFile(file, content)
+      if (pathReplay) await writeFile(file, "")
       const pending = ["empty after failed submission", "repeated empty", "step limit"].includes(scenario)
       const opening = ["text before save", "unchanged evidence", "stop before save"].includes(scenario)
       const saveStep = scenario === "text before save" ? 4 : opening ? 2 : 1
@@ -700,7 +702,25 @@ if (!sovereign) {
           let message: object = { content: "Session title" }
           if (body.tools?.length) {
             calls++
-            if (malformed) {
+            if (pathReplay) {
+              const badPath = file + "`}>" // Literal suffix from the rejected native write.
+              const badWrite = { function: { name: "write", arguments: { filePath: badPath, content: content + "\n".repeat(calls) } } }
+              const read = { function: { name: "read", arguments: { filePath: file } } }
+              if (calls === 1 || calls === 3) {
+                const reminder = calls === 1
+                  ? body.messages.find((m: { content?: string }) => m.content?.includes("## Plan File\n")).content
+                  : body.messages.at(-1).content
+                const args = JSON.parse(reminder.split("\n").find((line: string) => line.startsWith('{"filePath"')))
+                expect(args).toEqual({ filePath: file, content: expect.any(String) })
+                expect(reminder).not.toContain("inline code span")
+                expect(await Bun.file(file).text()).toBe("")
+                expect(await Bun.file(badPath).exists()).toBe(false)
+                if (calls === 3) expect(reminder).toContain("trailing markup")
+                message = calls === 3 && scenario === "repair assigned path" ? { tool_calls: [
+                  { function: { name: "write", arguments: { ...args, content } } }, submit(file),
+                ] } : { tool_calls: [read] }
+              } else message = { tool_calls: [badWrite] }
+            } else if (malformed) {
               const read = { function: { name: "read", arguments: { filePath: file } } }
               if (calls === 1 || calls === 5) message = { tool_calls: [read] }
               if (calls === 2) message = { tool_calls: [{ function: { name: "edit_lines",
@@ -724,7 +744,7 @@ if (!sovereign) {
             } else if (scenario === "unsaved document") {
               const instructions = body.messages.filter((m: { role: string }) =>
                 m.role === "user" || m.role === "system").map((m: { content: string }) => m.content).join("\n")
-              expect(instructions).toContain("Write the plan only at " + JSON.stringify(file))
+              expect(instructions).toContain('"filePath":' + JSON.stringify(file))
               expect(instructions).not.toMatch(/generated filename|kebab-case-suffix|database-cache-plan|\.kilo[/\\]plans/i)
               if ([3, 5, 6, 8].includes(calls)) expect(body.messages.at(-1).content).toContain(file)
               // Premature native submission, empty stop, read, empty stop, narrated draft.
@@ -788,7 +808,7 @@ if (!sovereign) {
           agent: "plan",
           model: { providerID: "ollama", modelID: small },
           parts: [
-            { type: "text", text: "The requested plan belongs at `" + file + "`. Save and submit it for review." },
+            { type: "text", text: "The requested plan belongs at " + JSON.stringify(file) + ". Save and submit it for review." },
           ],
         })
         async function question() {
@@ -809,6 +829,14 @@ if (!sovereign) {
           }
         }
         try {
+          if (scenario === "repeat assigned path") {
+            const answer = await turn
+            expect(answer.parts).toContainEqual(expect.objectContaining({ text: "Stopped after a repeated invalid assigned Plan path." }))
+            expect(calls).toBe(4)
+            expect(await Bun.file(file).text()).toBe("")
+            expect(await request("/question")).toEqual([])
+            return
+          }
           if (scenario === "unchanged evidence" || scenario === "planning question") {
             const answer = await turn
             expect(answer.info.error).toBeUndefined()
@@ -838,7 +866,7 @@ if (!sovereign) {
             expect(rewrite.questions[0].question).toContain(file)
             await request("/question/" + rewrite.id + "/reply", { answers: [["Authorize this target"]] })
           }
-          if (scenario === "repair malformed revision" || scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
+          if (scenario === "repair assigned path" || scenario === "repair malformed revision" || scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
             const review = await question()
             expect(review.questions[0].question).toContain(name + " (" + sha(malformed ? corrected : content) + ")")
             await request("/question/" + review.id + "/reject", {})
@@ -847,6 +875,15 @@ if (!sovereign) {
           expect(answer.info.error).toBeUndefined()
           const history: import("@/session/message-v2").WithParts[] = await request(url + "/message")
           const parts = history.flatMap((row) => row.parts).filter((p) => p.type === "tool")
+          if (scenario === "repair assigned path") {
+            expect(parts.map(p => [p.tool, p.state.status])).toEqual([
+              ["read", "completed"], ["write", "error"], ["write", "completed"], ["plan_exit", "completed"],
+            ])
+            expect(parts[1].state).toMatchObject({ error: "Invalid workspace path", input: { filePath: file + "`}>" } })
+            expect(parts[3].state).toMatchObject({ metadata: { plan: name, sha256: sha(content) } })
+            expect(calls).toBe(3)
+            return
+          }
           if (malformed) {
             expect(parts[1].state).toMatchObject({ status: "completed", metadata: {
               observedRange: { startLine: 3, endLine: 4 }, committedWrite: { after: sha(duplicated) },

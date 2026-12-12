@@ -4154,23 +4154,33 @@ export const layer = Layer.effect(
             }
             const failed = parts.findLast(part => part.type === "tool" && part.state.status === "error")
             if (guidedMode && failed?.type === "tool" && failed.state.status === "error") {
-              const state = turnEvidence(msgs, lastUser.id)
-              const key = JSON.stringify([controlledMode, state.key, failed.tool, failed.state.input, failed.state.error])
+              // kilocode_change start - offer one correction for markup appended to the assigned Plan path
+              const target = failed.state.input.filePath
+              const pathError = assigned && tools.write && failed.tool === "write" &&
+                failed.state.error === "Invalid workspace path" && !failed.state.metadata?.permissionDecision &&
+                typeof target === "string" && target.startsWith(assigned) && /^[`{}<>]+$/.test(target.slice(assigned.length)) &&
+                parts.filter(part => part.type === "tool").length === 1
+              const key = pathError ? JSON.stringify([lastUser.id, "assigned-path", assigned]) :
+                JSON.stringify([controlledMode, turnEvidence(msgs, lastUser.id).key, failed.tool, failed.state.input, failed.state.error])
               const attempts = (modeFailures.get(key) ?? 0) + 1
               modeFailures.set(key, attempts)
-              if (attempts >= 3) {
+              if (attempts >= (pathError ? 2 : 3)) {
                 const now = Date.now()
                 handle.message.finish = "stop"
                 handle.message.time.completed = now
                 yield* sessions.updateMessage(handle.message)
                 yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: "repeated-failure", mode: controlledMode })
                 yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
-                  text: "Stopped after the same tool action failed three times without new evidence. " + failed.state.error,
+                  text: pathError ? "Stopped after a repeated invalid assigned Plan path." :
+                    "Stopped after the same tool action failed three times without new evidence. " + failed.state.error,
                   time: { start: now, end: now } })
                 return "break" as const
               }
-              if (attempts === 2)
+              if (pathError) actionRetry = "The write failed because filePath contained trailing markup. " +
+                KiloSessionPrompt.assignedWriteExample(assigned)
+              else if (attempts === 2)
                 actionRetry = "The same action failed twice. Choose a different permitted diagnostic using the recorded evidence, or report the precise blocker."
+              // kilocode_change end
             }
             if (guidedMode && debugShellDenial(parts)) {
               const allowed = [...declared].filter(command =>
