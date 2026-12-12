@@ -439,8 +439,12 @@ if (!sovereign) {
             calls++
             if (scenario === "unsaved document") {
               // Premature native submission, empty stop, read, empty stop, narrated draft.
-              if (calls === 1 || calls === 7) message = { tool_calls: [submit(file)] }
-              if (calls === 2 || calls === 4) message = { content: "" }
+              if (calls === 1) message = { tool_calls: [submit(file)] }
+              if (calls === 8) {
+                expect(body.messages.at(-1).content).toContain("Submit the saved plan with plan_exit")
+                message = { tool_calls: [submit(file)] }
+              }
+              if (calls === 2 || calls === 4 || calls === 7) message = { content: "" }
               if (calls === 3) message = { tool_calls: [{ function: { name: "read", arguments: { filePath: "sovereign.verify.json" } } }] }
               if (calls === 5) message = { content: "Content for the file:\n```markdown\n" + content + "\n```" }
               if (calls === 6) {
@@ -553,7 +557,7 @@ if (!sovereign) {
             expect(parts.map((p) => [p.tool, p.state.status])).toEqual([
               ["plan_exit", "error"], ["read", "completed"], ["write", "completed"], ["plan_exit", "completed"],
             ])
-            expect(calls).toBe(7)
+            expect(calls).toBe(8)
             return
           }
           if (scenario === "text before save") expect(parts.shift()?.tool).toBe("read")

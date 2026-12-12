@@ -85,7 +85,7 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
   const draft = !saved && /^(?:```(?:markdown|md)\s*\n|#{1,6} [^\n]+\n)/im.test(reply)
   if (draft) return {
     key: "draft-in-chat",
-    draft,
+    phase: "draft",
     direction: "Your Markdown is still in chat. Issue a native write now with the complete document in content " +
       "and the requested permitted path in filePath. In verified checklists Files and Read contain only workspace paths. " +
       "Wait for the native write receipt before submitting for review.",
@@ -99,7 +99,7 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
       "Use permitted reads for any missing evidence. When ready, issue a native write with the complete Markdown in content " +
       "and the user's exact permitted path in filePath (follow the Plan File reminder if unspecified). " +
       "After the write succeeds, call plan_exit with that same path."
-  return { key, draft: false, direction: direction + " If a material decision is missing, ask the user directly." }
+  return { key, phase: saved ? "submit" : "inspect", direction: direction + " If a material decision is missing, ask the user directly." }
 }
 
 export function submittedPlan(messages: MessageV2.WithParts[], user: MessageV2.User, root: string) {

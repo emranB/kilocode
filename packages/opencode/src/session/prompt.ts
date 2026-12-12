@@ -1627,7 +1627,7 @@ export const layer = Layer.effect(
       let debugRead: string | undefined
       const debugRetries = new Set<string>()
       let draftTurn: MessageID | undefined // kilocode_change
-      const planRetries = new Map<MessageID, Set<string>>()
+      const planRetries = new Map<string, Set<string>>()
       let revisionRead: { input: { filePath: string; offset: number; limit: number }; accepted?: string } | undefined
       const editReplays = new Map<string, string>()
       const revisionAttempts = new Map<string, number>()
@@ -3881,11 +3881,12 @@ export const layer = Layer.effect(
             if (awaitsModeDecision(visibleText(reviewParts))) return "break" as const
             const pending = pendingPlan(msgs, lastUser, visibleText(reviewParts))
             if (!pending) return "break" as const
-            const retries = planRetries.get(lastUser.id) ?? new Set<string>()
+            const phase = lastUser.id + ":" + pending.phase
+            const retries = planRetries.get(phase) ?? new Set<string>()
             if (!isLastStep && retries.size < 3 && !retries.has(pending.key)) {
               retries.add(pending.key)
-              planRetries.set(lastUser.id, retries)
-              if (pending.draft && tools.write) draftTurn = lastUser.id
+              planRetries.set(phase, retries)
+              if (pending.phase === "draft" && tools.write) draftTurn = lastUser.id
               actionRetry = pending.direction
               return "continue" as const
             }
