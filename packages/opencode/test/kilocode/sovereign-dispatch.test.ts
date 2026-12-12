@@ -244,11 +244,16 @@ if (!sovereign) {
     { scenario: "decision", count: 2, reason: "decision" },
     { scenario: "first handoff asks for exact modifications", count: 1, reason: "decision" },
     { scenario: "denied tool", count: 3, reason: "failed" },
+    { scenario: "mixed rejected edits", count: 2, reason: "outside the current approved checklist item" },
+    { scenario: "edit correction accepted", count: 3, reason: "Checklist blocked" },
+    { scenario: "edit correction missing target", count: 3, reason: "filePath" },
+    { scenario: "edit correction outside scope", count: 3, reason: "outside the current approved checklist item" },
   ])(
     "approved Code checklist replay: $scenario",
     async ({ scenario, count, reason }) => {
       const handoff = scenario === "first handoff asks for exact modifications"
-      const model = handoff ? "nemotron-nano:9b-v2-q4_K_M" : small
+      const correction = scenario.startsWith("edit correction")
+      const model = handoff || correction ? "nemotron-nano:9b-v2-q4_K_M" : small
       const item = { title: "Correct the export", files: ["value.js"], read: ["contract.md"], check: "node check.js" }
       const plan =
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
@@ -322,6 +327,14 @@ if (!sovereign) {
           const message = () => {
             if (n === 1 && handoff) return { content: "Could you provide the exact modifications needed?" }
             if (n === 1 || (n === 3 && scenario === "repeated read")) return read(item.files[0])
+            if (correction || scenario === "mixed rejected edits") {
+              const edit = (filePath?: string) => ({ function: {
+                name: "edit", arguments: { oldString: "default 0", newString: "default 1", filePath },
+              } })
+              if (scenario === "mixed rejected edits") return { tool_calls: [edit(), edit("contract.md")] }
+              if (n === 2 || scenario === "edit correction missing target") return { tool_calls: [edit()] }
+              return { tool_calls: [edit(scenario === "edit correction accepted" ? "value.js" : "contract.md")] }
+            }
             if (n === 2 && scenario === "decision") return { content: "Which export should I change?" }
             if (n === 3 && scenario === "denied tool") return read("plan.md")
             return { content: n === 2 ? "I will modify the source to implement the contract." : "Done." }
@@ -346,7 +359,16 @@ if (!sovereign) {
               : { type: "text", text: "Continue checklist" },
           ],
         })
-        if (scenario === "reopened check") {
+        if (scenario === "edit correction accepted") {
+          const question = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
+            const res = await Server.Default().app.request("/question", { headers: { "x-kilo-directory": box.path } })
+            return (await res.json()).find((r: { sessionID: string }) => r.sessionID === id)
+          }), "Missing corrected edit approval"))
+          expect(question.questions[0].question).toContain(path.join(box.path, "value.js"))
+          expect(await Bun.file(path.join(box.path, "value.js")).text()).toBe(files["value.js"])
+          await request("/question/" + question.id + "/reply", { answers: [["Authorize this target"]] })
+        }
+        if (scenario === "reopened check" || scenario === "edit correction accepted") {
           const pending = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
             const res = await Server.Default().app.request("/permission", { headers: { "x-kilo-directory": box.path } })
             return (await res.json()).find((r: { sessionID: string }) => r.sessionID === id)
@@ -379,11 +401,23 @@ if (!sovereign) {
           expect.stringContaining(files["value.js"]),
         ])
         if (count > 2) {
-          expect(calls[2].at(-1)).toMatchObject({
-            role: "user",
-            content: expect.stringContaining(Checklist.instruction(item)),
-          })
+          expect(calls[2].at(-1)?.role).toBe("user")
+          expect(calls[2].at(-1)?.content).toContain(Checklist.instruction(item))
           expect(JSON.stringify(calls[2])).not.toContain("Inspect the display")
+        }
+        if (correction) {
+          expect(calls[2].at(-1)?.content).toMatch(/latest edit call .*invalid arguments:.*filePath/s)
+          expect(calls[2].at(-1)?.content).not.toContain("diagnosis decision")
+          expect(await Bun.file(path.join(box.path, "contract.md")).text()).toBe(files["contract.md"])
+          const accepted = scenario === "edit correction accepted"
+          expect(await Bun.file(path.join(box.path, "value.js")).text()).toBe(accepted ? "export default 1" : files["value.js"])
+          if (accepted) {
+            const state = await Checklist.load(id)
+            expect(state?.status).toBe("blocked")
+            expect(state?.items[0].status).toBe("current")
+            expect(state?.items[0].receipt).toBeUndefined()
+            return
+          }
         }
         const state = await Checklist.load(id)
         expect(state?.reason).toContain(reason)

@@ -26,6 +26,7 @@ import { missingPublicImport } from "./public-import"
 import { checkSyntax } from "./source-syntax"
 import { compareFirstEdit } from "./scoped-edit-check"
 import { editSchema, editSelectorError } from "./edit-contract"
+import { format } from "@/kilocode/tool/tool"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { blockedInput, type ImmutableInputs } from "./immutable-inputs"
 import { repeatedPatch, restoration, revertedGuidance } from "./checked-source"
@@ -78,6 +79,45 @@ type Proposal = {
   endLine?: number
 }
 
+function writeInputError(params: Partial<Proposal>) {
+  if ((typeof params.content === "string") === (typeof params.restoreChecked === "string"))
+    return "Provide file content or the offered restoreChecked source hash"
+  if (params.restoreChecked !== undefined && !/^[a-f0-9]{64}$/.test(params.restoreChecked))
+    return "Invalid checked source hash"
+}
+
+// Validate the proposal before treating its target as an authorization decision.
+export const checkScopedMutation = Effect.fnUntraced(function* (
+  tool: Tool.Def,
+  args: Record<string, unknown>,
+  scope: { directory: string; files: string[] },
+  checklist: boolean,
+  ctx: Tool.Context,
+) {
+  const invalid = (detail: string) => new InvalidArgumentsError({ tool: tool.id, detail })
+  const check = Effect.gen(function* () {
+    yield* Schema.decodeUnknownEffect(tool.parameters)(args, {
+      errors: "all",
+      onExcessProperty: sovereign && tool.id === "edit" ? "error" : "ignore",
+    }).pipe(Effect.mapError(error => invalid(format(error))))
+    if (args.filePath === "") return yield* Effect.fail(invalid("filePath must be a nonempty string"))
+    if (sovereign) {
+      const detail = tool.id === "edit" ? editSelectorError(args) : writeInputError(args)
+      if (detail) return yield* Effect.fail(invalid(detail))
+    }
+    if (!scopedEditAllowed(args.filePath, scope))
+      return yield* Effect.fail(new Error(checklist
+        ? "The requested filePath is outside the current approved checklist item."
+        : "The requested edit is outside the files approved in this diagnosis decision."))
+  })
+  yield* check.pipe(
+    Effect.tapError(error => checklist
+      ? ctx.metadata({ metadata: { checklistRejection: error instanceof InvalidArgumentsError ? "arguments" : "scope" } })
+      : Effect.void),
+    Effect.orDie,
+  )
+})
+
 export function choose(question: Question.Interface, ctx: Pick<Tool.Context, "sessionID" | "messageID" | "callID">) {
   return (prompt: string, choices: readonly string[], custom = false) =>
     Effect.gen(function* () {
@@ -117,10 +157,10 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
         const detail = editSelectorError(params)
         if (detail) throw new InvalidArgumentsError({ tool: id, detail })
       }
-      if (id === "write" && (typeof params.content === "string") === (typeof params.restoreChecked === "string"))
-        throw new Error("Provide file content or the offered restoreChecked source hash")
-      if (params.restoreChecked !== undefined && !/^[a-f0-9]{64}$/.test(params.restoreChecked))
-        throw new Error("Invalid checked source hash")
+      if (id === "write") {
+        const detail = writeInputError(params)
+        if (detail) throw new Error(detail)
+      }
       const paths = spec ? yield* Effect.promise(() => FS.candidates(root, spec)) : [proposed]
       const name = yield* Effect.gen(function* () {
         if (paths.length === 1) return paths[0]

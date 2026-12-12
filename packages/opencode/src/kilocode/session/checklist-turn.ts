@@ -105,6 +105,20 @@ export function context(history: MessageV2.WithParts[], turn: string, item: Chec
   })
 }
 
+function latestFailure(parts: MessageV2.Part[]) {
+  const calls = parts.filter(p => p.type === "tool")
+  return calls.findLast(p => p.state.status === "error") ?? calls.findLast(p => p.state.status !== "completed")
+}
+
+function rejectedProposal(parts: MessageV2.Part[]) {
+  const calls = parts.filter(p => p.type === "tool")
+  const call = calls[0]
+  if (calls.length !== 1 || (call.tool !== "edit" && call.tool !== "write") || call.state.status !== "error") return
+  const reason = call.state.metadata?.checklistRejection
+  if (reason === "arguments" || reason === "scope")
+    return { id: call.id, tool: call.tool, callID: call.callID, error: call.state.error }
+}
+
 export const run = Effect.fnUntraced(function* (input: {
   state: Checklist.Checklist
   user: MessageV2.User
@@ -182,11 +196,13 @@ export const run = Effect.fnUntraced(function* (input: {
           : "The public check has no matching passing receipt on the current checkpoint"
       return yield* finish("Checklist blocked. " + detail + ": " + item.check, "error")
     })
-  if (
-    previous?.info.role === "assistant" &&
-    (previous.info.error || previous.parts.some((p) => p.type === "tool" && p.state.status !== "completed"))
-  )
-    return yield* finish("The previous checklist attempt stopped. Send “Continue checklist” to retry.", "error")
+  const repairKey = JSON.stringify(["checklist-proposal", user.id, state.revision])
+  const retry = previous && rejectedProposal(previous.parts)
+  if (previous?.info.role === "assistant") {
+    const failed = latestFailure(previous.parts)
+    if (previous.info.error || (failed && !(retry && tools[retry.tool]?.execute && input.retries.delete(retry.id))))
+      return yield* finish("The previous checklist attempt stopped. Send “Continue checklist” to retry.", "error")
+  }
   if (previous?.parts.some((p) => p.type === "tool" && p.tool === "bash")) return yield* settle(previous)
   const changed =
     item.files.length === 1 &&
@@ -209,13 +225,35 @@ export const run = Effect.fnUntraced(function* (input: {
         "The previous reply ended without a native action. Use the recorded observations and native editing tools for any remaining source change, then run the exact public check with bash.\n" +
         instruction,
     })
+  let offered = tools
+  if (retry) {
+    history.push({
+      role: "user",
+      content: `The latest ${retry.tool} call (${retry.callID}) failed before execution: ${retry.error}\n` +
+        "Use the current source observation to submit one corrected native proposal. Include an explicit filePath " +
+        "from the editable files and all required arguments. Implement only this item.\n" + instruction,
+    })
+    const editor = tools[retry.tool]
+    const execute = editor.execute!
+    let used = false
+    offered = {
+      [retry.tool]: {
+        ...editor,
+        execute(args, options) {
+          if (used) throw new Error("Only one corrected checklist proposal is permitted.")
+          used = true
+          return execute(args, options)
+        },
+      },
+    }
+  }
   const result = yield* handle.process({
     user: { ...user, system: undefined },
     agent: input.agent,
     sessionID,
     model,
     permission: KiloSessionPrompt.guardPermissions(input),
-    tools,
+    tools: offered,
     system: [
       "Implement only this approved checklist item. Read its relevant source, make the permitted change and run its exact public check.",
     ],
@@ -239,8 +277,15 @@ export const run = Effect.fnUntraced(function* (input: {
       `${reason} The current item remains pending. Outstanding public check: ${item.check}\nSend “Continue checklist” to retry.`,
       "error",
     )
-  const failed = parts.find((p) => p.type === "tool" && p.state.status !== "completed")
+  const failed = latestFailure(parts)
   if (failed?.type === "tool") {
+    if (!input.last && result === "continue" && !handle.message.error &&
+        handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
+        rejectedProposal(parts) && !input.retries.has(repairKey)) {
+      input.retries.add(repairKey)
+      input.retries.add(failed.id)
+      return "retry" as const
+    }
     const detail = failed.state.status === "error" ? "failed: " + failed.state.error : "did not finish."
     return yield* pending(`Checklist tool ${failed.tool} (${failed.callID}) ${detail}`)
   }
@@ -254,6 +299,7 @@ export const run = Effect.fnUntraced(function* (input: {
   if (result === "compact") return yield* pending("Checklist reached the context limit.")
   if (input.last) return yield* pending("Checklist reached the configured step limit.")
   if (!parts.some((p) => p.type === "tool")) {
+    if (retry) return yield* pending("The corrected checklist proposal was missing.")
     if (handle.message.finish !== "stop")
       return yield* pending("Checklist generation ended with " + (handle.message.finish ?? "no finish reason") + ".")
     if (awaitsModeDecision(visibleText(parts))) return yield* pending("Checklist paused for a decision.")

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto" // kilocode_change
 import path from "node:path" // kilocode_change
 import type { Question } from "@/question" // kilocode_change
 import type { Intent } from "@/kilocode/sovereign/filesystem" // kilocode_change
-import { sovereign, choose } from "@/kilocode/sovereign/authorization" // kilocode_change
+import { sovereign, choose, checkScopedMutation } from "@/kilocode/sovereign/authorization" // kilocode_change
 import type { Check } from "@/kilocode/sovereign/evidence"
 import * as Checklist from "@/kilocode/sovereign/checklist" // kilocode_change
 import { planSequence } from "@/kilocode/sovereign/plan" // kilocode_change
@@ -22,7 +22,7 @@ import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { MCP } from "@/mcp"
 import { McpCatalog } from "@/mcp/catalog"
-import { availableDuringDiagnosis, diagnosticCommandAllowed, scopedEditAllowed } from "@/kilocode/session/mode-continuity"
+import { availableDuringDiagnosis, diagnosticCommandAllowed } from "@/kilocode/session/mode-continuity"
 import { delegatesRepair, repairDirection, type CheckedRepair } from "@/kilocode/session/checked-repair"
 import { Permission } from "@/permission"
 import { Tool } from "@/tool/tool"
@@ -294,8 +294,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             const ctx = context(args, options)
             if (item.id === "question" && input.checkedRepair && delegatesRepair(args, input.checkedRepair))
               throw new Error("No user decision was requested by this technical action selector. " + repairDirection(input.checkedRepair))
-            if (scopedEdit && input.approvedScope && !scopedEditAllowed(toRecord(args).filePath, input.approvedScope))
-              throw new Error("The requested edit is outside the files approved in this diagnosis decision.")
+            if (scopedEdit && input.approvedScope) // kilocode_change
+              yield* checkScopedMutation(item, toRecord(args), input.approvedScope, !!input.checklist, ctx) // kilocode_change
             if (input.diagnosticChecks && item.id === "bash" && typeof toRecord(args).command === "string" &&
                 Permission.evaluate("bash", String(toRecord(args).command), input.agent.permission, input.session.permission ?? []).action !== "deny" &&
                 !diagnosticCommandAllowed(toRecord(args).command, input.diagnosticChecks))
