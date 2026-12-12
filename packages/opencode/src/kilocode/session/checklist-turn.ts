@@ -14,6 +14,8 @@ import { PartID } from "@/session/schema"
 import { InvalidArgumentsError } from "@/tool/tool"
 import { draftRepairScope, parserRejection } from "../sovereign/edit-build"
 import { fileProposal, lineEditInputError } from "../sovereign/edit-contract"
+import { openReadable } from "../sovereign/filesystem"
+import { sourceDigest } from "../sovereign/source-edit"
 import { observedPage } from "../sovereign/observed-lines"
 import * as Checklist from "../sovereign/checklist"
 import { awaitsModeDecision, turnEvidence, visibleText } from "./mode-continuity"
@@ -192,6 +194,19 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
 
 type Rejection = NonNullable<ReturnType<typeof rejectedProposal>>
 
+async function selectorSourceMatches(root: string, selector: Extract<Rejection, { kind: "selector" }>) {
+  try {
+    await using file = await openReadable(root, selector.file)
+    // Allow for CRLF and a final newline while bounding the read if the file has grown.
+    const bytes = Buffer.alloc(Buffer.byteLength(selector.page.text) + selector.page.end + 2)
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
+    return bytesRead === (await file.stat()).size && bytesRead < bytes.length &&
+      sourceDigest(bytes.subarray(0, bytesRead)) === selector.page.sourceHash
+  } catch {
+    return false
+  }
+}
+
 function fieldProgress(previous: Rejection | undefined, next: Rejection) {
   return previous?.kind === "proposal" && next.kind === "proposal" && previous.tool === next.tool &&
     !!next.page && !!next.target && (!previous.target || previous.target === next.target) &&
@@ -353,8 +368,16 @@ export const run = Effect.fnUntraced(function* (input: {
       return yield* finish("Checklist blocked. " + detail + ": " + item.check, "error")
     })
   const repairKey = (kind: string) => JSON.stringify(["checklist-" + kind, user.id, state.revision])
-  // Look up the read as it stood immediately before the failed call.
-  const retry = previous && rejectedProposal(previous.parts, input.prior.slice(0, input.prior.indexOf(previous)), state, item)
+  // A scheduled empty reply can refer back exactly one step to its rejected selector.
+  // In both paths, reconstruct the read as it stood immediately before that rejection.
+  const replay = previous && input.retries.delete(repairKey("empty-proposal-" + previous.info.id))
+  const rejected = replay ? prior.at(-2) : previous
+  const retry = rejected && rejectedProposal(rejected.parts, input.prior.slice(0, input.prior.indexOf(rejected)), state, item)
+  const noEvidenceKey = () => JSON.stringify(["checklist", user.id, state.revision, turnEvidence(prior, user.id).key,
+    ...(retry?.kind === "selector" ? [retry.id, retry.page.receipt, retry.page.sourceHash] : [])])
+  if (replay && (retry?.kind !== "selector" || !input.retries.has(noEvidenceKey()) || !tools.write?.execute ||
+      user.tools?.write === false || !(yield* Effect.promise(() => selectorSourceMatches(state.root, retry)))))
+    return yield* finish("Checklist blocked. The scoped proposal has no current write authority.", "error")
   if (previous?.info.role === "assistant") {
     const failed = latestFailure(previous.parts)
     if (previous.info.error || (failed && !(retry && tools[retry.tool]?.execute && input.retries.delete(retry.id))))
@@ -394,7 +417,7 @@ export const run = Effect.fnUntraced(function* (input: {
   const instruction = Checklist.instruction(item)
   const directions: string[] = []
   if (
-    previous?.info.role === "assistant" &&
+    !replay && previous?.info.role === "assistant" &&
     previous.info.finish === "stop" &&
     !previous.parts.some((p) => p.type === "tool")
   )
@@ -589,22 +612,25 @@ export const run = Effect.fnUntraced(function* (input: {
   }
   if (result === "compact") return yield* pending("Checklist reached the context limit.")
   if (input.last) return yield* pending("Checklist reached the configured step limit.")
-  if (retry?.kind === "selector") {
-    const calls = parts.filter(p => p.type === "tool")
+  const calls = parts.filter(p => p.type === "tool")
+  if (retry?.kind === "selector" && calls.length) {
     const proposal = calls[0]
     if (calls.length !== 1 || proposal.tool !== "propose_file" || proposal.state.status !== "completed" ||
         proposal.state.metadata.read !== retry.page.receipt)
       return yield* pending("Expected one complete scoped file proposal.")
     input.retries.add(repairKey(proposal.id))
   }
-  if (!parts.some((p) => p.type === "tool")) {
-    if (retry) return yield* pending("The corrected checklist proposal was missing.")
+  if (!calls.length) {
+    if (retry?.kind === "selector" && visibleText(parts))
+      return yield* pending("Expected one complete scoped file proposal.")
+    if (retry && retry.kind !== "selector") return yield* pending("The corrected checklist proposal was missing.")
     if (handle.message.finish !== "stop")
       return yield* pending("Checklist generation ended with " + (handle.message.finish ?? "no finish reason") + ".")
     if (awaitsModeDecision(visibleText(parts))) return yield* pending("Checklist paused for a decision.")
-    const key = JSON.stringify(["checklist", user.id, state.revision, turnEvidence(prior, user.id).key])
+    const key = noEvidenceKey()
     if (input.retries.has(key)) return yield* pending("Checklist stopped again without new tool evidence.")
     input.retries.add(key)
+    if (retry?.kind === "selector") input.retries.add(repairKey("empty-proposal-" + messageID))
   }
   return "retry" as const
 })

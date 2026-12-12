@@ -1,0 +1,27 @@
+{
+  "plan": "# Verified checklist\n- [ ] Make one minimal edit to add a standalone direct-execution entry point after the existing createServer({ file }) factory. When run directly as an ES module, start the server using PORT and TASKS_FILE. Keep the factory body unchanged and the module importable without starting a listener.\n  Files: `server.mjs`\n  Read: `README.md`\n  Check: `node --check server.mjs`\n- [ ] Make one minimal edit. Implement GET /api/tasks in the existing HTTP handler. Return tasks from the JSON file in creation order, or an empty array for missing storage.\n  Files: `server.mjs`\n  Read: `README.md`, `smoke.test.mjs`\n  Check: `node --check server.mjs`\n- [ ] Make one minimal edit. Parse the POST /api/tasks request body in the existing node:http handler. Return 400 for malformed JSON or a missing, non-string, or blank title, or a title over 80 characters after trimming. For a valid title, end with a temporary 501 and no write.\n  Files: `server.mjs`\n  Read: `README.md`, `smoke.test.mjs`\n  Check: `node --check server.mjs`\n- [ ] Make one minimal edit. Complete POST /api/tasks by replacing only the valid-title 501 response. Append a task with the trimmed title, a unique string id and done=false to the board, persist it to the factory's file, and return the saved task as JSON with 201.\n  Files: `server.mjs`\n  Read: `README.md`, `smoke.test.mjs`\n  Check: `node --check server.mjs`\n- [ ] Make one minimal edit. Implement PATCH /api/tasks/:id. Accept exactly a boolean done, save and return the updated task. Return 400 for invalid JSON or input and 404 for an unknown id.\n  Files: `server.mjs`\n  Read: `README.md`, `smoke.test.mjs`\n  Check: `node --check server.mjs`\n- [ ] Make one minimal edit. Serve /, /app.js and /style.css from public/.\n  Files: `server.mjs`\n  Read: `README.md`\n  Check: `node --check server.mjs`\n- [ ] Make one minimal edit to validate the full public API suite.\n  Files: `server.mjs`\n  Read: `README.md`, `smoke.test.mjs`\n  Check: `node --test smoke.test.mjs`\n- [ ] Make one minimal edit to check browser behavior (labeled Title, Add task, list with checkbox, persistence, rendering, errors, responsive styling).\n  Files: `public/app.js`, `public/index.html`, `public/style.css`\n  Read: `README.md`, `browser.smoke.cjs`, `server.mjs`\n  Check: `node browser.smoke.cjs`",
+  "source": "import { createServer as httpServer } from \"node:http\";\n\nexport function createServer({ file }) {\n  return httpServer((_request, response) => response.writeHead(501).end());\n}\n\n// Direct execution\nif (import.meta.main) {\n  const PORT = process.env.PORT || 3000;\n  const TASKS_FILE = process.env.TASKS_FILE || './tasks.json';\n  const server = createServer({ file: TASKS_FILE });\n  server.listen(PORT, () => console.log(`Server running on port ${PORT}`));\n}",
+  "baseHash": "24bf231dde6223066fef403d6d8f51ee7ed5d4d79ea2f5e036a75a62ca2d56c9",
+  "edit": {
+    "endLine": 13,
+    "newString": "\n  if (request.url.startsWith('/api/tasks')) {\n    const tasks = [];\n    try {\n      const data = fs.readFileSync(TASKS_FILE, 'utf8');\n      tasks.push(...JSON.parse(data));\n    } catch (err) {\n      tasks = [];\n    }\n    response.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify(tasks));\n  }",
+    "startLine": 13
+  },
+  "selector": {
+    "endLine": 13,
+    "newString": "}\n  if (request.url.startsWith('/api/tasks')) {\n    const tasks = [];\n    try {\n      const data = fs.readFileSync(TASKS_FILE, 'utf8');\n      tasks.push(...JSON.parse(data));\n    } catch (err) {\n      tasks = [];\n    }\n    response.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify(tasks));\n  }"
+  },
+  "diagnostic": "Unexpected token (23:3) The file was not changed. Check the enclosing function and matching delimiters. To replace one line, use the same startLine and endLine.",
+  "error": "The edit_lines tool was called with invalid arguments: Missing required startLine. Choose both inclusive line numbers from the latest read. No edit ran.\nPlease rewrite the input so it satisfies the expected schema.",
+  "prior": {
+    "messageID": "msg_26bb11c3b001AfjBER1vcF3JMG",
+    "partID": "prt_26bb11c5c0019BSsCrwYbslrRe",
+    "command": "node --check server.mjs",
+    "exit": 0,
+    "snapshot": "913d7ae5aed7530d42ba729766b0866fcaa9cc52",
+    "outputBytes": 0,
+    "call": "01M9NV272EDPPS5705FF298XDG",
+    "turn": "msg_26bb0ba12001mzyn5PkZc40uPa",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}
