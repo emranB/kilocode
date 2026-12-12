@@ -1,4 +1,6 @@
 import path from "node:path"
+import z from "zod"
+import { replacementRegion } from "../sovereign/source-syntax"
 import { publicChecks, verifyPlan } from "../sovereign/plan"
 import { Permission } from "@/permission"
 import type { Snapshot } from "@/snapshot"
@@ -204,6 +206,13 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
   const scope = draftRepairScope(page?.complete ? page.text : undefined, draft.text, line)
   return {
     ...proposal, kind: "draft" as const, stage: "parser" as const, file, base,
+    draft: draft.text,
+    // A native range edit has already checked these saved lines against the
+    // read. Its parser location refers to the assembled replacement.
+    range: call.tool === "edit" && !lineEditInputError(input) && page?.sourceHash === base &&
+      (input.expectedSourceHash === undefined || input.expectedSourceHash === base) &&
+      rejection.line !== undefined && line >= input.startLine && line < input.startLine + input.newString.split("\n").length
+      ? { startLine: Number(input.startLine), endLine: Number(input.endLine) } : undefined,
     evidence: {
       receipt: call.id, baseHash: base, proposalHash: rejection.sourceHash, read: page?.receipt,
       diagnosticLine: rejection.line, changes: scope.changes,
@@ -214,14 +223,14 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
 
 type Rejection = NonNullable<ReturnType<typeof rejectedProposal>>
 
-async function selectorSourceMatches(root: string, selector: Extract<Rejection, { kind: "selector" }>) {
+async function sourceMatches(root: string, target: string, page: NonNullable<ReturnType<typeof observedPage>>) {
   try {
-    await using file = await openReadable(root, selector.file)
+    await using file = await openReadable(root, target)
     // Allow for CRLF and a final newline while bounding the read if the file has grown.
-    const bytes = Buffer.alloc(Buffer.byteLength(selector.page.text) + selector.page.end + 2)
+    const bytes = Buffer.alloc(Buffer.byteLength(page.text) + page.end + 2)
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
     return bytesRead === (await file.stat()).size && bytesRead < bytes.length &&
-      sourceDigest(bytes.subarray(0, bytesRead)) === selector.page.sourceHash
+      sourceDigest(bytes.subarray(0, bytesRead)) === page.sourceHash
   } catch {
     return false
   }
@@ -404,7 +413,7 @@ export const run = Effect.fnUntraced(function* (input: {
   const noEvidenceKey = () => JSON.stringify(["checklist", user.id, state.revision, turnEvidence(prior, user.id).key,
     ...(retry?.kind === "selector" ? [retry.id, retry.page.receipt, retry.page.sourceHash] : [])])
   if (replay && (retry?.kind !== "selector" || !input.retries.has(noEvidenceKey()) || !tools.write?.execute ||
-      user.tools?.write === false || !(yield* Effect.promise(() => selectorSourceMatches(state.root, retry)))))
+      user.tools?.write === false || !(yield* Effect.promise(() => sourceMatches(state.root, retry.file, retry.page)))))
     return yield* finish("Checklist blocked. The scoped proposal has no current write authority.", "error")
   if (previous?.info.role === "assistant") {
     const failed = latestFailure(previous.parts)
@@ -503,10 +512,18 @@ export const run = Effect.fnUntraced(function* (input: {
   if (dispatch || resumeWorker) offered = { background_process }
   const lineTool = model.providerID === "ollama" && model.api.npm === "@ai-sdk/openai-compatible" ? "edit_lines" : "edit"
   // Only a parser rejection of the separately authorized mapped write has this budget.
-  const page = retry?.kind === "draft" && retry.stage === "parser" && retry.tool === "write" &&
-    input.retries.has(scopedBudget(retry.id)) && tools.edit?.execute && user.tools?.edit !== false
+  const followup = retry && input.retries.has(repairKey("fragment-" + retry.id))
+  const page = retry?.kind === "draft" && retry.stage === "parser" &&
+    ((retry.tool === "write" && input.retries.has(scopedBudget(retry.id))) || followup)
     ? observedPage(input.prior, state.root, retry.file) : undefined
-  const narrow = page?.complete && retry?.kind === "draft" && page.receipt === retry.evidence.read && page.sourceHash === retry.base
+  const observed = page?.complete && retry?.kind === "draft" && page.receipt === retry.evidence.read && page.sourceHash === retry.base
+  const narrow = observed && !!tools.edit?.execute && user.tools?.edit !== false
+  const region = observed && retry.stage === "parser"
+    ? followup ? retry.range : replacementRegion(retry.file, page.text, retry.draft)
+    : undefined
+  if ((followup && !region) || (region && !narrow)) return yield* finish("Checklist blocked. The observed repair range is unavailable.", "error")
+  if (narrow && region && !(yield* Effect.promise(() => sourceMatches(state.root, retry.file, page))))
+    return yield* finish("Checklist blocked. The source changed after the authorized read.", "error")
   if (retry?.kind === "selector") {
     const branch = handoff && report?.status === "branch-failed" && report.failures?.[0]
     const newer = !failure || prior.slice(failure.index + 1).some(row => batch && row.parts.includes(batch))
@@ -536,7 +553,14 @@ export const run = Effect.fnUntraced(function* (input: {
         `lines ${rangePage.start}-${rangePage.end}, SHA-256 ${rangePage.sourceHash}. ` +
         "Choose one exact anchor or inclusive line range from this page and supply a fresh edit for the current objective.")
     } else directions.push(correction(retry), fieldFeedback())
-    if (narrow) directions.push(
+    if (narrow && region) directions.push(
+      `Replace only the saved lines ${region.startLine}-${region.endLine} in ${JSON.stringify(retry.file)} ` +
+      `from authorized read ${page.receipt}, SHA-256 ${page.sourceHash}. Call ${lineTool} once with those line numbers ` +
+      "and your own complete replacement lines without a final newline. Use the enclosing scope and bindings in the saved source. " +
+      "All surrounding source stays in place. Saved source:\n" +
+      page.text.split("\n").map((text, i) => `${page.start + i} | ${text}`).join("\n"),
+    )
+    else if (narrow) directions.push(
       "Work from this authorized saved source. Choose the smallest span that satisfies the current item. " +
       `Call ${lineTool} with filePath, inclusive startLine and endLine, and your newString, ` +
       "or edit with filePath, a unique exact oldString copied from this read, and your newString. " +
@@ -545,15 +569,20 @@ export const run = Effect.fnUntraced(function* (input: {
     )
     let used = false
     offered = {}
-    for (const name of narrow ? ["edit", retry.tool] : [retry.tool]) {
+    for (const name of region ? ["edit"] : narrow ? ["edit", retry.tool] : [retry.tool]) {
       const editor = tools[name]
       const execute = editor.execute!
+      const schema = region && retry.kind === "draft" ? z.strictObject({
+        filePath: z.literal(retry.file), startLine: z.literal(region.startLine), endLine: z.literal(region.endLine),
+        newString: z.string(), expectedSourceHash: z.literal(retry.base).optional(),
+      }) : undefined
       offered[name] = {
         ...editor,
+        ...(schema && { inputSchema: schema, description: "Replace the indicated lines of the authorized saved source with your newString." }),
         execute(args, options) {
           if (used) throw new Error("Only one corrected checklist proposal is permitted.")
           used = true
-          const proposal = args as Record<string, unknown>
+          const proposal = (schema ? schema.parse(args) : args) as Record<string, unknown>
           if (retry.kind !== "proposal" || (retry.target && retry.page)) {
             const { filePath } = proposal
             if (typeof filePath !== "string" || path.resolve(state.root, filePath) !== retry.file)
@@ -645,7 +674,11 @@ export const run = Effect.fnUntraced(function* (input: {
   if (failed?.type === "tool") {
     const rejection = rejectedProposal(parts, input.prior, state, item)
     // Only one selector and its single-use proposal can schedule a mapped write this turn.
-    const budget = localWrite ? scopedBudget(failed.id) : rejection && repairKey(rejection.kind === "draft" ? rejection.stage :
+    const fragment = narrow && region && !followup && retry?.kind === "draft" && rejection?.kind === "draft" &&
+      rejection.stage === "parser" && rejection.range?.startLine === region.startLine && rejection.range.endLine === region.endLine &&
+      rejection.file === retry.file && rejection.base === retry.base && rejection.evidence.read === page.receipt &&
+      rejection.evidence.proposalHash !== retry.evidence.proposalHash
+    const budget = fragment ? repairKey("fragment-" + failed.id) : localWrite ? scopedBudget(failed.id) : rejection && repairKey(rejection.kind === "draft" ? rejection.stage :
       fieldProgress(retry, rejection) ? "field-progress" : rejection.kind)
     const pageRecovery = (rejection?.kind === "selector" || rejection?.kind === "range") &&
       (!retry || (retry.file === rejection.file && (retry.kind === "draft" ? retry.base === rejection.page.sourceHash :
@@ -665,10 +698,10 @@ export const run = Effect.fnUntraced(function* (input: {
       rejection.tool === "write" && rejection.callID === localWrite.id && rejection.file === localWrite.input.filePath &&
       rejection.base === localWrite.input.expectedSourceHash && submitted?.type === "tool" &&
       submitted.state.status === "completed" && rejection.evidence.read === submitted.state.metadata.read
-    if ((!localWrite || derived) && retry?.kind !== "selector" && retry?.kind !== "range" && !input.last && result === "continue" && !handle.message.error &&
+    if ((!region || fragment) && (!localWrite || derived) && retry?.kind !== "selector" && retry?.kind !== "range" && !input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
         rejection && (rejection.kind === "selector" || rejection.kind === "range" ? pageRecovery :
-          (retry?.kind !== "draft" || progress) && (retry?.kind !== "anchor" || rejection.kind === "draft")) &&
+          (retry?.kind !== "draft" || progress || fragment) && (retry?.kind !== "anchor" || rejection.kind === "draft")) &&
         budget && !input.retries.has(budget)) {
       input.retries.add(budget)
       input.retries.add(failed.id)

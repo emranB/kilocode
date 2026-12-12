@@ -33,7 +33,7 @@ import { dispatchEdit } from "@/kilocode/sovereign/stale-edit"
 import { mutation } from "@/kilocode/sovereign/authorization"
 import { revertedGuidance, revertedPatches, sourceCheckpoint } from "@/kilocode/sovereign/checked-source"
 import { sourceDigest } from "@/kilocode/sovereign/source-edit"
-import { checkSyntax } from "@/kilocode/sovereign/source-syntax"
+import { checkSyntax, replacementRegion } from "@/kilocode/sovereign/source-syntax"
 import { run } from "@/kilocode/sovereign/process"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import type { Tool } from "@/tool/tool"
@@ -316,6 +316,18 @@ test.if(process.platform === "linux")(
     await rejects(mismatch(), /file changed after the authorized read/)
   },
 )
+
+test("parser repair selects a unique saved replacement independently of shifted draft lines", () => {
+  const saved = ["// meter", "function next(value) {", "  const step = 1", "  return value + step", "}", "next(0)"].join("\n")
+  const changed = saved.replace("  const step = 1\n  return value + step", "  return value + 2")
+  const draft = "// extra draft context\r\n" + changed.replaceAll("\n", "\r\n") + "\r\n("
+  expect(replacementRegion("meter.mjs", saved, draft)).toEqual({ startLine: 3, endLine: 4 })
+  expect(replacementRegion("meter.mjs", saved, draft.replace("next(0)", "next(1)"))).toBeUndefined()
+  expect(replacementRegion("meter.mjs", saved, draft.replace("value + 2", "value + )"))).toBeUndefined()
+  expect(replacementRegion("meter.mjs", saved, saved + "\n(")).toBeUndefined()
+  const repeated = "next(0)\n// separator\nnext(0)"
+  expect(replacementRegion("meter.mjs", repeated, repeated.replace("next(0)", "next(1)") + "\n(")).toBeUndefined()
+})
 
 test("JSX checks handle typed components, existing parse failures and other file formats", () => {
   const source = "export const Field = (value: number) => <label>{value}</label>"

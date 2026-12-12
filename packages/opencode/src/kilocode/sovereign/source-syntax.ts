@@ -1,5 +1,6 @@
 import { parse, type ParserOptions } from "@babel/parser"
 import path from "node:path"
+import { structuredPatch } from "diff"
 
 const modes: Record<string, ParserOptions | undefined> = {
   ".jsx": { sourceType: "unambiguous", plugins: ["jsx"] },
@@ -27,6 +28,34 @@ function diagnostic(source: string, options: ParserOptions) {
     if (!(err instanceof SyntaxError)) throw err
     return err
   }
+}
+
+// Draft coordinates (including EOF) never select saved lines. Accept a single
+// replacement hunk only when its original text is unique and transplanting
+// that hunk alone parses in the saved context. Ignore independent additions
+// and deletions, which belong only to the unpublished draft.
+export function replacementRegion(file: string, saved: string, draft: string) {
+  const options = modes[path.extname(file).toLowerCase()]
+  if (!options || saved.length > 4096 || draft.length > 32000) return
+  const lines = saved.split("\n")
+  const proposed = draft.replaceAll("\r\n", "\n").replace(/\n$/, "")
+  const patch = structuredPatch("", "", saved + "\n", proposed + "\n", "", "", {
+    context: 0, maxEditLength: 512, timeout: 50,
+  })
+  const replacements = patch?.hunks.filter(hunk => hunk.oldLines && hunk.newLines)
+  if (replacements?.length !== 1) return
+  const { oldStart, oldLines, newStart, newLines } = replacements[0]
+  if (oldLines > 40 || oldLines >= lines.length) return
+  const start = oldStart - 1
+  const end = start + oldLines
+  const anchor = lines.slice(start, end).join("\n")
+  const block = "\n" + anchor + "\n"
+  const source = "\n" + saved + "\n"
+  if (!anchor.trim() || source.indexOf(block) !== source.lastIndexOf(block)) return
+  const inserted = proposed.split("\n").slice(newStart - 1, newStart - 1 + newLines)
+  const isolated = [...lines.slice(0, start), ...inserted, ...lines.slice(end)].join("\n")
+  if (diagnostic(saved, options) || diagnostic(isolated, options)) return
+  return { startLine: oldStart, endLine: end }
 }
 
 export function checkSyntax(file: string, before: string, after: string) {

@@ -66,7 +66,10 @@ export function nativeEdits(tools: NativeTool[] | undefined) {
   }
   const index = tools.findIndex((t) => t.type === "function" && t.function.name === "edit")
   if (index < 0) return
-  const branches = nativeEditBranches(tools[index].function.parameters)
+  const schema = tools[index].function.parameters
+  if (schema && lineFields.every(key => schema.required?.includes(key)) && !schema.properties?.oldString)
+    return tools.map((tool, i) => i === index ? { ...tool, function: { ...tool.function, name: "edit_lines" } } : tool)
+  const branches = nativeEditBranches(schema)
   if (!branches) return
   return [
     ...tools.slice(0, index),
