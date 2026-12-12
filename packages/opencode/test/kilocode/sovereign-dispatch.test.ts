@@ -358,7 +358,10 @@ if (!sovereign) {
     15000,
   )
 
-  test.each(["same response", "empty after failed submission", "repeated empty", "step limit", "denied save"] as const)(
+  test.each([
+    "same response", "empty after failed submission", "repeated empty", "step limit", "denied save",
+    "text before save", "unchanged evidence", "planning question", "stop before save",
+  ] as const)(
     "native Plan replay: %s",
     async (scenario) => {
       const name = "plans/design.md"
@@ -393,7 +396,10 @@ if (!sovereign) {
       await mkdir(path.join(box.path, "plans"))
       await writeFile(path.join(box.path, "sovereign.verify.json"), manifest)
       const file = path.join(box.path, name)
-      const pending = scenario !== "denied save" && scenario !== "same response"
+      const pending = ["empty after failed submission", "repeated empty", "step limit"].includes(scenario)
+      const opening = ["text before save", "unchanged evidence", "stop before save"].includes(scenario)
+      const saveStep = scenario === "text before save" ? 4 : opening ? 2 : 1
+      const decision = "Which storage format must existing clients support?"
       const write = { function: { name: "write", arguments: { filePath: file, content } } }
       const submit = (path: string) => ({ function: { name: "plan_exit", arguments: { path } } })
       let calls = 0
@@ -406,12 +412,20 @@ if (!sovereign) {
           let message: object = { content: "Session title" }
           if (body.tools?.length) {
             calls++
-            if (calls === 1)
+            if (opening && calls === 1) message = { content: `plan_exit(path="${file}")` }
+            else if (scenario === "planning question") message = { content: decision }
+            else if (scenario === "unchanged evidence") message = { content: "I will save the plan now." }
+            else if (scenario === "text before save" && calls === 2) {
+              expect(body.messages.at(-1).content).toContain("native write")
+              message = { tool_calls: [{ function: { name: "read", arguments: { filePath: "sovereign.verify.json" } } }] }
+            } else if (scenario === "text before save" && calls === 3) message = { content: "The checklist is ready." }
+            else if (calls === saveStep) {
+              if (opening) expect(body.messages.at(-1).content).toContain("native write")
               message = {
                 content: "I will save the plan and submit it.",
                 tool_calls: [write, submit(pending ? path.join(box.path, "plans", "unsaved.md") : file)],
               }
-            else if (pending && calls === 2) message = { content: "" }
+            } else if (pending && calls === 2) message = { content: "" }
             else if (pending && calls === 3) {
               expect(JSON.stringify(body.messages)).toContain("Submit the saved plan with plan_exit")
               message = scenario === "repeated empty" ? { content: "" } : { tool_calls: [submit(file)] }
@@ -466,12 +480,31 @@ if (!sovereign) {
           }
         }
         try {
+          if (scenario === "unchanged evidence" || scenario === "planning question") {
+            const answer = await turn
+            expect(answer.info.error).toBeUndefined()
+            expect(calls).toBe(scenario === "planning question" ? 1 : 2)
+            expect(answer.parts).toContainEqual(expect.objectContaining({
+              text: scenario === "planning question" ? decision : "Planning stopped before the plan was submitted for review.",
+            }))
+            expect(await Bun.file(file).exists()).toBe(false)
+            expect(await request("/question")).toEqual([])
+            return
+          }
           const authorization = await question()
           expect(authorization.questions[0].question).toContain(file)
+          if (scenario === "stop before save") {
+            await request(url + "/abort", {})
+            await turn
+            expect(calls).toBe(2)
+            expect(await Bun.file(file).exists()).toBe(false)
+            expect(await request("/question")).toEqual([])
+            return
+          }
           await request("/question/" + authorization.id + "/reply", {
             answers: [[scenario === "denied save" ? "Deny" : "Authorize this target"]],
           })
-          if (scenario === "same response" || scenario === "empty after failed submission") {
+          if (scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
             const review = await question()
             expect(review.questions[0].question).toContain(name + " (" + sha(content) + ")")
             await request("/question/" + review.id + "/reject", {})
@@ -480,6 +513,7 @@ if (!sovereign) {
           expect(answer.info.error).toBeUndefined()
           const history: import("@/session/message-v2").WithParts[] = await request(url + "/message")
           const parts = history.flatMap((row) => row.parts).filter((p) => p.type === "tool")
+          if (scenario === "text before save") expect(parts.shift()?.tool).toBe("read")
           expect(parts.slice(0, 2).map((p) => p.tool)).toEqual(["write", "plan_exit"])
           expect(parts[0].messageID).toBe(parts[1].messageID)
           expect(parts[0].state.status).toBe(scenario === "denied save" ? "error" : "completed")
@@ -497,7 +531,7 @@ if (!sovereign) {
               expect.objectContaining({ text: "Planning stopped before the plan was submitted for review." }),
             )
           } else {
-            expect(calls).toBe(pending ? 3 : 1)
+            expect(calls).toBe(pending ? 3 : saveStep)
             expect(parts.at(-1)?.state).toMatchObject({
               status: "completed",
               metadata: {

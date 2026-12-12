@@ -1626,6 +1626,7 @@ export const layer = Layer.effect(
       let debugLookup: string | undefined
       let debugRead: string | undefined
       const debugRetries = new Set<string>()
+      const planRetries = new Map<MessageID, Set<string>>()
       let revisionRead: { input: { filePath: string; offset: number; limit: number }; accepted?: string } | undefined
       const editReplays = new Map<string, string>()
       const revisionAttempts = new Map<string, number>()
@@ -3873,19 +3874,21 @@ export const layer = Layer.effect(
           const planStop = sovereign && controlledMode === "plan" && tools.plan_exit && result === "continue" && handle.message.finish === "stop" // kilocode_change
           const reviewParts = (review || nativeStop || planStop || (workspaceTask && isLastStep && !terminal && result === "continue")) && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)
             ? yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database)) : undefined
-          if (planStop && reviewParts && !visibleText(reviewParts) && !reviewParts.some(part => part.type === "tool")) {
+          if (planStop && reviewParts && !reviewParts.some(part => part.type === "tool")) {
+            if (awaitsModeDecision(visibleText(reviewParts))) return "break" as const
             const pending = pendingPlan(msgs, lastUser)
-            if (pending) {
-              if (!isLastStep && !debugRetries.has(pending.key)) {
-                debugRetries.add(pending.key)
-                actionRetry = pending.direction
-                return "continue" as const
-              }
-              const end = Date.now()
-              yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
-                text: "Planning stopped before the plan was submitted for review.", time: { start: end, end } })
-              return "break" as const
+            if (!pending) return "break" as const
+            const retries = planRetries.get(lastUser.id) ?? new Set<string>()
+            if (!isLastStep && retries.size < 3 && !retries.has(pending.key)) {
+              retries.add(pending.key)
+              planRetries.set(lastUser.id, retries)
+              actionRetry = pending.direction
+              return "continue" as const
             }
+            const end = Date.now()
+            yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: msg.id,
+              text: "Planning stopped before the plan was submitted for review.", time: { start: end, end } })
+            return "break" as const
           }
           const workerVerdict = reviewParts && workspaceTask
             ? pendingWorkerChecks([...msgs, {info:handle.message, parts:reviewParts}], lastUser.id, ctx.directory) : undefined

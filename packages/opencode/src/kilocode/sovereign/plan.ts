@@ -4,6 +4,7 @@ import { Context, Effect, Schema, Semaphore } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import type { MessageV2 } from "@/session/message-v2"
 import * as Tool from "@/tool/tool"
+import { turnEvidence } from "../session/mode-continuity"
 import { openReadable, protectedName, relative } from "./filesystem"
 
 import { heading, parseChecklist, type Item } from "./checklist"
@@ -59,30 +60,36 @@ function planParts(messages: MessageV2.WithParts[], user: MessageV2.User) {
 }
 
 export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.User) {
-  const parts = planParts(messages, user)
-  // Skip empty model steps, but stop at a user-facing answer or decision.
-  const last = parts.findLastIndex(
-    (part) => part.type === "tool" || (part.type === "text" && !part.synthetic && !!part.text.trim()),
-  )
-  const tail = parts[last]
-  if (tail?.type !== "tool") return
-  const failed = tail.tool === "plan_exit" && tail.state.status === "error" ? tail.state : undefined
-  // A missing receipt or a validation failure after an authorized submission is recoverable.
-  if (failed && (failed.metadata?.permissionDecision || (failed.error !== missingWrite && !failed.metadata?.approval)))
-    return
-  const save = failed ? parts.slice(0, last).findLast((part) => part.type === "tool") : tail
-  if (save?.type !== "tool" || !["write", "edit"].includes(save.tool) || save.state.status !== "completed") return
-  const saved = revision(save.state.metadata)
-  if (!saved) return
-  return {
-    key: save.id,
-    direction:
-      "The plan was saved at " +
-      JSON.stringify(saved.file) +
-      ". " +
-      (failed && failed.error !== missingWrite ? "Address the recorded submission error using permitted tools. " : "") +
-      "Submit the saved plan with plan_exit for user review, or ask a necessary planning question.",
+  let saved: ReturnType<typeof revision>
+  let submissionError: string | undefined
+  for (const part of planParts(messages, user).reverse()) {
+    if (part.type !== "tool") continue
+    const { tool, state } = part
+    // Only a normal model stop can reopen planning. Preserve interrupted tools,
+    // denied file operations, dismissed questions and completed submissions.
+    if (state.status === "pending" || state.status === "running") return
+    if (state.status === "error" && state.metadata?.permissionDecision) return
+    if (tool === "question" && (state.status === "error" || state.metadata.dismissed)) return
+    if (tool === "write" || tool === "edit") {
+      if (state.status !== "completed") return
+      saved = revision(state.metadata)
+      break
+    }
+    if (tool === "plan_exit") {
+      if (state.status !== "error" || (state.error !== missingWrite && !state.metadata?.approval)) return
+      submissionError ??= state.error
+    }
   }
+  const key = JSON.stringify([saved, submissionError, turnEvidence(messages, user.id).key])
+  const direction = saved
+    ? "The plan was saved at " + JSON.stringify(saved.file) + ". " +
+      (submissionError && submissionError !== missingWrite ? "Address the recorded submission error using permitted tools. " : "") +
+      "Submit the saved plan with plan_exit for user review."
+    : "No authorized draft write was recorded in this planning turn. A tool call written in chat does not execute. " +
+      "Use permitted reads for any missing evidence. When ready, issue a native write with the complete Markdown in content " +
+      "and the user's exact permitted path in filePath (follow the Plan File reminder if unspecified). " +
+      "After the write succeeds, call plan_exit with that same path."
+  return { key, direction: direction + " If a material decision is missing, ask the user directly." }
 }
 
 export function submittedPlan(messages: MessageV2.WithParts[], user: MessageV2.User, root: string) {
