@@ -393,9 +393,13 @@ export function parentRepairTarget(
   if (attempted.size === 1) return { file: [...attempted][0], context: owners[0].context }
 }
 
+export function declinesWorkspaceTools(text: string) {
+  return /\b(?:(?:only|just)\s+(?:explain|describe|suggest)|(?:do not|don't|never)\s+(?:use\s+(?:any\s+)?tools?|inspect|read|access|run\s+(?:any\s+)?tools?)|(?:ask|wait)\s+(?:me\s+)?(?:first|before))\b/i.test(text)
+}
+
 export function requestsWorkspaceWork(text: string) {
   return /^\s*(?:(?:please|kindly)\s+|(?:can|could|would)\s+you\s+(?:please\s+)?)?(?:implement|plan|design|build|create|fix|repair|debug|investigate|diagnose|update|modify|add|complete|resolve|inspect|check|run|prepare|write|develop)\b/i.test(text) &&
-    !/\b(?:(?:only|just)\s+(?:explain|describe|suggest)|(?:do not|don't|never)\s+(?:use\s+(?:any\s+)?tools?|inspect|read|access|run\s+(?:any\s+)?tools?)|(?:ask|wait)\s+(?:me\s+)?(?:first|before))\b/i.test(text)
+    !declinesWorkspaceTools(text)
 }
 
 export function awaitsModeDecision(text: string) {

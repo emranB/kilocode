@@ -4,7 +4,7 @@ import { Context, Effect, Schema, Semaphore } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import type { MessageV2 } from "@/session/message-v2"
 import * as Tool from "@/tool/tool"
-import { turnEvidence } from "../session/mode-continuity"
+import { declinesWorkspaceTools, namedWorkspaceFiles, turnEvidence } from "../session/mode-continuity"
 import { openReadable, protectedName, relative } from "./filesystem"
 
 import { ChecklistFormatError, heading, parseChecklist, type Item } from "./checklist"
@@ -65,6 +65,39 @@ function formatFailure(parts: MessageV2.Part[], file: string, sha256: string) {
     if (part.type !== "tool" || part.tool !== "plan_exit" || part.state.status !== "error") continue
     const rejected = part.state.metadata?.checklistFormat
     if (rejected?.file === file && rejected.sha256 === sha256) return part.state.error
+  }
+}
+
+// The opening read directive supplies the paths. The model's trace can only
+// select from pinned public inputs that the caller can already read.
+export function planReadTrace(
+  reply: string,
+  task: string,
+  root: string,
+  pins: Record<string, string> | undefined,
+  allowed: (file: string) => boolean,
+  history: MessageV2.ToolPart[],
+) {
+  if (reply.length > 16384) return
+  const lines = reply.split("\n").map(line => line.trim())
+  if (!lines.every(line => /^\[runs read on [\w./ -]+\]$/.test(line))) return
+  const directive = /^\s*(?:please\s+)?read (?:the public (?:requirements|checks|files|documents)(?: and checks)? in )?(`[^`\n]+`(?:,\s*`[^`\n]+`)*)\.(?=\s|$)/i.exec(task)
+  const restricted = declinesWorkspaceTools(task) || /\b(?:skip|avoid)\s+(?:read|inspect|access)/i.test(task)
+  const attempted = new Set(history.flatMap(p => p.tool === "read" && typeof p.state.input.filePath === "string"
+    ? [path.resolve(root, p.state.input.filePath)] : []))
+  const requested = restricted ? "" : directive?.[1] ?? ""
+  const files = namedWorkspaceFiles(requested)
+    .filter(name => pins && Object.hasOwn(pins, name) && !name.split("/").some(protectedName) &&
+      requested.includes("`" + name + "`") && lines.includes("[runs read on " + name + "]"))
+    .map(name => path.resolve(root, name))
+    .filter(file => allowed(file) && !attempted.has(file))
+  return {
+    file: files[0],
+    cue(received: boolean) {
+      const filePath = files[received ? 1 : 0]
+      return "The bracketed reads were assistant text. Send the next native call in tool_calls." +
+        (filePath ? "\nCall read with " + JSON.stringify({ filePath }) + ". Inspect the remaining requested context before writing." : "")
+    },
   }
 }
 

@@ -9,7 +9,7 @@ import { repairDrafts, rejectedFragments, syntaxRepairContent, syntaxRepairSchem
 import { parentAssertion } from "@/kilocode/sovereign/parent-assertion"
 import { checkFault } from "@/kilocode/sovereign/check-context"
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
-import { pendingPlan } from "@/kilocode/sovereign/plan" // kilocode_change
+import { pendingPlan, planReadTrace } from "@/kilocode/sovereign/plan" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
@@ -1626,6 +1626,7 @@ export const layer = Layer.effect(
       let debugLookup: string | undefined
       let debugRead: string | undefined
       const debugRetries = new Set<string>()
+      let planRead: { user: MessageID; after: MessageID; file: string; cue: (received: boolean) => string } | undefined // kilocode_change
       let draftTurn: MessageID | undefined // kilocode_change
       const planRetries = new Map<string, Set<string>>()
       let revisionRead: { input: { filePath: string; offset: number; limit: number }; accepted?: string } | undefined
@@ -2295,7 +2296,7 @@ export const layer = Layer.effect(
         // kilocode_change end
 
         if (
-          !checklist && !strategy && !guidance && !actionRetry && !parentRepair && !checkedWrite && !completeRecovery.pending && !privateCheck && // kilocode_change - the verifier can continue a completed turn
+          !checklist && !strategy && !guidance && !actionRetry && !planRead && !parentRepair && !checkedWrite && !completeRecovery.pending && !privateCheck && // kilocode_change - the verifier can continue a completed turn
           lastAssistant?.finish &&
           !["tool-calls"].includes(lastAssistant.finish) &&
           lastAssistant.id !== input.resume && // kilocode_change
@@ -2921,6 +2922,26 @@ export const layer = Layer.effect(
           const outcomeStatus = unresolved.length ? "Requested outcomes at this checkpoint:\n" + outcomeGuidance(findings) +
             "\nUse the source location or locate the responsible artifact, compare the whole requested value, and correct each pending outcome before finishing." : undefined
           let publicRead: { id: string; input: { filePath: string } } | undefined
+          if (planRead) {
+            if (controlledMode === "plan" && planRead.user === lastUser.id && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
+              const name = path.relative(ctx.directory, planRead.file)
+              if (lastAssistant?.id === planRead.after && !isLastStep && tools.read && canReadDeclaration(planRead.file)) {
+                const pinned = yield* Effect.promise(() => captureFile(ctx.directory, name, false).catch(() => undefined))
+                if (pinned?.file && pinned.file.sha === immutableInputs?.[name]) publicRead = { id: ulid(), input: { filePath: planRead.file } }
+              }
+              if (!publicRead) {
+                // Charge the retry against the evidence that will actually reach the provider.
+                const pending = pendingPlan(msgs, lastUser, "", assigned)
+                if (pending?.phase === "inspect") {
+                  planRetries.get(lastUser.id + ":inspect")?.add(pending.key)
+                  const read = turnTools.at(-1)
+                  actionRetry = planRead.cue(read?.tool === "read" && read.state.status === "completed" &&
+                    read.state.input.filePath === planRead.file)
+                }
+              }
+            }
+            if (!publicRead) planRead = undefined
+          }
           // A worker report can describe an unpublished revision of the same path.
           // Resolve a parent edit against the workspace through the ordinary read tool.
           const lastTool = turnTools.at(-1)
@@ -3879,16 +3900,26 @@ export const layer = Layer.effect(
           const reviewParts = (review || nativeStop || planStop || (workspaceTask && isLastStep && !terminal && result === "continue")) && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)
             ? yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database)) : undefined
           if (planStop && reviewParts && !reviewParts.some(part => part.type === "tool")) {
-            if (awaitsModeDecision(visibleText(reviewParts))) return "break" as const
-            const pending = pendingPlan(msgs, lastUser, visibleText(reviewParts), assigned)
+            const reply = visibleText(reviewParts)
+            if (awaitsModeDecision(reply)) return "break" as const
+            const pending = pendingPlan(msgs, lastUser, reply, assigned)
             if (!pending) return "break" as const
             const phase = lastUser.id + ":" + pending.phase
             const retries = planRetries.get(phase) ?? new Set<string>()
+            const task = authored?.length === 1 && authored[0].type === "text" ? authored[0].text : ""
+            const trace = pending.phase === "inspect" && assigned && tools.write && tools.read
+              ? planReadTrace(reply, task, ctx.directory, immutableInputs, canReadDeclaration, turnTools)
+              : undefined
             if (!isLastStep && retries.size < 3 && !retries.has(pending.key)) {
-              retries.add(pending.key)
+              if (!trace?.file) retries.add(pending.key)
               planRetries.set(phase, retries)
               if (pending.phase === "draft" && tools.write) draftTurn = lastUser.id
-              actionRetry = pending.direction
+              const cue = (received: boolean) => trace && assigned
+                ? trace.cue(received) + "\n" + KiloSessionPrompt.assignedWriteExample(assigned) +
+                  "\nAfter write succeeds, call native plan_exit with " + JSON.stringify({ path: assigned })
+                : pending.direction
+              if (trace?.file) planRead = { user: lastUser.id, after: msg.id, file: trace.file, cue }
+              else actionRetry = cue(false)
               return "continue" as const
             }
             const end = Date.now()

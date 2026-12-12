@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import * as Checklist from "@/kilocode/sovereign/checklist"
-import { publicChecks, verifyPlan } from "@/kilocode/sovereign/plan"
+import { planReadTrace, publicChecks, verifyPlan } from "@/kilocode/sovereign/plan"
 import { createOutput } from "@/kilocode/sovereign/output"
 import type { MessageV2 } from "@/session/message-v2"
 import { restore } from "@/kilocode/session/checklist-turn"
@@ -16,6 +16,21 @@ const second = { ...first, title: "Verify the display", files: ["display.cjs"] }
 const plan =
   "# Verified checklist\n- [ ] Repair the meter\n  Files: `meter.cjs`\n  Read: `check.cjs`\n  Check: `node check.cjs`\n"
 const sha = (text: string) => createHash("sha256").update(text).digest("hex")
+
+test("narrated Plan reads only select explicitly requested, readable public inputs", () => {
+  const root = "/workspace"
+  const pins = { "spec.md": sha("spec"), "extra.md": sha("extra"), ".git/config.md": sha("protected") }
+  const select = (reply: string, task = "Read `spec.md`. Later edit `extra.md`.", allowed = true) =>
+    planReadTrace(reply, task, root, pins, () => allowed, [])?.file
+  expect(select("[runs read on spec.md]")).toBe(path.join(root, "spec.md"))
+  expect(select("[runs read on spec.md]", "Read `spec.md`. Ask me first.")).toBeUndefined()
+  expect(select("[runs read on spec.md]", "Read `spec.md`.", false)).toBeUndefined()
+  expect(select("[runs read on extra.md]")).toBeUndefined()
+  for (const name of ["unlisted.md", "../spec.md", ".git/config.md"])
+    expect(select("[runs read on " + name + "]", "Read `" + name + "`.")).toBeUndefined()
+  for (const action of ["write", "edit", "bash", "plan_exit"])
+    expect(select("[runs read on spec.md]\n[runs " + action + " on spec.md]")).toBeUndefined()
+})
 
 test("submission binds ordered scopes and public checks to the saved bytes", async () => {
   await using box = await tmpdir()

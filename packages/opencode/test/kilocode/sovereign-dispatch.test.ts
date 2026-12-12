@@ -675,11 +675,15 @@ if (!sovereign) {
     "same response", "empty after failed submission", "repeated empty", "step limit", "denied save",
     "text before save", "unchanged evidence", "planning question", "stop before save", "unsaved document",
     "repair malformed revision", "unchanged malformed revision", "repair assigned path", "repeat assigned path",
+    "repair narrated reads", "repeat narrated reads",
   ] as const)(
     "native Plan replay: %s",
     async (scenario) => {
       const name = "plans/design.md"
       const content = "# Verified checklist\n- [ ] Validate the output\n  Files: `output.js`\n  Check: `node check.js`"
+      const narrated = scenario.endsWith("narrated reads")
+      const trace = "[runs read on README.md]\n[runs read on browser.smoke.cjs]\n[runs read on smoke.test.mjs]\n[runs read on sovereign.verify.json]"
+      const publicTask = "Read the public requirements and checks in `README.md`, `browser.smoke.cjs`, `smoke.test.mjs`, `sovereign.verify.json`. "
       const malformed = scenario.endsWith("malformed revision")
       const pathReplay = scenario.endsWith("assigned path")
       const corrected = content.replace("  Check:", "  Read: `check.js`\n  Check:")
@@ -690,7 +694,7 @@ if (!sovereign) {
         "*": "deny",
         read: "allow",
         edit: { [name]: "allow" },
-        plan_exit: scenario === "unsaved document" || malformed || pathReplay ? { [name]: "allow" as const } : "allow",
+        plan_exit: scenario === "unsaved document" || malformed || pathReplay || narrated ? { [name]: "allow" as const } : "allow",
       } as const
       await using box = await tmpdir({
         git: true,
@@ -701,7 +705,7 @@ if (!sovereign) {
           enabled_providers: ["ollama"],
           permission,
           agent: { plan: { permission, steps: scenario === "step limit" ? 2 : scenario === "unsaved document" || malformed ? 9 : 6 } },
-          immutable_inputs: { "sovereign.verify.json": sha(manifest) },
+          immutable_inputs: { "sovereign.verify.json": sha(manifest), ...(narrated ? { "README.md": sha(publicTask) } : {}) },
           provider: {
             ollama: {
               npm: "@ai-sdk/openai-compatible",
@@ -715,7 +719,8 @@ if (!sovereign) {
       await writeFile(path.join(box.path, "sovereign.verify.json"), manifest)
       const file = path.join(box.path, name)
       if (malformed) await writeFile(file, content)
-      if (pathReplay) await writeFile(file, "")
+      if (pathReplay || narrated) await writeFile(file, "")
+      if (narrated) await writeFile(path.join(box.path, "README.md"), publicTask)
       const pending = ["empty after failed submission", "repeated empty", "step limit"].includes(scenario)
       const opening = ["text before save", "unchanged evidence", "stop before save"].includes(scenario)
       const saveStep = scenario === "text before save" ? 4 : opening ? 2 : 1
@@ -732,7 +737,21 @@ if (!sovereign) {
           let message: object = { content: "Session title" }
           if (body.tools?.length) {
             calls++
-            if (pathReplay) {
+            if (narrated) {
+              expect(body.model).toBe(small)
+              if (calls === 2) {
+                expect(body.messages.filter((m: { role: string }) => m.role === "tool")).toHaveLength(1)
+                expect(JSON.stringify(body.messages.filter((m: { role: string }) => m.role === "tool"))).toContain(publicTask)
+                const cue = body.messages.at(-1).content
+                expect(cue).toContain("tool_calls")
+                expect(cue).not.toContain(JSON.stringify({ filePath: path.join(box.path, "README.md") }))
+                expect(cue).toContain(JSON.stringify({ filePath: path.join(box.path, "sovereign.verify.json") }))
+                expect(cue).toContain(JSON.stringify({ path: file }))
+                expect(await Bun.file(file).text()).toBe("")
+              }
+              message = calls === 2 && scenario === "repair narrated reads"
+                ? { tool_calls: [write, submit(file)] } : { content: trace }
+            } else if (pathReplay) {
               const badPath = file + "`}>" // Literal suffix from the rejected native write.
               const badWrite = { function: { name: "write", arguments: { filePath: badPath, content: content + "\n".repeat(calls) } } }
               const read = { function: { name: "read", arguments: { filePath: file } } }
@@ -838,7 +857,7 @@ if (!sovereign) {
           agent: "plan",
           model: { providerID: "ollama", modelID: small },
           parts: [
-            { type: "text", text: "The requested plan belongs at " + JSON.stringify(file) + ". Save and submit it for review." },
+            { type: "text", text: (narrated ? publicTask : "") + "The requested plan belongs at " + JSON.stringify(file) + ". Save and submit it for review." },
           ],
         })
         async function question() {
@@ -859,6 +878,14 @@ if (!sovereign) {
           }
         }
         try {
+          if (scenario === "repeat narrated reads") {
+            const answer = await turn
+            expect(calls).toBe(2)
+            expect(answer.parts).toContainEqual(expect.objectContaining({ text: "Planning stopped before the plan was submitted for review." }))
+            expect(await Bun.file(file).text()).toBe("")
+            expect(await request("/question")).toEqual([])
+            return
+          }
           if (scenario === "repeat assigned path") {
             const answer = await turn
             expect(answer.parts).toContainEqual(expect.objectContaining({ text: "Stopped after a repeated invalid assigned Plan path." }))
@@ -896,7 +923,7 @@ if (!sovereign) {
             expect(rewrite.questions[0].question).toContain(file)
             await request("/question/" + rewrite.id + "/reply", { answers: [["Authorize this target"]] })
           }
-          if (scenario === "repair assigned path" || scenario === "repair malformed revision" || scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
+          if (scenario === "repair narrated reads" || scenario === "repair assigned path" || scenario === "repair malformed revision" || scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
             const review = await question()
             expect(review.questions[0].question).toContain(name + " (" + sha(malformed ? corrected : content) + ")")
             await request("/question/" + review.id + "/reject", {})
@@ -905,6 +932,13 @@ if (!sovereign) {
           expect(answer.info.error).toBeUndefined()
           const history: import("@/session/message-v2").WithParts[] = await request(url + "/message")
           const parts = history.flatMap((row) => row.parts).filter((p) => p.type === "tool")
+          if (scenario === "repair narrated reads") {
+            expect(parts.map(p => [p.tool, p.state.status])).toEqual([["read", "completed"], ["write", "completed"], ["plan_exit", "completed"]])
+            expect(parts[0].state.input.filePath).toBe(path.join(box.path, "README.md"))
+            expect(parts[2].state).toMatchObject({ metadata: { plan: name, sha256: sha(content) } })
+            expect(calls).toBe(2)
+            return
+          }
           if (scenario === "repair assigned path") {
             expect(parts.map(p => [p.tool, p.state.status])).toEqual([
               ["read", "completed"], ["write", "error"], ["write", "completed"], ["plan_exit", "completed"],
