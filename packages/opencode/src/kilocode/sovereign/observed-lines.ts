@@ -2,7 +2,7 @@ import path from "node:path"
 import type { MessageV2 } from "@/session/message-v2"
 import { sourceDigest } from "./source-edit"
 
-type Page = { receipt: string; sourceHash: string; start: number; end: number; text: string }
+type Page = { receipt: string; sourceHash: string; start: number; end: number; text: string; complete?: boolean }
 
 // Missing-anchor diagnostics quote arbitrary source and replacement text. A quoted
 // denial is not a native permission decision.
@@ -54,7 +54,8 @@ function findPage(messages: MessageV2.WithParts[], root: string, target: string,
         d.text.split("\n").length !== d.lineEnd - d.lineStart + 1
       )
         return
-      return { receipt: part.id, sourceHash: d.sourceHash, start: d.lineStart, end: d.lineEnd, text: d.text }
+      return { receipt: part.id, sourceHash: d.sourceHash, start: d.lineStart, end: d.lineEnd, text: d.text,
+        complete: d.lineStart === 1 && d.lineEnd === d.totalLines && d.truncated === false }
     }
   }
 }

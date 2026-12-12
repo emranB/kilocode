@@ -266,17 +266,32 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
         const missing = !spec && id === "edit" && params.oldString && error instanceof Error && error.message.startsWith("Could not find oldString")
         const stale = missing && ctx.filesystem.editCheckpoint && typeof ctx.extra?.workerAuthority === "string"
         // The checked revision matched the bound bytes before replacement was attempted.
-        const read = missing && scope && !params.replaceAll && page?.receipt
+        const ambiguous = ctx.extra?.checklist === true && !spec && id === "edit" && error instanceof Error &&
+          error.message.startsWith("Found multiple matches for oldString.")
+        const read = (missing || ambiguous) && scope && !params.replaceAll && page?.receipt
         if (stale || selector || read) {
           const hash = stale && (revision ?? sourceDigest(bytes))
           const crlf = !!hash && uniformCRLF(before)
           yield* ctx.metadata({ metadata: {
-            ...(read && { missingAnchorRead: read }),
+            ...(read && (missing ? { missingAnchorRead: read } : { ambiguousAnchorRead: read })),
             ...(selector && { observedSelector: selector }),
             ...(hash && { rejectedAnchor: { file: name, hash, crlf, key: editRevisionKey(name, hash, params, crlf), authority: ctx.extra?.workerAuthority } }),
           } })
         }
         throw error
+      }
+      // Compare the materialized file so changing selector, range or tool cannot replay a rejected patch.
+      if (ctx.extra?.checklist && binding.exists) {
+        const base = revision ?? sourceDigest(bytes)
+        const turn = ctx.messages.findLast(row => row.info.role === "user")?.info.id
+        const repeated = ctx.messages.some(row => row.info.role === "assistant" && row.info.parentID === turn &&
+          row.info.sessionID === ctx.sessionID && row.parts.some(part => {
+            if (part.type !== "tool" || (part.tool !== "edit" && part.tool !== "write") ||
+                part.state.status !== "error" || part.state.metadata?.permissionDecision) return false
+            const draft = part.state.metadata?.rejectedDraft
+            return draft?.file === name && draft.baseHash === base && draft.text === after
+          }))
+        if (repeated) throw new Error("This proposal produces the same rejected file on the same source revision.")
       }
       yield* Effect.tryPromise(async () => {
         if (!restored && binding.exists && inputs?.["sovereign.verify.json"] &&

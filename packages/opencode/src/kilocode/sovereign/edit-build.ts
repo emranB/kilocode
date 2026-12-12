@@ -384,11 +384,12 @@ export function requiresUndefinedBehaviorCheck(root: string, command: string, re
 const draftRadius = 8
 const diffPreviewLength = 4096
 
-export function draftRepairScope(saved: string, draft: string, line: number) {
+export function draftRepairScope(saved: string | undefined, draft: string, line: number) {
   const length = draft.split("\n").length
   const lines: number[] = []
   if (!Number.isSafeInteger(line) || line < 1 || line > length) return { lines }
   for (let n = Math.max(1, line - draftRadius); n <= Math.min(length, line + draftRadius); n++) lines.push(n)
+  if (saved === undefined) return { lines }
   const patch = structuredPatch("", "", saved.replaceAll("\r\n", "\n"), draft.replaceAll("\r\n", "\n"), "", "", {
     context: 2,
     maxEditLength: 512,
@@ -525,6 +526,18 @@ export function rejectedSyntaxLine(file: string, diagnostic: string) {
   if (line && Number.isSafeInteger(line) && line > 0) return line
 }
 
+export function parserRejection(file: string, source: string, diagnostic: string) {
+  const line = rejectedSyntaxLine(file, diagnostic)
+  if (!diagnostic.startsWith("Proposed change introduces a Python syntax error in " + file + ": ") &&
+      !line &&
+      !diagnostic.startsWith("Proposed complete Python source contains only imports or a docstring") &&
+      !diagnostic.startsWith("Proposed C source ends before an opened block is closed.") &&
+      !diagnostic.startsWith("Proposed write contains only the existing function ")) return
+  const sourceHash = createHash("sha256").update(source).digest("hex")
+  const sourceLine = line ? source.split(/\r?\n/, line)[line - 1]?.slice(0, 320) : undefined
+  return { diagnostic: diagnostic.slice(0, 1000), sourceHash, line, sourceLine }
+}
+
 // A native parser rejection belongs to the exact draft and saved file.
 // Keep its location for the next repair even if a later public check reports a different failure.
 export function parserRejections() {
@@ -537,17 +550,11 @@ export function parserRejections() {
   const digest = (source: string) => createHash("sha256").update(source).digest("hex")
   return {
     remember(file: string, base: string, source: string, diagnostic: string, checkpoint?: string) {
-      const line = rejectedSyntaxLine(file, diagnostic)
-      if (!diagnostic.startsWith("Proposed change introduces a Python syntax error in " + file + ": ") &&
-          !line &&
-          !diagnostic.startsWith("Proposed complete Python source contains only imports or a docstring") &&
-          !diagnostic.startsWith("Proposed C source ends before an opened block is closed.") &&
-          !diagnostic.startsWith("Proposed write contains only the existing function ")) return
-      const sourceHash = digest(source)
-      const id = JSON.stringify([file, base, checkpoint, sourceHash])
-      const sourceLine = line ? source.split(/\r?\n/, line)[line - 1]?.slice(0, 320) : undefined
+      const rejection = parserRejection(file, source, diagnostic)
+      if (!rejection) return
+      const id = JSON.stringify([file, base, checkpoint, rejection.sourceHash])
       failures.delete(id)
-      failures.set(id, { file, base, checkpoint, rejection: { diagnostic: diagnostic.slice(0, 1000), sourceHash, line, sourceLine } })
+      failures.set(id, { file, base, checkpoint, rejection })
       if (failures.size > 48) failures.delete(failures.keys().next().value!)
     },
     get: (file: string, base: string, source: string, checkpoint?: string) =>

@@ -11,6 +11,7 @@ import type { SessionProcessor } from "@/session/processor"
 import type { StreamInput } from "@/session/llm"
 import { MessageV2 } from "@/session/message-v2"
 import { PartID } from "@/session/schema"
+import { draftRepairScope, parserRejection } from "../sovereign/edit-build"
 import { observedPage } from "../sovereign/observed-lines"
 import * as Checklist from "../sovereign/checklist"
 import { awaitsModeDecision, turnEvidence, visibleText } from "./mode-continuity"
@@ -120,12 +121,49 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
   const proposal = { id: call.id, tool: call.tool, callID: call.callID, error }
   if (metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope")
     return { ...proposal, kind: "proposal" as const }
-  if (call.tool !== "edit" || !metadata?.missingAnchorRead || typeof input.oldString !== "string" ||
-      typeof input.filePath !== "string" || !Checklist.allowed(item, "edit", input, state.root)) return
+  const anchorRead = metadata?.missingAnchorRead ?? metadata?.ambiguousAnchorRead
+  const draft = metadata?.rejectedDraft
+  if ((!anchorRead && !draft) || typeof input.filePath !== "string" ||
+      !Checklist.allowed(item, call.tool, input, state.root)) return
   const file = path.resolve(state.root, input.filePath)
   const page = observedPage(history, state.root, file)
-  if (!page || page.receipt !== metadata.missingAnchorRead) return
-  return { ...proposal, kind: "anchor" as const, file, page, anchor: input.oldString }
+  if (call.tool === "edit" && typeof input.oldString === "string" && page && page.receipt === anchorRead)
+    return { ...proposal, kind: "anchor" as const, file, page, anchor: input.oldString }
+
+  const base: unknown = draft?.baseHash
+  if (draft?.file !== path.relative(state.root, file) || typeof draft.text !== "string" ||
+      typeof base !== "string" || !/^[0-9a-f]{64}$/.test(base) ||
+      (page && page.sourceHash !== base)) return
+  const rejection = parserRejection(file, draft.text, error)
+  if (!rejection) return
+  const rows = draft.text.split(/\r?\n/)
+  const line = rejection.line ?? rows.length
+  const scope = draftRepairScope(page?.complete ? page.text : undefined, draft.text, line)
+  return {
+    ...proposal, kind: "draft" as const, file, base,
+    evidence: {
+      receipt: call.id, baseHash: base, proposalHash: rejection.sourceHash, read: page?.receipt,
+      diagnosticLine: rejection.line, changes: scope.changes,
+      draftLines: scope.lines.map(line => ({ line, source: rows[line - 1].slice(0, 320) })),
+    },
+  }
+}
+
+function correction(retry: NonNullable<ReturnType<typeof rejectedProposal>>) {
+  if (retry.kind === "draft")
+    return `The native ${retry.tool} (${retry.callID}) rejected a proposal for ${JSON.stringify(retry.file)}.\n` +
+      `${retry.error}\nRead-only evidence from the rejected proposal: ${JSON.stringify(retry.evidence)}\n` +
+      "The diagnostic and draft line numbers refer to the proposed file. Use the saved file as the base. " +
+      "Submit one distinct native correction on that same file, preserving the previously verified source behavior."
+  if (retry.kind === "anchor")
+    return `The native edit (${retry.callID}) on ${JSON.stringify(retry.file)} rejected oldString ${JSON.stringify(retry.anchor)}.\n` +
+      `${retry.error}\nAuthorized read ${retry.page.receipt}, lines ${retry.page.start}-${retry.page.end}, SHA-256 ${retry.page.sourceHash}. ` +
+      "Choose the inclusive startLine and endLine for the intended change from that page. Submit one checked line edit " +
+      "(edit_lines on the native interface) with filePath, startLine, endLine and your own newString. " +
+      "Alternatively submit edit with a different unique exact oldString copied from that page. Use the same filePath."
+  return `The latest ${retry.tool} call (${retry.callID}) failed before execution: ${retry.error}\n` +
+    "Use the current source observation to submit one corrected native proposal. Include an explicit filePath " +
+    "from the editable files and all required arguments. Implement only this item."
 }
 
 export const run = Effect.fnUntraced(function* (input: {
@@ -239,15 +277,7 @@ export const run = Effect.fnUntraced(function* (input: {
   if (retry) {
     history.push({
       role: "user",
-      content: retry.kind === "anchor"
-        ? `The native edit (${retry.callID}) on ${JSON.stringify(retry.file)} rejected oldString ${JSON.stringify(retry.anchor)}.\n` +
-          `${retry.error}\nAuthorized read ${retry.page.receipt}, lines ${retry.page.start}-${retry.page.end}, SHA-256 ${retry.page.sourceHash}. ` +
-          "Choose the inclusive startLine and endLine for the intended change from that page. Submit one checked line edit " +
-          "(edit_lines on the native interface) with filePath, startLine, endLine and your own newString. " +
-          "Alternatively submit edit with a different unique exact oldString copied from that page. Use the same filePath.\n" + instruction
-        : `The latest ${retry.tool} call (${retry.callID}) failed before execution: ${retry.error}\n` +
-        "Use the current source observation to submit one corrected native proposal. Include an explicit filePath " +
-        "from the editable files and all required arguments. Implement only this item.\n" + instruction,
+      content: correction(retry) + "\n" + instruction,
     })
     const editor = tools[retry.tool]
     const execute = editor.execute!
@@ -258,10 +288,20 @@ export const run = Effect.fnUntraced(function* (input: {
         execute(args, options) {
           if (used) throw new Error("Only one corrected checklist proposal is permitted.")
           used = true
-          if (retry.kind === "anchor") {
-            const { filePath, oldString, replaceAll } = args as Record<string, unknown>
+          const proposal = args as Record<string, unknown>
+          if (retry.kind !== "proposal") {
+            const { filePath } = proposal
             if (typeof filePath !== "string" || path.resolve(state.root, filePath) !== retry.file)
               throw new Error("The correction must target the file from the rejected edit.")
+          }
+          if (retry.kind === "draft") {
+            if (proposal.restoreChecked !== undefined ||
+                (proposal.expectedSourceHash !== undefined && proposal.expectedSourceHash !== retry.base))
+              throw new Error("The correction must use the saved source revision of the rejected proposal.")
+            return execute({ ...proposal, expectedSourceHash: retry.base }, options)
+          }
+          if (retry.kind === "anchor") {
+            const { oldString, replaceAll } = proposal
             if (oldString !== undefined && (typeof oldString !== "string" || !oldString || oldString === retry.anchor ||
                 replaceAll || !retry.page.text.includes(oldString.replaceAll("\r\n", "\n"))))
               throw new Error("Choose a different exact anchor from the authorized read or submit a checked line edit.")
@@ -306,7 +346,8 @@ export const run = Effect.fnUntraced(function* (input: {
     const rejection = rejectedProposal(parts, input.prior, state, item)
     if (!input.last && result === "continue" && !handle.message.error &&
         handle.message.finish !== "error" && handle.message.finish !== "content-filter" &&
-        retry?.kind !== "anchor" && rejection && !input.retries.has(repairKey(rejection.kind))) {
+        rejection && retry?.kind !== "draft" && (retry?.kind !== "anchor" || rejection.kind === "draft") &&
+        !input.retries.has(repairKey(rejection.kind))) {
       input.retries.add(repairKey(rejection.kind))
       input.retries.add(failed.id)
       return "retry" as const

@@ -155,6 +155,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       verifiedCheck: input.verifiedCheck,
       shell: cfg.shell,
       immutableInputs: cfg.immutable_inputs,
+      checklist: !!input.checklist, // kilocode_change - bind rejected postimages to this item turn
       sovereignOllama: cfg.provider?.ollama?.options,
       parallelModels: cfg.provider?.ollama?.models,
       parallelModelContexts: input.parallelModelContexts,
