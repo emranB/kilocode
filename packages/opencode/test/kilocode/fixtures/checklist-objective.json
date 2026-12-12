@@ -1,0 +1,8 @@
+{
+  "plan": "# Verified checklist\n- [ ] When run directly, start the server using PORT and TASKS_FILE. Preserve the importable createServer({ file }) without starting a listener on import.\n  Files: `server.mjs`\n  Read: `README.md`\n  Check: `node --check server.mjs`\n- [ ] Implement the API endpoints (GET/POST/PATCH /api/tasks) and validate concurrent updates/persistence using the dedicated API test suite.\n  Files: `server.mjs`\n  Read: `README.md`, `smoke.test.mjs`\n  Check: `node --test smoke.test.mjs`\n- [ ] Verify browser behavior, including data persistence across reload and mutation, by running the integrated browser smoke test.\n  Files: `server.mjs`, `public/app.js`, `public/index.html`, `public/style.css`\n  Read: `README.md`, `browser.smoke.cjs`\n  Check: `node browser.smoke.cjs`",
+  "rangeEdit": {
+    "startLine": 3,
+    "endLine": 5,
+    "newString": "  return httpServer((request, response) => {\n    if (request.url === '/') {\n      response.writeHead(200, {'Content-Type': 'text/html'});\n      response.end(fs.readFileSync('public/index.html'));\n    } else if (request.url.startsWith('/api/tasks')) {\n      handleTasks(request, response);\n    } else if (request.url.startsWith('/style.css')) {\n      response.writeHead(200, {'Content-Type': 'text/css'});\n      response.end(fs.readFileSync('public/style.css'));\n    } else {\n      response.writeHead(404).end();\n    }\n  });"
+  }
+}

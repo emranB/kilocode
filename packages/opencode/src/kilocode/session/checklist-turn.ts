@@ -180,7 +180,7 @@ function correction(retry: Rejection) {
     return `The native ${retry.tool} (${retry.callID}) rejected a proposal for ${JSON.stringify(retry.file)}.\n` +
       `${retry.error}\nRead-only evidence from the rejected proposal: ${JSON.stringify(retry.evidence)}\n` +
       "The diagnostic and draft line numbers refer to the proposed file. Use the saved file as the base. " +
-      "Submit one distinct native correction on that same file, preserving the previously verified source behavior."
+      "Discard draft changes unrelated to the current objective. Submit one distinct native correction on that same file, preserving the previously verified source behavior."
   if (retry.kind === "anchor")
     return `The native edit (${retry.callID}) on ${JSON.stringify(retry.file)} rejected oldString ${JSON.stringify(retry.anchor)}.\n` +
       `${retry.error}\nAuthorized read ${retry.page.receipt}, lines ${retry.page.start}-${retry.page.end}, SHA-256 ${retry.page.sourceHash}. ` +
@@ -333,24 +333,21 @@ export const run = Effect.fnUntraced(function* (input: {
   }
   const history = yield* MessageV2.toModelMessagesEffect(prior, model)
   const instruction = Checklist.instruction(item)
+  const directions: string[] = []
   if (
     previous?.info.role === "assistant" &&
     previous.info.finish === "stop" &&
     !previous.parts.some((p) => p.type === "tool")
   )
-    history.push({
-      role: "user",
-      content:
-        "The previous reply ended without a native action. Use the recorded observations and native editing tools for any remaining source change, then run the exact public check with bash.\n" +
-        instruction,
-    })
+    directions.push(
+      "The previous reply ended without a native action. Use the recorded observations and native editing tools for any remaining source change, then run the exact public check with bash.",
+    )
   if (failure && !inspect && !changed) {
     const page = observedPage(input.prior, state.root, path.resolve(state.root, failure.file))
     const passes = state.items.flatMap(i => i.receipt ? [{ title: i.title, command: i.check, snapshot: i.receipt.snapshot,
       part: i.receipt.partID }] : [])
     const output = failure.output
-    history.push({ role: "user", content: [
-      instruction,
+    directions.push([
       `Public check ${item.check} exited with ${failure.exit} at checkpoint ${failure.snapshot} (call ${failure.call}, output SHA-256 ${failure.sha256}).`,
       output.length > 8192 ? output.slice(0, 4096) + "\n[…]\n" + output.slice(-4096) : output,
       "Historical passing checks (preserve their behavior): " + JSON.stringify(passes),
@@ -358,16 +355,13 @@ export const run = Effect.fnUntraced(function* (input: {
       page && page.text.length <= 4096 && page.text.split("\n").map((line, i) => `${page.start + i} | ${line}`).join("\n"),
       "Inspect the checked lines and surrounding source above. Use edit_lines with filePath, inclusive startLine, endLine and your newString, " +
         "or submit a unique exact edit. Repair this item, then rerun its exact public check.",
-    ].filter(Boolean).join("\n") })
+    ].filter(Boolean).join("\n"))
   }
   const fields = fieldHistory(prior)
   const fieldFeedback = () => fields.size ? "Field failures seen this item turn:\n- " + [...fields].join("\n- ") : ""
   let offered = tools
   if (retry) {
-    history.push({
-      role: "user",
-      content: [correction(retry), fieldFeedback(), instruction].filter(Boolean).join("\n"),
-    })
+    directions.push(correction(retry), fieldFeedback())
     const editor = tools[retry.tool]
     const execute = editor.execute!
     let used = false
@@ -413,14 +407,22 @@ export const run = Effect.fnUntraced(function* (input: {
     permission: KiloSessionPrompt.guardPermissions(input),
     tools: offered,
     system: [
-      "Implement only this approved checklist item. Read its relevant source, make the permitted change and run its exact public check.",
+      "The current approved checklist item defines the entire task for this turn. Read the relevant source, change only the permitted files and run the exact public check.",
     ],
     messages: [
+      ...(history.length ? [{ role: "user" as const, content: instruction }] : []),
+      ...history,
       {
         role: "user",
-        content: instruction + (item.attempt ? "\nPrevious check attempt: " + JSON.stringify(item.attempt) : ""),
+        content: [
+          item.attempt && "Previous check attempt: " + JSON.stringify(item.attempt),
+          ...directions,
+          "Use reference material only as evidence for the current objective. Defer later items, even when they share a file. " +
+            "Propose the smallest independently checkable change that satisfies this item and preserves unrelated behavior.",
+          "Current approved objective:",
+          instruction,
+        ].filter(Boolean).join("\n"),
       },
-      ...history,
     ],
     localRead: inspect
       ? { id: ulid(), input: { filePath: path.resolve(state.root, failure.file), offset: failure.offset, limit: 40 } }
