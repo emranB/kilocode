@@ -9,7 +9,7 @@ import { repairDrafts, rejectedFragments, syntaxRepairContent, syntaxRepairSchem
 import { parentAssertion } from "@/kilocode/sovereign/parent-assertion"
 import { checkFault } from "@/kilocode/sovereign/check-context"
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
-import { pendingPlan, planReadTrace } from "@/kilocode/sovereign/plan" // kilocode_change
+import { draftWrite, pendingPlan, planReadTrace } from "@/kilocode/sovereign/plan" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
@@ -3051,6 +3051,41 @@ export const layer = Layer.effect(
           const draftContinuation = allowedParentChecks && (directFailure || lastTool?.state.input.privateDraft?.edits) && !request && !ownedStop && !localBuild && !rewrite
             ? privateDraftContinuation(lastTool, ctx.directory, selectedDraft?.privateRepair, tools.background_process, turnTools.at(-2)) : undefined
           const staleAnchor = pending && turnTools.some(p => p.id === pending.failureReceipt && p.state.status === "error" && p.state.metadata?.rejectedAnchor)
+          // kilocode_change start - a native grammar rejection gets one exact-target rewrite before review
+          const malformed = lastTool?.tool === "plan_exit" && lastTool.state.status === "error" && lastTool.state.metadata?.checklistFormat
+          if (sovereign && assigned && malformed?.file === assigned && tools.write?.execute && tools.plan_exit) {
+            const draft = pendingPlan(msgs, lastUser, "", assigned)
+            const base = draft?.base
+            if (base && base === malformed.sha256) {
+              if (KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
+              const phase = lastUser.id + ":format"
+              const retries = planRetries.get(phase) ?? new Set<string>()
+              if (isLastStep || retries.size >= 3 || retries.has(draft.key))
+                return yield* stopRevision("Planning stopped before the plan was submitted for review.")
+              const write = canReadDeclaration(assigned) && (yield* Effect.promise(() => draftWrite(tools.write, ctx.directory, assigned, base)))
+              if (!write)
+                return yield* stopRevision("The assigned draft differs from the rejected revision. Planning stopped.")
+              retries.add(draft.key)
+              planRetries.set(phase, retries)
+              const result = yield* handle.process({
+                user: { ...lastUser, model: selection }, agent, model, sessionID,
+                permission: KiloSessionPrompt.guardPermissions({ agent, session }),
+                system, messages: [...modelMsgs, { role: "user", content: draft.direction + "\n" +
+                  KiloSessionPrompt.assignedWriteExample(assigned) }],
+                tools: { write }, toolChoice: "required",
+              })
+              if (handle.message.error || KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
+              const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+              const calls = parts.filter(part => part.type === "tool")
+              const call = calls[0]
+              if (result !== "continue" || calls.length !== 1 || call?.tool !== "write" || call.state.status !== "completed" ||
+                  call.state.metadata.filepath !== assigned || call.state.metadata.committedWrite?.before !== base)
+                return yield* stopRevision("Planning stopped before the plan was submitted for review.")
+              actionRetry = "Submit the saved plan with plan_exit for user review: " + JSON.stringify({ path: assigned })
+              return "continue" as const
+            }
+          }
+          // kilocode_change end
           const requestDraft = controlledMode === "plan" && draftTurn === lastUser.id && !!tools.write // kilocode_change
           draftTurn = undefined // kilocode_change
           const feedback = draftContinuation?.instruction ?? [assertion, denialGuidance, priorRepair, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),

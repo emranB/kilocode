@@ -782,7 +782,8 @@ if (!sovereign) {
   test.each([
     "same response", "empty after failed submission", "repeated empty", "step limit", "denied save",
     "text before save", "unchanged evidence", "planning question", "stop before save", "unsaved document",
-    "repair malformed revision", "unchanged malformed revision", "repair assigned path", "repeat assigned path",
+    "repair malformed revision", "unchanged malformed revision", "denied malformed revision", "stale malformed revision",
+    "stop during malformed revision", "invalid malformed revision", "repair assigned path", "repeat assigned path",
     "repair narrated reads", "repeat narrated reads",
   ] as const)(
     "native Plan replay: %s",
@@ -795,7 +796,8 @@ if (!sovereign) {
       const malformed = scenario.endsWith("malformed revision")
       const pathReplay = scenario.endsWith("assigned path")
       const corrected = content.replace("  Check:", "  Read: `check.js`\n  Check:")
-      const duplicated = content.split("\n").slice(0, 2).join("\n") + "\n" + corrected
+      const item = content.slice(content.indexOf("- [ ]"))
+      const duplicated = content.replace(item, corrected)
       const manifest = JSON.stringify({ success: { test: "node check.js" } })
       const sha = (text: string) => createHash("sha256").update(text).digest("hex")
       const permission = {
@@ -879,24 +881,23 @@ if (!sovereign) {
               } else message = { tool_calls: [badWrite] }
             } else if (malformed) {
               const read = { function: { name: "read", arguments: { filePath: file } } }
-              if (calls === 1 || calls === 5) message = { tool_calls: [read] }
-              if (calls === 2) message = { tool_calls: [{ function: { name: "edit_lines",
-                arguments: { filePath: file, startLine: 3, endLine: 4, newString: corrected } } }] }
-              if (calls === 3 || calls === 6) message = { tool_calls: [submit(file)] }
-              if (calls === 4) message = { content: "The revised checklist is saved." }
-              if (calls === 5) {
+              if (calls === 1) message = { tool_calls: [read] }
+              if (calls === 2) message = { tool_calls: [{ function: { name: "edit",
+                arguments: { filePath: file, oldString: item, newString: corrected } } }] }
+              if (calls === 3 || calls === 5) message = { tool_calls: [submit(file)] }
+              if (calls === 4) {
                 const direction = body.messages.at(-1).content
-                expect(direction).toContain("Checklist line 3: expected Files:")
-                expect(direction).toContain("3 | # Verified checklist")
+                expect(direction).toContain("Checklist line 2: expected an unchecked item title")
+                expect(direction).toContain("2 | # Verified checklist")
                 expect(direction).toContain(sha(duplicated))
-                expect(direction).toContain(file)
-                expect(direction).toContain("Use native write with the complete corrected checklist")
-              }
-              if (calls === 7) {
-                expect(JSON.stringify(body.messages)).toContain("These exact bytes already failed the format check")
-                message = scenario === "repair malformed revision" ? { tool_calls: [
-                  { function: { name: "write", arguments: { filePath: file, content: corrected } } }, submit(file),
-                ] } : { content: "The revised checklist is saved." }
+                expect(direction).toContain(JSON.stringify({ filePath: file, content: "Complete Markdown plan" }))
+                expect(body.tools.map((t: { function: { name: string } }) => t.function.name)).toEqual(["write"])
+                expect(await Bun.file(file).text()).toBe(duplicated)
+                if (scenario === "stale malformed revision") await writeFile(file, content)
+                message = scenario === "unchanged malformed revision" ? { content: corrected } : { tool_calls: [
+                  { function: { name: "write", arguments: { filePath: file,
+                    content: scenario === "invalid malformed revision" ? duplicated : corrected } } },
+                ] }
               }
             } else if (scenario === "unsaved document") {
               const instructions = body.messages.filter((m: { role: string }) =>
@@ -1026,10 +1027,20 @@ if (!sovereign) {
           await request("/question/" + authorization.id + "/reply", {
             answers: [[scenario === "denied save" ? "Deny" : "Authorize this target"]],
           })
-          if (scenario === "repair malformed revision") {
+          if (malformed && !["unchanged malformed revision", "invalid malformed revision"].includes(scenario)) {
             const rewrite = await question()
-            expect(rewrite.questions[0].question).toContain(file)
-            await request("/question/" + rewrite.id + "/reply", { answers: [["Authorize this target"]] })
+            expect(rewrite.questions[0].question).toBe("Authorize write on " + file + " for this call?")
+            if (scenario === "stop during malformed revision") {
+              await request(url + "/abort", {})
+              await turn
+              expect(calls).toBe(4)
+              expect(await Bun.file(file).text()).toBe(duplicated)
+              expect(await request("/question")).toEqual([])
+              return
+            }
+            await request("/question/" + rewrite.id + "/reply", {
+              answers: [[scenario === "denied malformed revision" ? "Deny" : "Authorize this target"]],
+            })
           }
           if (scenario === "repair narrated reads" || scenario === "repair assigned path" || scenario === "repair malformed revision" || scenario === "unsaved document" || scenario === "same response" || scenario === "text before save" || scenario === "empty after failed submission") {
             const review = await question()
@@ -1058,16 +1069,23 @@ if (!sovereign) {
           }
           if (malformed) {
             expect(parts[1].state).toMatchObject({ status: "completed", metadata: {
-              observedRange: { startLine: 3, endLine: 4 }, committedWrite: { after: sha(duplicated) },
+              committedWrite: { after: sha(duplicated) },
             } })
             expect(parts[2].state).toMatchObject({ status: "error",
               metadata: { checklistFormat: { file, sha256: sha(duplicated) } } })
-            expect(calls).toBe(7)
+            expect(calls).toBe(scenario === "repair malformed revision" ? 5 : 4)
             if (scenario === "repair malformed revision") {
+              expect(parts[3].state).toMatchObject({ status: "completed", input: { filePath: file, content: corrected },
+                metadata: { expectedSourceHash: sha(duplicated), committedWrite: { before: sha(duplicated), after: sha(corrected) } } })
+              expect(await Bun.file(file).text()).toBe(corrected)
               expect(parts.at(-1)?.state).toMatchObject({ status: "completed", metadata: { sha256: sha(corrected) } })
             } else {
-              expect(parts.at(-1)?.state).toMatchObject({ status: "error",
-                error: expect.stringContaining("These exact bytes already failed") })
+              expect(await Bun.file(file).text()).toBe(scenario === "stale malformed revision" ? content : duplicated)
+              expect(await request("/question")).toEqual([])
+              if (scenario !== "unchanged malformed revision")
+                expect(parts[3].state).toMatchObject({ status: "error", error: expect.stringContaining(
+                  scenario === "denied malformed revision" ? "denied" :
+                  scenario === "invalid malformed revision" ? "Checklist line" : "expectedSourceHash") })
               expect(answer.parts).toContainEqual(expect.objectContaining({
                 text: "Planning stopped before the plan was submitted for review.",
               }))

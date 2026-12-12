@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
 import path from "node:path"
+import type { Tool as AITool } from "ai"
+import z from "zod"
 import { Context, Effect, Schema, Semaphore } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import type { MessageV2 } from "@/session/message-v2"
@@ -139,6 +141,7 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
   const format = saved && formatFailure(parts, saved.file, saved.sha256)
   if (saved && format) return {
     phase: "format",
+    base: saved.sha256,
     key: JSON.stringify([saved.file, saved.sha256]),
     direction: format,
   }
@@ -154,6 +157,28 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
   return { key, phase: saved ? "submit" : "inspect", direction: direction + " If a material decision is missing, ask the user directly." }
 }
 
+// Confirm the parser still rejects the authorized bytes before offering a rewrite.
+// Its native write rechecks the same hash after the target decision.
+export async function draftWrite(write: AITool, root: string, file: string, base: string): Promise<AITool | undefined> {
+  const malformed = await verifyPlan(root, file, base).then(() => false, error => error instanceof ChecklistFormatError)
+  if (!malformed) return
+  const schema = z.strictObject({ filePath: z.literal(file), content: z.string() })
+  let used = false
+  return {
+    description: "Propose one complete corrected checklist for the assigned file.",
+    inputSchema: schema,
+    execute(args, options) {
+      if (used) throw new Error("Only one checklist rewrite can be proposed.")
+      used = true
+      const proposal = schema.parse(args)
+      if (Buffer.byteLength(proposal.content) > 65536) throw new Error("A verified checklist must fit in 64 KiB")
+      if (!hasHeading(proposal.content)) throw new Error("Start the replacement with " + heading)
+      parseChecklist(proposal.content, root, file)
+      return write.execute!({ ...proposal, expectedSourceHash: base }, options)
+    },
+  }
+}
+
 export function submittedPlan(messages: MessageV2.WithParts[], user: MessageV2.User, root: string) {
   if (user.agent !== "plan") return
   const exit = planParts(messages, user).findLast(
@@ -163,6 +188,10 @@ export function submittedPlan(messages: MessageV2.WithParts[], user: MessageV2.U
   const { plan, sha256, root: directory } = exit.state.metadata
   if (directory === root && typeof plan === "string" && typeof sha256 === "string")
     return { plan, sha256, submission: exit.id }
+}
+
+function hasHeading(text: string) {
+  return text.split(/\r?\n/, 1)[0].trimEnd() === heading
 }
 
 export async function verifyPlan(root: string, plan: string, sha256: string) {
@@ -185,7 +214,7 @@ export async function verifyPlan(root: string, plan: string, sha256: string) {
     nonempty ||= !!chunk.toString("utf8", 0, bytesRead).trim()
   }
   if (!nonempty || hash.digest("hex") !== sha256) throw new Error("The saved plan differs from the approved write")
-  if (prefix.toString("utf8").split(/\r?\n/, 1)[0].trimEnd() !== heading) return
+  if (!hasHeading(prefix.toString("utf8"))) return
   if (size > 65536) throw new Error("A verified checklist must fit in 64 KiB")
   return parseChecklist(prefix.toString("utf8"), root, plan)
 }
