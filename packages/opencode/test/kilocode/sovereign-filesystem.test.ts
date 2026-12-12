@@ -467,6 +467,9 @@ test("a misplaced clause preserves the last parseable source", () => {
   const proposed = source.replace("} else", "} } else")
   expect(() => checkSyntax("entry.mjs", source, proposed)).toThrow(/would break JavaScript/)
   expect(() => checkSyntax("entry.mjs", proposed, source)).not.toThrow()
+  const condition = "const value = parse(input)\nif (value) use(value)"
+  expect(() => checkSyntax("entry.mjs", condition, condition.replace("input)", "// omitted)"))).toThrow(/Unexpected token/)
+  expect(() => checkSyntax("entry.mjs", condition, condition.replace("use(value)", "value.if()"))).not.toThrow()
   expect(() => checkSyntax("entry.mjs", source, source.replace("second()", "view.default()"))).not.toThrow()
 })
 

@@ -91,7 +91,7 @@ export function allowed(item: Item, tool: string, args: Record<string, unknown>,
   return item.files.includes(file) || (tool === "read" && item.read.includes(file))
 }
 
-async function passing(
+async function checked(
   item: Item,
   turn: string,
   session: string,
@@ -123,12 +123,11 @@ async function passing(
     !allowed(item, part.tool, part.state.input, root)
   )
     return
-  if (part.state.metadata.checks || part.state.metadata.timedOut || part.state.metadata.reused) return
+  if (part.state.metadata.checks || part.state.metadata.timedOut || part.state.metadata.reused || part.state.metadata.permissionDecision) return
   const [check] = workerCommands(row)
   if (
     !check ||
     check.snapshot !== tree ||
-    check.exit !== 0 ||
     check.workdir !== root ||
     !check.outputPath ||
     !outputRoot(session, check.outputPath)
@@ -147,7 +146,7 @@ async function passing(
   return { ...check, snapshot: tree, call: part.callID, turn, sha256: hash.digest("hex") }
 }
 
-type Receipt = NonNullable<Awaited<ReturnType<typeof passing>>>
+type Receipt = NonNullable<Awaited<ReturnType<typeof checked>>>
 export type Checklist = {
   root: string
   plan: string
@@ -162,7 +161,7 @@ export type Checklist = {
   items: (Item & {
     status: "planned" | "current" | "completed"
     receipt?: Receipt
-    attempt?: { part: string; call: string; turn: string; exit?: number }
+    attempt?: { part: string; call: string; turn: string; exit?: number; checked?: { snapshot: string; sha256: string } }
   })[]
 }
 
@@ -235,8 +234,12 @@ export async function verify(state: Checklist, row: MessageV2.WithParts, tree: s
           ? Number(call.state.metadata.exit)
           : undefined,
     }
-  const receipt = await passing(item, state.turn, state.session, state.root, row, tree)
+  const receipt = await checked(item, state.turn, state.session, state.root, row, tree)
   if (!receipt) return
+  if (receipt.exit !== 0) {
+    if (item.attempt) item.attempt.checked = { snapshot: receipt.snapshot, sha256: receipt.sha256 }
+    return
+  }
   item.receipt = receipt
   item.status = "completed"
   const next = revalidate(state, receipt.snapshot)

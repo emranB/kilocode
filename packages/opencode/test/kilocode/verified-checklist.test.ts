@@ -102,6 +102,17 @@ test("only the current item's exact receipt advances the saved checklist", async
   expect(await Checklist.verify(state, { ...row, parts: [] }, tree)).toBeUndefined()
   part.state.metadata.exit = 125
   expect(await Checklist.verify(state, row, tree)).toBeUndefined()
+  expect(state.items[0].receipt).toBeUndefined()
+  expect(state.items[0].attempt?.checked?.snapshot).toBe(tree)
+  const tool = row.parts[1]
+  if (tool.type !== "tool" || tool.state.status !== "completed") throw new Error("Missing completed command")
+  for (const invalid of [{ timedOut: true }, { reused: true }, { permissionDecision: "rule-denied" },
+    { byteLength: -1 }, { outputPath: path.join(box.path, "check.cjs") }]) {
+    const other = { ...tool, state: { ...tool.state, metadata: { ...tool.state.metadata, ...invalid } } }
+    expect(await Checklist.verify(state, { ...row, parts: [row.parts[0], other, row.parts[2]] }, tree)).toBeUndefined()
+    expect(state.items[0].attempt?.checked).toBeUndefined()
+    expect(state.items[0].receipt).toBeUndefined()
+  }
   part.state.metadata.exit = 0
   expect(await Checklist.verify(state, row, tree)).toContain("Item 2 is queued")
   await Checklist.save(state)

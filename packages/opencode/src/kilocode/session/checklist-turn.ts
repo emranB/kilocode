@@ -198,11 +198,29 @@ function correction(retry: Rejection) {
     "from the editable files and all required arguments. Implement only this item."
 }
 
+// Only a failed command authenticated against its output artifact and tree by Checklist.verify
+// can select a follow-up read. The checked site must also be one of this item's editable files.
+function failedCheck(prior: MessageV2.WithParts[], item: Checklist.Checklist["items"][number], turn: string, root: string) {
+  const attempt = item.attempt
+  if (!attempt?.checked || attempt.turn !== turn || !attempt.exit) return
+  const index = prior.findIndex(row => row.parts.some(p => p.id === attempt.part))
+  const call = prior[index]?.parts.find(p => p.id === attempt.part)
+  if (call?.type !== "tool" || call.tool !== "bash" || call.state.status !== "completed") return
+  const sites: { file: string; line: number }[] = call.state.metadata.contract?.sites ?? []
+  const site = sites.find(s => item.files.includes(s.file) && Number.isSafeInteger(s.line) && s.line > 0)
+  const edit = prior.slice(0, index).flatMap(row => row.parts).findLast(p =>
+    p.type === "tool" && p.state.status === "completed" && p.state.metadata.committedWrite &&
+    Checklist.allowed(item, p.tool, p.state.input, root))
+  const file = site?.file ?? (edit?.type === "tool" ? path.relative(root, path.resolve(root, edit.state.input.filePath)) : item.files[0])
+  return { ...attempt.checked, exit: attempt.exit, call: call.callID, index, file, offset: Math.max(1, (site?.line ?? 1) - 10),
+    output: typeof call.state.metadata.output === "string" ? call.state.metadata.output : call.state.output }
+}
+
 export const run = Effect.fnUntraced(function* (input: {
   state: Checklist.Checklist
   user: MessageV2.User
   prior: MessageV2.WithParts[]
-  handle: SessionProcessor.Handle
+  handle: Pick<SessionProcessor.Handle, "process" | "message">
   sessions: Session.Interface
   tools: StreamInput["tools"]
   agent: Agent.Info
@@ -251,7 +269,9 @@ export const run = Effect.fnUntraced(function* (input: {
     (row) => row.info.role === "assistant" && row.info.sessionID === sessionID && row.info.parentID === user.id,
   )
   const previous = prior.at(-1)
-  const settle = (row: MessageV2.WithParts) =>
+  const failure = failedCheck(prior, item, user.id, state.root)
+  const inspect = failure && prior[failure.index] === previous
+  const settle = (row: MessageV2.WithParts, continuing: boolean) =>
     Effect.gen(function* () {
       const snapshot = yield* input.checkpoint
       if (snapshot && !(yield* input.covers(snapshot, [...item.files, ...item.read])))
@@ -266,6 +286,17 @@ export const run = Effect.fnUntraced(function* (input: {
       )
       if (report) return yield* finish(report)
       const attempt = item.attempt
+      if (attempt?.checked && row.parts.some(p => p.id === attempt.part) && continuing && !input.last) {
+        if (awaitsModeDecision(visibleText(row.parts))) return yield* finish("Checklist paused for a decision.", "error")
+        const earlier = prior.filter(row => row.parts.some(p =>
+          p.type === "tool" && p.tool === "bash" && p.state.status === "completed" && p.state.input.command === item.check))
+        if (failure && (failure.snapshot === snapshot || failure.sha256 === attempt.checked.sha256))
+          return yield* finish("Checklist blocked. The public check repeated evidence: " + item.check, "error")
+        if (earlier.length >= 2)
+          return yield* finish("Checklist blocked. The public check reached its repair limit: " + item.check, "error")
+        yield* Effect.promise(() => Checklist.save(state))
+        return "retry" as const
+      }
       const detail =
         attempt?.turn === user.id &&
         row.parts.some((p) => p.id === attempt.part) &&
@@ -283,15 +314,23 @@ export const run = Effect.fnUntraced(function* (input: {
     if (previous.info.error || (failed && !(retry && tools[retry.tool]?.execute && input.retries.delete(retry.id))))
       return yield* finish("The previous checklist attempt stopped. Send “Continue checklist” to retry.", "error")
   }
-  if (previous?.parts.some((p) => p.type === "tool" && p.tool === "bash")) return yield* settle(previous)
+  if (!inspect && previous?.parts.some((p) => p.type === "tool" && p.tool === "bash")) return yield* settle(previous, false)
   const changed =
-    item.files.length === 1 &&
+    (failure || item.files.length === 1) &&
     previous?.parts.some((p) => p.type === "tool" && p.state.status === "completed" && p.state.metadata.committedWrite)
   // A later edit reopened this item's passing check. Recheck the current tree
   // through the same scoped bash tool before asking for another source change.
   const recheck = !previous && item.receipt && item.attempt?.part === item.receipt.partID
   // Start with one page of the approved reference through the scoped read tool.
   const reference = !previous && !recheck && tools.read && item.read[0]
+  if (failure && changed && !tools.bash)
+    return yield* finish("Checklist blocked. The public check is unavailable after the repair.", "error")
+  if (failure && !changed) {
+    if (failure.snapshot !== (yield* input.checkpoint) || !(yield* input.covers(failure.snapshot, [...item.files, ...item.read])))
+      return yield* finish("Checklist blocked. The failed check belongs to a different source checkpoint.", "error")
+    if (!tools.read || prior.length - failure.index > 6)
+      return yield* finish("Checklist blocked. The failed check could not be repaired within the current item.", "error")
+  }
   const history = yield* MessageV2.toModelMessagesEffect(prior, model)
   const instruction = Checklist.instruction(item)
   if (
@@ -305,6 +344,22 @@ export const run = Effect.fnUntraced(function* (input: {
         "The previous reply ended without a native action. Use the recorded observations and native editing tools for any remaining source change, then run the exact public check with bash.\n" +
         instruction,
     })
+  if (failure && !inspect && !changed) {
+    const page = observedPage(input.prior, state.root, path.resolve(state.root, failure.file))
+    const passes = state.items.flatMap(i => i.receipt ? [{ title: i.title, command: i.check, snapshot: i.receipt.snapshot,
+      part: i.receipt.partID }] : [])
+    const output = failure.output
+    history.push({ role: "user", content: [
+      instruction,
+      `Public check ${item.check} exited with ${failure.exit} at checkpoint ${failure.snapshot} (call ${failure.call}, output SHA-256 ${failure.sha256}).`,
+      output.length > 8192 ? output.slice(0, 4096) + "\n[…]\n" + output.slice(-4096) : output,
+      "Historical passing checks (preserve their behavior): " + JSON.stringify(passes),
+      page && `Current source ${failure.file}, SHA-256 ${page.sourceHash}, authorized read ${page.receipt}, lines ${page.start}-${page.end}.`,
+      page && page.text.length <= 4096 && page.text.split("\n").map((line, i) => `${page.start + i} | ${line}`).join("\n"),
+      "Inspect the checked lines and surrounding source above. Use edit_lines with filePath, inclusive startLine, endLine and your newString, " +
+        "or submit a unique exact edit. Repair this item, then rerun its exact public check.",
+    ].filter(Boolean).join("\n") })
+  }
   const fields = fieldHistory(prior)
   const fieldFeedback = () => fields.size ? "Field failures seen this item turn:\n- " + [...fields].join("\n- ") : ""
   let offered = tools
@@ -362,7 +417,9 @@ export const run = Effect.fnUntraced(function* (input: {
       },
       ...history,
     ],
-    localRead: reference ? { id: ulid(), input: { filePath: path.resolve(state.root, reference), limit: 40 } } : undefined,
+    localRead: inspect
+      ? { id: ulid(), input: { filePath: path.resolve(state.root, failure.file), offset: failure.offset, limit: 40 } }
+      : reference ? { id: ulid(), input: { filePath: path.resolve(state.root, reference), limit: 40 } } : undefined,
     localBuild: (recheck || changed) && tools.bash ? { id: ulid(), input: { command: item.check, workdir: state.root } } : undefined,
   })
   const parts = yield* MessageV2.parts(messageID)
@@ -399,7 +456,13 @@ export const run = Effect.fnUntraced(function* (input: {
     )
   if (handle.message.finish === "content-filter" || handle.message.finish === "error")
     return yield* pending("Checklist generation ended with " + handle.message.finish + ".")
-  if (parts.some((p) => p.type === "tool" && p.tool === "bash")) return yield* settle({ info: handle.message, parts })
+  if (parts.some((p) => p.type === "tool" && p.tool === "bash")) return yield* settle({ info: handle.message, parts }, result === "continue")
+  if (failure && awaitsModeDecision(visibleText(parts))) return yield* pending("Checklist paused for a decision.")
+  if (failure && !inspect && parts.some(p => p.type === "tool" && p.tool === "read")) {
+    const repair = prior.slice(failure.index)
+    if (turnEvidence(repair, user.id).key === turnEvidence([...repair, { info: handle.message, parts }], user.id).key)
+      return yield* pending("The repair repeated a read without new source evidence.")
+  }
   if (result === "compact") return yield* pending("Checklist reached the context limit.")
   if (input.last) return yield* pending("Checklist reached the configured step limit.")
   if (!parts.some((p) => p.type === "tool")) {

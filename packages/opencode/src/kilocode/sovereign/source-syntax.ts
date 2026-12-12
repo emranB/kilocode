@@ -53,7 +53,8 @@ export function checkSyntax(file: string, before: string, after: string) {
       const remaining = after.slice(fault.pos)
       // An extra closing brace can parse on its own. The parser sometimes
       // reports the following clause as the first token outside its statement.
-      const misplacedClause = /^(?:else|catch|finally|case|default)(?![$\p{ID_Continue}\\\u200c\u200d])/u.test(remaining)
+      // A statement keyword can also expose an unfinished expression on the preceding line.
+      const misplacedClause = /^(?:if|else|catch|finally|case|default)(?![$\p{ID_Continue}\\\u200c\u200d])/u.test(remaining)
       if (remaining && ![")", "]", "}"].includes(remaining[0]) && !misplacedClause) return
     }
   }
