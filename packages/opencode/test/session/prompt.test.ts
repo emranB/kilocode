@@ -1110,6 +1110,73 @@ it.instance("loop continues when finish is tool-calls", () =>
   }),
 )
 
+// kilocode_change start - exercise pending verification through the prompt loop without inference
+for (const ending of ["denied", "repeated"] as const) {
+  const steps = ["worker", "length", ...(ending === "denied" ? ["denied"] : ["other", "stop"])]
+  const requests: string[] = []
+  const processor = LayerNode.make({
+    service: SessionProcessor.Service,
+    deps: [Session.node],
+    layer: Layer.effect(SessionProcessor.Service, Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      return SessionProcessor.Service.of({
+        create: ({ assistantMessage: msg, sessionID }) => Effect.succeed({
+          message: msg,
+          updateToolCall: () => Effect.die("Unexpected tool update"),
+          completeToolCall: () => Effect.die("Unexpected tool completion"),
+          metadata: () => Effect.void,
+          process: (input) => Effect.gen(function* () {
+            const step = steps[requests.length]
+            if (!step) return yield* Effect.die("Unexpected additional model step")
+            requests.push(JSON.stringify(input.messages.at(-1)))
+            const ids = { sessionID, messageID: msg.id }
+            const time = { start: 1, end: 2 }
+            msg.finish = step === "worker" || step === "denied" ? "tool-calls" : step
+            msg.time.completed = Date.now()
+            yield* sessions.updateMessage(msg)
+            if (step === "worker") yield* sessions.updatePart({
+              ...ids, id: PartID.ascending(), type: "tool", tool: "background_process", callID: "worker",
+              state: { status: "completed", title: "Branch failed", output: "Check failed", input: { action: "verify_parallel" },
+                time, metadata: { parallel: { status: "branch-failed", directory: msg.path.cwd, commands: ["check palette"] } } },
+            })
+            if (step === "denied") yield* sessions.updatePart({
+              ...ids, id: PartID.ascending(), type: "tool", tool: "edit", callID: "edit",
+              state: { status: "error", input: { filePath: "palette.ts" }, time,
+                error: "The user rejected permission to use this specific tool call." },
+            })
+            yield* sessions.updatePart({ ...ids, id: PartID.ascending(), type: "step-finish",
+              snapshot: "source-A", reason: msg.finish, tokens: msg.tokens, cost: 0 })
+            return step === "denied" ? "stop" : "continue"
+          }),
+        }),
+      })
+    })),
+  })
+  const suite = testEffect(LayerNode.compile(promptRoot, [
+    [SessionProcessor.node, processor], [SessionSummary.node, summary], [MCP.node, makeMcp()], [LSP.node, lsp],
+    [KiloSessions.node, KiloSessions.testLayer], [RuntimeFlags.node, runtimeFlags],
+  ]))
+  suite.instance("pending worker checks continue after a cap and close unfinished when " + ending, () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const { chat, prompt } = yield* boot()
+      const close = yield* Deferred.make<string>()
+      yield* Effect.acquireRelease(Effect.sync(() => Bus.subscribe(KiloSession.Event.TurnClose, event => {
+        if (event.properties.sessionID === chat.id) Deferred.doneUnsafe(close, Effect.succeed(event.properties.reason))
+      })), off => Effect.sync(off))
+      const result = yield* prompt.prompt({ sessionID: chat.id, agent: "code",
+        model: { ...ref, providerID: ProviderV2.ID.make("ollama") },
+        parts: [{ type: "text", text: "Implement the palette and run the public checks." }] })
+      expect(requests).toHaveLength(steps.length)
+      expect(requests[2]).toContain("Run the approved checks")
+      const report = result.parts.flatMap(p => p.type === "text" ? [p.text] : []).join(" ")
+      expect(report).toContain(ending === "denied" ? "check-blocked" : "repeated-failure")
+      expect(report).toContain("source-A")
+      expect(yield* awaitWithTimeout(Deferred.await(close), "missing close")).toBe("error")
+    }), { config: { snapshot: false, enabled_providers: ["ollama"], provider: { ollama: { ...cfg.provider.test, id: "ollama" } } } })
+}
+// kilocode_change end
+
 it.instance("loop continues when finish is unknown", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)

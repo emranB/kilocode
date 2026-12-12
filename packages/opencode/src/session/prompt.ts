@@ -26,7 +26,7 @@ import { workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
 import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
-import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, parentCheckResult, parentCheckPassed, parentRepairTarget, privateDraftContinuation, pendingCheckRecovery, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, lastParentFailure, parentCheckResult, parentCheckPassed, parentRepairTarget, privateDraftContinuation, pendingCheckRecovery, pendingWorkerExit, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity" // kilocode_change
 import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -3830,9 +3830,24 @@ export const layer = Layer.effect(
           }
           // kilocode_change end
           // Debug investigates with the original tool permissions and returns to the user for diagnosis approval.
-          if (controlledMode && (guidedMode || (!terminal && !outcomeReviewOffered && requestsWorkspaceWork(taskText))) &&
-              !isLastStep && result === "continue" && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
-            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+          // kilocode_change start - keep outstanding native checks attached to the turn that ends
+          const workspaceTask = controlledMode === "code" && requestsWorkspaceWork(taskText)
+          const review = (guidedMode || (workspaceTask && !terminal && !outcomeReviewOffered)) && !isLastStep && result === "continue"
+          const nativeStop = workspaceTask && result === "stop"
+          const reviewParts = (review || nativeStop) && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)
+            ? yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database)) : undefined
+          const workerVerdict = reviewParts && workspaceTask
+            ? pendingWorkerChecks([...msgs, {info:handle.message, parts:reviewParts}], lastUser.id, ctx.directory) : undefined
+          const pendingWorker = reviewParts && pendingWorkerExit(workerVerdict, result, handle.message.finish, reviewParts)
+          if (pendingWorker?.blocked) {
+            terminal = "check-blocked"
+            candidate = pendingWorker.snapshot
+            reason = "A tool request was denied or cancelled. The project remains unverified. Outstanding checks: " + pendingWorker.commands.join(", ")
+            return "break" as const
+          }
+          // kilocode_change end
+          if (review && reviewParts) { // kilocode_change
+            const parts = reviewParts // kilocode_change
             const lastTool = parts.findLast(p => p.type === "tool")
             const revision = sovereign && controlledMode === "code" && !GoalState.active(sessionID) && lastTool?.type === "tool" &&
               rejectedEditRevision([...msgs, { info: handle.message, parts }], ctx.directory, lastTool)
@@ -3849,8 +3864,6 @@ export const layer = Layer.effect(
                 revisionGuidance(revision.filePath, revision.page, revision.accepted)
               return "continue" as const
             }
-            const workerVerdict = controlledMode === "code" && requestsWorkspaceWork(taskText)
-              ? pendingWorkerChecks([...msgs, {info:handle.message, parts}], lastUser.id, ctx.directory) : undefined
             if (allowedTest && checkedTree && checkedExit !== 0 && !workerVerdict?.blocked) {
               const changed = mutationFiles(parts)
               if (changed.length) {
@@ -4083,16 +4096,15 @@ export const layer = Layer.effect(
                 Permission.evaluate("bash", command, agent.permission, session.permission ?? []).action === "allow")
               actionRetry = (actionRetry ? actionRetry + "\n" : "") + "Project rules denied that exact shell command. Use permitted native search and read tools for inspection. " +
                 "Put progress updates in assistant text." + (allowed.length ? "\nAllowed registered checks:\n" + allowed.join("\n") : "")
-            } else if (handle.message.finish === "stop") {
+            } else if (handle.message.finish === "stop" || pendingWorker) { // kilocode_change
               const answer = visibleText(parts)
               const simulated = controlledMode === "code" && requestsWorkspaceWork(taskText) && simulatedTool(parts, new Set(Object.keys(tools)))
-              const pendingWorker = controlledMode === "code" && requestsWorkspaceWork(taskText) && !parts.some(p => p.type === "tool")
-                ? workerVerdict : undefined
               if (simulated || pendingWorker) {
                 const route = yield* parentRepairRoute(lastUser.model)
-                const observed = directFailure && directFeedback ? directFailure : undefined
-                const workerRetry = pendingCheckRecovery(pendingWorker?.commands ?? [], observed)
-                const action = pendingWorker?.blocked ? "stalled" : route.fail(simulated ? "text-only tool invocation" : workerRetry.signature)
+                // kilocode_change start - bind the retry and its terminal report to the current step
+                const observed = directFailure && directFeedback && directFailure.snapshot === pendingWorker?.snapshot ? directFailure : undefined
+                const workerRetry = pendingCheckRecovery(pendingWorker?.commands ?? [], observed, pendingWorker?.snapshot)
+                const action = route.fail(pendingWorker ? workerRetry.signature : "text-only tool invocation")
                 yield* Effect.logInfo("sovereign tool call recovery", { "session.id": sessionID, tool:simulated, action, model:route.model?.modelID })
                 if (action !== "stalled") {
                   actionRetry = simulated ? "Your previous response described a tool call in text. It did not execute. Continue the user's task by issuing a native tool call with the required arguments, or explain a concrete blocker." :
@@ -4100,15 +4112,18 @@ export const layer = Layer.effect(
                   if (pendingWorker) actionRetry += " Outstanding project verification: " + pendingWorker.commands.join(", ") + "."
                   return "continue" as const
                 }
-                terminal = pendingWorker?.blocked ? "check-blocked" : "repeated-failure"
-                if (pendingWorker?.cached && !pendingWorker.blocked) {
+                terminal = pendingWorker && !pendingWorker.snapshot ? "check-blocked" : "repeated-failure"
+                if (pendingWorker) candidate = pendingWorker.snapshot
+                if (pendingWorker && !pendingWorker.snapshot) {
+                  reason = "Recovery exhausted without a recorded workspace checkpoint. Outstanding checks: " + pendingWorker.commands.join(", ")
+                } else if (pendingWorker?.cached) {
                   reason = "The available model route stopped with a saved worker receipt and outstanding project checks: " + pendingWorker.commands.join(", ")
                 } else if (pendingWorker) {
-                  const cause = pendingWorker.blocked ? "A required action was denied or cancelled." : "The model exhausted its repair attempts."
-                  reason = cause + " The project remains unverified. Outstanding checks: " + pendingWorker.commands.join(", ")
+                  reason = "The model exhausted its repair attempts. The project remains unverified. Outstanding checks: " + pendingWorker.commands.join(", ")
                 } else {
                   reason = "The model repeatedly described a tool call in text. The requested change remains unverified."
                 }
+                // kilocode_change end
                 return "break" as const
               }
               const decision = diagnosing && !parts.some(part => part.type === "tool") &&
@@ -4926,10 +4941,11 @@ export const layer = Layer.effect(
       // kilocode_change start
       if (terminal) {
         const last = yield* lastAssistant(sessionID)
+        if (terminal !== "verified" && !closeReasons.has(sessionID)) closeReasons.set(sessionID, "error")
         yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: terminal, checkpoint: candidate, buildable })
         yield* sessions.updatePart({ id: PartID.ascending(), sessionID, messageID: last.info.id, type: "text",
           text: terminal === "verified" ? verifiedWorkerReport ?? "All required project checks passed." :
-            "Repair stopped (" + terminal + "). The workspace checkpoint is available. " + (reason ?? failure ?? "") })
+            "Repair stopped (" + terminal + "). " + (candidate ? "Workspace checkpoint " + candidate + ". " : "") + (reason ?? failure ?? "") })
       }
       if (!terminal && outcomeReviewOffered && !failure && !KiloSessionPromptQueue.hasFollowup(sessionID)) {
         const last = yield* lastAssistant(sessionID)

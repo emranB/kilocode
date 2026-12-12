@@ -7,7 +7,7 @@ import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
 import { codingPolicyRefusal, debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
-import { lastParentFailure, parentCheckResult, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+import { lastParentFailure, parentCheckResult, parentCheckPassed, parentRepairTarget, pendingCheckRecovery, pendingWorkerExit, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
 
 test("a reported parent failure gets a bounded repair turn after outstanding checks were requested", () => {
   const commands = ["check palette", "check layout"]
@@ -26,6 +26,29 @@ test("a reported parent failure gets a bounded repair turn after outstanding che
   expect(route.fail(failed.signature)).toBe("stalled")
   const changed = pendingCheckRecovery(commands, { command: "check palette", snapshot: "source-B" })
   expect(route.fail(changed.signature)).not.toBe("stalled")
+})
+
+test("a tool-free output cap keeps pending checks on the bounded repair route", () => {
+  const pending = { commands: ["check palette", "check layout"], editableFiles: ["palette.ts"], blocked: false, cached: undefined }
+  const parts = (snapshot: string) => [{ type: "step-finish", snapshot }] as MessageV2.Part[]
+  const route = recovery([{ providerID: "ollama", modelID: "final" } as MessageV2.User["model"]])
+  function attempt(finish: string | undefined, snapshot: string) {
+    const reply = pendingWorkerExit(pending, "continue", finish, parts(snapshot))
+    if (!reply || reply.blocked) throw new Error("Expected a repair turn")
+    const next = pendingCheckRecovery(reply.commands, undefined, reply.snapshot)
+    expect(next.instruction).toContain("Run the approved checks")
+    return route.fail(next.signature)
+  }
+  expect(attempt("length", "A")).toBe("diagnostic")
+  expect(attempt("unknown", "A")).toBe("requirements")
+  expect(attempt("other", "B")).toBe("diagnostic")
+  expect(attempt(undefined, "B")).toBe("requirements")
+  expect(attempt("stop", "B")).toBe("stalled")
+  expect(pendingWorkerExit(undefined, "continue", "length", parts("B"))).toBeUndefined()
+  expect(pendingWorkerExit(pending, "continue", "content-filter", parts("B"))).toBeUndefined()
+  expect(pendingWorkerExit(pending, "continue", "error", parts("B"))).toBeUndefined()
+  expect(pendingWorkerExit(pending, "compact", "length", parts("B"))).toBeUndefined()
+  expect(pendingWorkerExit(pending, "stop", "stop", parts("B"))).toBeUndefined()
 })
 
 test("a parent check keeps its own failed receipt until the same source passes or the task moves on", () => {
@@ -333,6 +356,14 @@ test("published worker verification stays bound to its turn, root and last works
   expect(pending(edit,publication({status:"merged-unverified"}))?.commands).toEqual(commands)
   expect(pending(edit,publication({commands:["node extra.cjs"]}))?.commands).toEqual([...commands,"node extra.cjs"])
   expect(pending(edit,publication())).toBeUndefined()
+  const boundary = {type: "step-finish", snapshot: "declined-source"} as MessageV2.Part
+  const blocked = pending(edit, denied)
+  expect(pendingWorkerExit(blocked, "stop", "tool-calls", [...denied.parts, boundary])).toMatchObject({
+    blocked: true, commands, snapshot: "declined-source",
+  })
+  // A native action or passing final receipt keeps its own settlement.
+  expect(pendingWorkerExit(pending(edit), "continue", "stop", edit.parts)).toBeUndefined()
+  expect(pendingWorkerExit(pending(edit, ...checks), "continue", "stop", [boundary])).toBeUndefined()
   expect(pending(receipt("unlink",{filePath:"app.js"},{}),denied)).toMatchObject({blocked:true})
   expect(pending(receipt("task",{},{workerEdits:[{outcome:"applied"}]}))?.commands).toEqual(commands)
   expect(pending(receipt("bash",{command:"npm install"},{exit:0}))?.commands).toEqual(commands)

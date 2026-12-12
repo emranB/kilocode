@@ -224,9 +224,21 @@ function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, 
   }
 }
 
+// A provider finish can leave a native worker obligation open. Hard processor
+// stops can report a blocker, but must never enter the retry route.
+export function pendingWorkerExit(pending: ReturnType<typeof pendingWorkerChecks>, result: "stop" | "continue" | "compact",
+  finish: string | undefined, parts: MessageV2.Part[]) {
+  if (!pending || result === "compact" || finish === "content-filter" || finish === "error") return
+  if (result === "stop") {
+    if (!pending.blocked) return
+  } else if (parts.some(part => part.type === "tool") ||
+      (finish !== undefined && !["stop", "length", "unknown", "other"].includes(finish))) return
+  return { ...pending, snapshot: parts.findLast(part => part.type === "step-finish")?.snapshot }
+}
+
 // Switching checks on the same source is still one repair attempt. An accepted
 // edit gives the next attempt a new checkpoint, even if the same check fails.
-export function pendingCheckRecovery(commands: readonly string[], failure?: { command: string; snapshot: string }) {
+export function pendingCheckRecovery(commands: readonly string[], failure?: { command: string; snapshot: string }, snapshot?: string) {
   if (failure && commands.includes(failure.command)) return {
     signature: "required parent check failed at " + failure.snapshot,
     instruction: "Your last reply made no tool call and changed no files. " +
@@ -235,7 +247,7 @@ export function pendingCheckRecovery(commands: readonly string[], failure?: { co
       "read the relevant lines first. Check the tool receipt before asking for this check again.",
   }
   return {
-    signature: "unverified worker checks",
+    signature: snapshot ? "unverified worker checks at " + snapshot : "unverified worker checks",
     instruction: "The current workspace needs results for its required checks. Run the approved checks on the current files. " +
       "Use the recorded diagnostics to make a distinct permitted correction if a check fails.",
   }
