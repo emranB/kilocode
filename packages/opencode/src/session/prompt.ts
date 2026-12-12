@@ -9,7 +9,7 @@ import { repairDrafts, rejectedFragments, syntaxRepairContent, syntaxRepairSchem
 import { parentAssertion } from "@/kilocode/sovereign/parent-assertion"
 import { checkFault } from "@/kilocode/sovereign/check-context"
 import { Hash } from "@opencode-ai/core/util/hash" // kilocode_change
-import { draftWrite, observedDraftProposal, pendingPlan, planReadTrace, unsavedDraftRevision } from "@/kilocode/sovereign/plan" // kilocode_change
+import { draftWrite, emptyPlanTools, isEmptyPlanFile, needsFirstPlanWrite, observedDraftProposal, pendingPlan, planReadTrace, unsavedDraftRevision } from "@/kilocode/sovereign/plan" // kilocode_change
 import { PlanFile } from "@/kilocode/plan-file"
 import { completesParallelRequest, parallelPlan, parallelScope, requestedParallelPlan } from "@/kilocode/sovereign/parallel" // kilocode_change
 import { preferredDraftRead, readWorkerDeclaration, settleWorkers } from "@/kilocode/sovereign/confined-workers" // kilocode_change
@@ -1628,6 +1628,7 @@ export const layer = Layer.effect(
       const debugRetries = new Set<string>()
       let planRead: { user: MessageID; after: MessageID; file: string; cue: (received: boolean) => string } | undefined // kilocode_change
       let draftTurn: MessageID | undefined // kilocode_change
+      let initialDraft: { user: MessageID; file: string; empty: boolean } | undefined
       const planRetries = new Map<string, Set<string>>()
       let revisionRead: { input: { filePath: string; offset: number; limit: number }; accepted?: string } | undefined
       const editReplays = new Map<string, string>()
@@ -2597,7 +2598,7 @@ export const layer = Layer.effect(
           // kilocode_change start
           const validate = () => ChecklistTurn.validate(checklist!, ctx.worktree, agent, session, immutableInputs)
           // kilocode_change end
-          const tools = yield* SessionTools.resolve({
+          let tools = yield* SessionTools.resolve({ // kilocode_change
             checklist: item ? { item, validate } : undefined, // kilocode_change
             onWorkerPublication:r=>{publication=r},
             checkedRepair: repairSite,
@@ -2755,6 +2756,16 @@ export const layer = Layer.effect(
             return Permission.resolve("read", relative, agent.permission).action === "allow" &&
               Permission.resolve("read", relative, [...agent.permission, ...(session.permission ?? [])]).action === "allow"
           }
+          // kilocode_change start - keep an assigned empty draft on native write until its first commit
+          let emptyDraft = false
+          if (sovereign && assigned && tools.read && lastUser.tools?.read !== false && canReadDeclaration(assigned)) {
+            if (initialDraft?.user !== lastUser.id || initialDraft.file !== assigned) {
+              initialDraft = { user: lastUser.id, file: assigned, empty: yield* Effect.promise(() => isEmptyPlanFile(ctx.directory, assigned)) }
+            }
+            emptyDraft = initialDraft.empty && needsFirstPlanWrite(msgs, lastUser, assigned)
+            if (emptyDraft) tools = emptyPlanTools(tools, ctx.directory, assigned)
+          }
+          // kilocode_change end
           const declaration = sovereign && process.platform === "linux" && !session.parentID && agent.name === "code" && process.env.SOVEREIGN_PARALLEL_MODULE
             ? yield* Effect.promise(() => readWorkerDeclaration(ctx.directory, canReadDeclaration).catch(() => undefined)) : undefined
           const availablePlan = declaration?.plan ?? workerPlan
@@ -3054,7 +3065,7 @@ export const layer = Layer.effect(
           // kilocode_change start - bind one native Plan write to the assigned revision
           const malformed = lastTool?.tool === "plan_exit" && lastTool.state.status === "error" && lastTool.state.metadata?.checklistFormat
           if (sovereign && assigned && tools.write?.execute && tools.plan_exit) {
-            const unsaved = unsavedDraftRevision(msgs, lastUser, ctx.directory, assigned)
+            const unsaved = unsavedDraftRevision(msgs, lastUser, ctx.directory, assigned, emptyDraft)
             if (unsaved && !unsaved.base) {
               if (KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
               if (isLastStep || !tools.read || !canReadDeclaration(assigned))
@@ -3066,7 +3077,7 @@ export const layer = Layer.effect(
               })
               if (handle.message.error || KiloSessionPromptQueue.hasFollowup(sessionID)) return "break" as const
               const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
-              if (!unsavedDraftRevision([...msgs, { info: handle.message, parts }], lastUser, ctx.directory, assigned)?.base)
+              if (!unsavedDraftRevision([...msgs, { info: handle.message, parts }], lastUser, ctx.directory, assigned, emptyDraft)?.base)
                 return yield* stopRevision("Unable to read the assigned draft for a fresh write.")
               return "continue" as const
             }

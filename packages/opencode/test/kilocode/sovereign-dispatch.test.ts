@@ -785,7 +785,7 @@ if (!sovereign) {
     "repair malformed revision", "unchanged malformed revision", "denied malformed revision", "stale malformed revision",
     "stop during malformed revision", "invalid malformed revision", "repair assigned path", "repeat assigned path",
     "repair narrated reads", "repeat narrated reads",
-    "recover draft hash", "repeat draft hash", "changed draft hash", "unsaved draft hash",
+    "edit before first save", "recover draft hash", "repeat draft hash", "changed draft hash", "unsaved draft hash",
     "null draft arguments", "mistyped draft arguments", "misnamed draft arguments", "repeat draft arguments", "deny draft arguments",
   ] as const)(
     "native Plan replay: %s",
@@ -793,7 +793,8 @@ if (!sovereign) {
       const name = "plans/design.md"
       const content = "# Verified checklist\n- [ ] Validate the output\n  Files: `output.js`\n  Check: `node check.js`"
       const schemaReplay = scenario.endsWith("draft arguments")
-      const revisionReplay = schemaReplay || scenario.endsWith("draft hash")
+      const blankReplay = scenario === "edit before first save"
+      const revisionReplay = blankReplay || schemaReplay || scenario.endsWith("draft hash")
       const initialDraft = scenario === "changed draft hash" ? "# Earlier draft" : ""
       const narrated = scenario.endsWith("narrated reads")
       const trace = "[runs read on README.md]\n[runs read on browser.smoke.cjs]\n[runs read on smoke.test.mjs]\n[runs read on sovereign.verify.json]"
@@ -860,9 +861,20 @@ if (!sovereign) {
               if (scenario === "misnamed draft arguments") invalidFields = { text: content }
               const invalid = { function: { name: "write", arguments: { filePath: file, ...invalidFields } } }
               const withHash = (expectedSourceHash: string) => ({ function: { name: "write", arguments: { filePath: file, expectedSourceHash, content } } })
+              if (blankReplay && calls <= 2) {
+                const names = body.tools.map((t: { function: { name: string } }) => t.function.name)
+                expect(names).toContain("read")
+                expect(names).toContain("write")
+                expect(names).not.toContain("edit")
+                expect(names).not.toContain("edit_lines")
+              }
               if (calls === 1) message = { tool_calls: [read("README.md")] }
               if (calls === 2) {
-                if (schemaReplay) message = { tool_calls: [invalid, submit(file)] }
+                if (blankReplay) message = { tool_calls: [
+                  { function: { name: "edit", arguments: { filePath: file, oldString: "# Verified checklist", newString: content } } },
+                  submit(file),
+                ] }
+                else if (schemaReplay) message = { tool_calls: [invalid, submit(file)] }
                 else if (scenario === "unsaved draft hash") message = { tool_calls: [read(file), submit(file)] }
                 else message = { tool_calls: [withHash(sha(publicTask))] }
               }
@@ -878,6 +890,7 @@ if (!sovereign) {
                   withHash(scenario === "repeat draft hash" ? sha(publicTask) : sha(initialDraft))] }
               }
               if (calls === 4) {
+                if (blankReplay) expect(body.tools.map((t: { function: { name: string } }) => t.function.name)).toContain("edit")
                 expect(body.messages.at(-1).content).toContain("Submit the saved plan")
                 message = { tool_calls: [submit(file)] }
               }
@@ -1022,15 +1035,15 @@ if (!sovereign) {
         }
         try {
           if (revisionReplay) {
-            const writes = scenario === "repeat draft arguments" ? 0 :
-              schemaReplay || scenario === "unsaved draft hash" || scenario === "repeat draft hash" ? 1 : 2
+            const writes = scenario === "changed draft hash" ? 2 :
+              scenario === "repeat draft arguments" || scenario === "repeat draft hash" ? 0 : 1
             for (let n = 0; n < writes; n++) {
               const auth = await question()
               if (schemaReplay) expect(calls).toBe(3)
               expect(auth.questions[0].question).toBe("Authorize write on " + file + " for this call?")
               await request("/question/" + auth.id + "/reply", { answers: [[scenario === "deny draft arguments" ? "Deny" : "Authorize this target"]] })
             }
-            const saved = ["recover draft hash", "unsaved draft hash", "null draft arguments", "mistyped draft arguments", "misnamed draft arguments"].includes(scenario)
+            const saved = blankReplay || ["recover draft hash", "unsaved draft hash", "null draft arguments", "mistyped draft arguments", "misnamed draft arguments"].includes(scenario)
             if (saved) {
               const review = await question()
               expect(review.questions[0].question).toContain(name + " (" + sha(content) + ")")
@@ -1042,6 +1055,10 @@ if (!sovereign) {
             const rows: MessageV2.WithParts[] = await request(url + "/message")
             const receipts = rows.flatMap(row => row.parts).filter(p => p.type === "tool")
             expect(receipts.filter(p => p.tool === "read").map(p => p.state.input.filePath)).toEqual(["README.md", file])
+            if (blankReplay) {
+              expect(receipts[1]).toMatchObject({ tool: "edit", state: { status: "error", error: expect.stringContaining("unavailable tool") } })
+              expect(receipts[2]).toMatchObject({ tool: "plan_exit", state: { status: "error" } })
+            }
             if (schemaReplay) {
               expect(receipts[1]).toMatchObject({ tool: "write", state: { status: "error",
                 error: scenario === "misnamed draft arguments" ? "Provide file content or the offered restoreChecked source hash" :

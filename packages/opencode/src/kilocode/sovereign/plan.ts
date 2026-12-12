@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import path from "node:path"
-import type { Tool as AITool } from "ai"
+import { jsonSchema, type Tool as AITool } from "ai"
 import z from "zod"
 import { Context, Effect, Schema, Semaphore } from "effect"
 import { InstanceState } from "@/effect/instance-state"
@@ -159,8 +159,53 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
   return { key, phase: saved ? "submit" : "inspect", direction: direction + " If a material decision is missing, ask the user directly." }
 }
 
+const emptyRevision = createHash("sha256").digest("hex")
+
+export async function isEmptyPlanFile(root: string, file: string) {
+  try {
+    await using handle = await openReadable(root, file)
+    return (await handle.stat()).size === 0
+  } catch {
+    return false
+  }
+}
+
+export function needsFirstPlanWrite(messages: MessageV2.WithParts[], user: MessageV2.User, file: string) {
+  return !planParts(messages, user).some(part =>
+    part.type === "tool" && part.tool === "write" && part.state.status === "completed" &&
+    revision(part.state.metadata)?.file === file)
+}
+
+export function emptyPlanTools(tools: Record<string, AITool>, root: string, file: string) {
+  const catalog = Object.fromEntries(Object.entries(tools).filter(([name]) =>
+    ["read", "glob", "grep", "question", "plan_exit"].includes(name)))
+  const write = tools.write
+  if (!write?.execute) return catalog
+  catalog.write = {
+    description: "Save the complete Markdown to the empty assigned plan file.",
+    inputSchema: jsonSchema<{ filePath: string; content: string; expectedSourceHash?: string }>({
+      type: "object", properties: { filePath: { type: "string", enum: [file] }, content: { type: "string" } },
+      required: ["filePath", "content"], additionalProperties: false,
+    }),
+    execute(args, options) {
+      const input = args as { filePath: string; content: string; expectedSourceHash?: string }
+      if (typeof input.filePath === "string" && path.join(root, relative(root, input.filePath)) !== file)
+        throw new Error("Write the plan at the exact assigned filePath.")
+      if (typeof input.expectedSourceHash === "string" && input.expectedSourceHash !== emptyRevision)
+        throw new Error(staleSuppliedRevision)
+      if (Object.hasOwn(input, "restoreChecked")) throw new Error(writeContentError)
+      // The native writer checks the empty revision again against the authorized target.
+      return write.execute!({
+        filePath: input.filePath, content: input.content,
+        expectedSourceHash: input.expectedSourceHash === undefined ? emptyRevision : input.expectedSourceHash,
+      }, options)
+    },
+  }
+  return catalog
+}
+
 // Only native receipts from this Plan turn can supply the draft precondition.
-export function unsavedDraftRevision(messages: MessageV2.WithParts[], user: MessageV2.User, root: string, file: string) {
+export function unsavedDraftRevision(messages: MessageV2.WithParts[], user: MessageV2.User, root: string, file: string, empty = false) {
   const parts = planParts(messages, user).filter(p => p.type === "tool")
   let base: string | undefined
   let missing = false
@@ -176,8 +221,15 @@ export function unsavedDraftRevision(messages: MessageV2.WithParts[], user: Mess
             typeof display.sourceHash !== "string" || !/^[a-f0-9]{64}$/.test(display.sourceHash)) return
         base = display.sourceHash
       }
+    } else if (empty && state.status === "completed" && (tool === "glob" || tool === "grep" ||
+        (tool === "write" && assigned && state.metadata.filepath === file && state.metadata.unchanged === true))) {
+      continue // Inspection and a no-op write leave the empty draft awaiting its first save.
     } else if (assigned && tool === "plan_exit" && state.status === "error" && state.error === missingWrite) {
       missing = true
+    } else if (empty && assigned && (tool === "edit" || tool === "edit_lines") && state.status === "error" &&
+        (state.error.startsWith(`Model tried to call unavailable tool '${tool}'.`) ||
+         state.error.startsWith("Could not find oldString in the file."))) {
+      rejectedWrite = true
     } else if (assigned && tool === "write" && state.status === "error" && (
       state.error === staleSuppliedRevision || state.error === writeContentError ||
       state.error.startsWith("The write tool was called with invalid arguments: ")
@@ -185,7 +237,7 @@ export function unsavedDraftRevision(messages: MessageV2.WithParts[], user: Mess
       rejectedWrite = true
     } else return // Preserve saves, denials, dismissed decisions and unrelated failures.
   }
-  if (rejectedWrite || (missing && base)) return { base }
+  if (rejectedWrite || (missing && (base || empty))) return { base }
 }
 
 export function observedDraftProposal(write: AITool, filePath: string, base: string) {
