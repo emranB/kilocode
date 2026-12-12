@@ -397,7 +397,7 @@ if (!sovereign) {
         "*": "deny",
         read: "allow",
         edit: { [name]: "allow" },
-        plan_exit: "allow",
+        plan_exit: scenario === "unsaved document" ? { [name]: "allow" as const } : "allow",
       } as const
       await using box = await tmpdir({
         git: true,
@@ -438,6 +438,11 @@ if (!sovereign) {
           if (body.tools?.length) {
             calls++
             if (scenario === "unsaved document") {
+              const instructions = body.messages.filter((m: { role: string }) =>
+                m.role === "user" || m.role === "system").map((m: { content: string }) => m.content).join("\n")
+              expect(instructions).toContain("Write the plan only at " + JSON.stringify(file))
+              expect(instructions).not.toMatch(/generated filename|kebab-case-suffix|database-cache-plan|\.kilo[/\\]plans/i)
+              if ([3, 5, 6, 8].includes(calls)) expect(body.messages.at(-1).content).toContain(file)
               // Premature native submission, empty stop, read, empty stop, narrated draft.
               if (calls === 1) message = { tool_calls: [submit(file)] }
               if (calls === 8) {

@@ -59,7 +59,7 @@ function planParts(messages: MessageV2.WithParts[], user: MessageV2.User) {
     .flatMap((message) => message.parts)
 }
 
-export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.User, reply = "") {
+export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.User, reply = "", assigned?: string) {
   let saved: ReturnType<typeof revision>
   let submissionError: string | undefined
   for (const part of planParts(messages, user).reverse()) {
@@ -72,7 +72,9 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
     if (tool === "question" && (state.status === "error" || state.metadata.dismissed)) return
     if (tool === "write" || tool === "edit") {
       if (state.status !== "completed") return
-      saved = revision(state.metadata)
+      const write = revision(state.metadata)
+      if (assigned && write?.file !== assigned) continue
+      saved = write
       break
     }
     if (tool === "plan_exit") {
@@ -83,11 +85,12 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
   // A drafted document in chat is a different recovery stage, never write authority.
   // Ask the provider for one actual call through the already-filtered native catalog.
   const draft = !saved && /^(?:```(?:markdown|md)\s*\n|#{1,6} [^\n]+\n)/im.test(reply)
+  const location = assigned ? JSON.stringify(assigned) : "the path in the Plan File reminder"
   if (draft) return {
     key: "draft-in-chat",
     phase: "draft",
     direction: "Your Markdown is still in chat. Issue a native write now with the complete document in content " +
-      "and the requested permitted path in filePath. In verified checklists Files and Read contain only workspace paths. " +
+      `and ${location} in filePath. In verified checklists Files and Read contain only workspace paths. ` +
       "Wait for the native write receipt before submitting for review.",
   }
   const key = JSON.stringify([saved, submissionError, turnEvidence(messages, user.id).key])
@@ -97,7 +100,7 @@ export function pendingPlan(messages: MessageV2.WithParts[], user: MessageV2.Use
       "Submit the saved plan with plan_exit for user review."
     : "No authorized draft write was recorded in this planning turn. A tool call written in chat does not execute. " +
       "Use permitted reads for any missing evidence. When ready, issue a native write with the complete Markdown in content " +
-      "and the user's exact permitted path in filePath (follow the Plan File reminder if unspecified). " +
+      `and ${location} in filePath. ` +
       "After the write succeeds, call plan_exit with that same path."
   return { key, phase: saved ? "submit" : "inspect", direction: direction + " If a material decision is missing, ask the user directly." }
 }

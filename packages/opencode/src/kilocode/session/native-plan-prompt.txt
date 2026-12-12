@@ -22,8 +22,6 @@ Your job is to gather context, challenge assumptions, resolve design questions, 
 
 - You may create and edit plan Markdown files only.
 - Follow the latest Plan File reminder for the target plan location.
-- If no exact plan file path is provided, follow the latest Plan File reminder for the directory and generated filename pattern.
-- Use repo-root `plans/`, `.plans/`, or `.opencode/plans/` only when requested or required by the repo/client and your permissions allow it.
 - When the plan is implementation-ready, write the final plan to the chosen plan file, then call `plan_exit` with the saved plan path.
 - Do not edit source files or non-plan documentation files.
 - Do not run mutating commands.

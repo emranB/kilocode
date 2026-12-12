@@ -2575,6 +2575,7 @@ export const layer = Layer.effect(
           const controlledMode = agent.native && (agent.name === "code" || agent.name === "debug" || agent.name === "plan") &&
             selection.providerID === "ollama" && !session.parentID && !input.resume && !lastUser.system &&
             lastUser.format?.type !== "json_schema" ? agent.name : undefined
+          const assigned = controlledMode === "plan" ? KiloSessionPrompt.assignedPlan(agent, session, ctx) : undefined // kilocode_change
           // Schema recovery also applies to ordinary Code tasks without project checks.
           const standaloneToolRecovery = controlledMode === "code" && !configured && !GoalState.active(sessionID)
           if (controlledMode === "debug" && approvedDebugUser !== lastUser.id) {
@@ -3879,7 +3880,7 @@ export const layer = Layer.effect(
             ? yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database)) : undefined
           if (planStop && reviewParts && !reviewParts.some(part => part.type === "tool")) {
             if (awaitsModeDecision(visibleText(reviewParts))) return "break" as const
-            const pending = pendingPlan(msgs, lastUser, visibleText(reviewParts))
+            const pending = pendingPlan(msgs, lastUser, visibleText(reviewParts), assigned)
             if (!pending) return "break" as const
             const phase = lastUser.id + ":" + pending.phase
             const retries = planRetries.get(phase) ?? new Set<string>()
@@ -4301,7 +4302,7 @@ export const layer = Layer.effect(
                 debugRetries.add(stage)
                 actionRetry = needsPlan
                   ? "The current planning request still needs a reviewable plan or a user decision. Inspect the relevant evidence, then save the complete plan at " +
-                    "the user-specified permitted plan path, or " + Session.plan(session, ctx) + " when no path was specified, and call plan_exit if available. If a material decision is unresolved, ask the user directly."
+                    (assigned ? JSON.stringify(assigned) : "the location in the Plan File reminder") + ", and call plan_exit if available. If a material decision is unresolved, ask the user directly." // kilocode_change
                   : diagnosing
                     ? "The requested investigation is still open. Use a permitted diagnostic to establish the cause, then present the evidence and ask the user to confirm before making a fix."
                     : "Carry out the requested repair with native tools, then run the permitted project checks and report the result."

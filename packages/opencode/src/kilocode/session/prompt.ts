@@ -534,12 +534,38 @@ export namespace KiloSessionPrompt {
     await fs.mkdir(dir, { recursive: true })
   }
 
+  // An exact submission rule can identify a document. It never grants a write.
+  export function assignedPlan(
+    agent: { name: string; native?: boolean; permission?: Permission.Ruleset },
+    session: Pick<Session.Info, "permission">,
+    ctx: { directory: string; worktree: string },
+  ) {
+    if (!agent.native || agent.name !== "plan" || !agent.permission) return
+    const rules = agent.permission
+    const overrides = session.permission ?? []
+    const candidates = new Set<string>()
+    for (const rule of rules) {
+      const name = rule.pattern
+      if (rule.permission !== "plan_exit" || rule.action === "deny" || !name.endsWith(".md")) continue
+      if (/[<>:"|*?~\x00-\x1f]/.test(name) || path.isAbsolute(name)) continue
+      if (name.split(/[\\/]/).some(part => !part || part === "." || part === "..")) continue
+      const submit = Permission.resolve("plan_exit", name, rules, overrides)
+      if (submit.permission !== "plan_exit" || submit.pattern !== name || submit.action === "deny") continue
+      const target = path.resolve(ctx.directory, name.replaceAll("\\", "/"))
+      const relative = path.relative(ctx.worktree === "/" ? ctx.directory : ctx.worktree, target)
+      if (Permission.resolve("edit", relative, rules, overrides).action === "deny") continue
+      if (Permission.resolve("read", relative, rules, overrides).action === "deny") continue
+      candidates.add(target)
+    }
+    if (candidates.size === 1) return [...candidates][0]
+  }
+
   /**
    * Injects plan-specific reminders into the user message when using the plan agent.
    * Ensures the plan file directory exists and tells the agent where to write.
    */
   export async function insertPlanReminders(input: {
-    agent: { name: string; options?: Record<string, unknown> }
+    agent: { name: string; options?: Record<string, unknown>; native?: boolean; permission?: Permission.Ruleset }
     session: Session.Info
     userMessage: MessageV2.WithParts
     messages?: MessageV2.WithParts[]
@@ -557,25 +583,29 @@ export namespace KiloSessionPrompt {
 
     // keep bind(): inside Effect.promise the project context is lost, so Instance.current throws without it
     const ctx = Instance.bind(() => Instance.current)()
-    const plan = Session.plan(input.session, ctx)
+    const assigned = assignedPlan(input.agent, input.session, ctx)
 
     if (mode(input.agent.name) === "plan") add(`\n\n${NATIVE_PLAN_PROMPT}`)
 
     const file = input.messages ? PlanFile.latest(input.messages) : undefined
     const saved = PlanFile.resolve(file, ctx)
-    const target = saved ?? plan
+    const target = assigned ?? saved ?? Session.plan(input.session, ctx)
     const time = input.session.time.created
     const dir = path.dirname(target)
-    if (!saved || !(await Filesystem.exists(target))) await ensurePlanDir(dir)
+    if (!assigned && (!saved || !(await Filesystem.exists(target)))) await ensurePlanDir(dir)
 
-    const info = saved
-      ? `The current saved plan file is ${target}. Read and edit this file when refining the plan.`
-      : `Use any exact plan file path from user or project instructions unchanged. If only a directory is specified, create the plan there; otherwise create it in ${dir}. For generated filenames, use ${time}-<concise-kebab-case-suffix>.md, choosing the suffix from the plan details, for example ${time}-database-cache-plan.md.`
+    const info = assigned
+      ? `Write the plan only at ${JSON.stringify(assigned)} and pass that exact path to plan_exit.`
+      : saved
+        ? `The current saved plan file is ${target}. Read and edit this file when refining the plan.`
+        : `Use any exact plan file path from user or project instructions unchanged. If only a directory is specified, create the plan there; otherwise create it in ${dir}. For generated filenames, use ${time}-<concise-kebab-case-suffix>.md, choosing the suffix from the plan details, for example ${time}-database-cache-plan.md.`
     const body = [
       "## Plan File",
       info,
       "Use the chosen plan path as the main plan file. Do not write or edit other files unless the user explicitly asks and your permissions allow it.",
-      "Project/user instructions about plan location (for example plans/ or .plans/) are authorized when permissions allow them; they do not conflict with this reminder. When finalizing, call plan_exit with the path of the plan file you wrote.",
+      ...(assigned ? [] : [
+        "Project/user instructions about plan location (for example plans/ or .plans/) are authorized when permissions allow them; they do not conflict with this reminder. When finalizing, call plan_exit with the path of the plan file you wrote.",
+      ]),
       "In the visible final response, cite the saved plan path as an inline code span so the client can open it as a document. Cite other user-facing files you create the same way instead of pasting the full file into chat.",
       ...(Flag.KILO_CLIENT === "vscode"
         ? ["When the plan is ready for user review, call open_plan with the saved path before calling plan_exit."]
