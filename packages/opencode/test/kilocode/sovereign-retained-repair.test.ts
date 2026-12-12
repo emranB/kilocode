@@ -510,6 +510,13 @@ test
             project.root, identity, native, page)).toBeUndefined()
           expect(privateDraftContinuation({ ...invalid, state: { ...invalid.state, metadata: { permissionDecision: "policy-denied" } } },
             project.root, identity, native, page)).toBeUndefined()
+          const badAnchor = { ...pageInput, privateDraft: { ...identity, edits: [{ oldString: oldString + "\\n", newString: "row.textContent = caption;" }] } }
+          const missed = record(badAnchor, await run(badAnchor.privateDraft))
+          expect(missed.state.status === "completed" && missed.state.output).toContain("oldString must match one unique span")
+          const afterMiss = privateDraftContinuation(missed, project.root, identity, native, page)!
+          expect(afterMiss.instruction).toContain("Use the exact oldString")
+          expect((await asSchema(afterMiss.tools.background_process.inputSchema).validate!(badAnchor)).success).toBe(false)
+          expect(privateDraftContinuation(missed, project.root, { ...identity, candidate: "stale" }, native, page)).toBeUndefined()
           const noChange = record(noOp, await initial.tools.background_process.execute(noOp, { toolCallId: "first", messages: [] }))
           const retry = privateDraftContinuation(noChange, project.root, identity, native, page)
           expect(retry?.instruction).toContain("copied the source unchanged")
@@ -518,7 +525,7 @@ test
           expect(privateDraftContinuation(noChange, project.root, { ...identity, candidate: "stale" }, native, page)).toBeUndefined()
           expect(() => retry!.tools.background_process.execute(noOp, { toolCallId: "duplicate", messages: [] })).toThrow("changed rendering statement")
           const repaired = { ...identity, edits: [{ oldString, newString: "row.textContent = caption;" }] }
-          const result = await retry!.tools.background_process.execute({ ...pageInput, privateDraft: repaired },
+          const result = await afterMiss.tools.background_process.execute({ ...pageInput, privateDraft: repaired },
             { toolCallId: "retry", messages: [] })
           expect(result.metadata.parallel.status).toBe("passed")
           const events = (await readFile(result.metadata.parallel.receipt, "utf8")).trim().split("\n").map(line => JSON.parse(line))

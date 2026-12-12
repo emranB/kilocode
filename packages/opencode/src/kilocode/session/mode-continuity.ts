@@ -115,6 +115,9 @@ export function privateDraftContinuation(
   const identity = { branch: page.branch, file: page.file, candidate: page.candidate, checkpoint }
   const route = { action: "verify_parallel", privateDraft: identity, ...(plan && { plan }), ...(workers && { workers }) }
   const focus = page.textRepair
+  const failures = part.state.status === "completed" && part.state.metadata?.parallel?.failures
+  const anchorRejected = Array.isArray(failures) && failures.some((failure: { branch?: string; rejectedDraftAnchor?: boolean }) =>
+      failure.branch === page.branch && failure.rejectedDraftAnchor === true)
   if (part.state.status === "error") {
     const { offset } = part.state.input.privateDraft
     if (!isDeepStrictEqual(part.state.input, { ...route, privateDraft: { ...identity, offset, edits } })) return
@@ -122,7 +125,7 @@ export function privateDraftContinuation(
     const report = part.state.metadata?.parallel
     if (!focus || report?.status !== "branch-failed" || report.reused || report.directory !== path.resolve(root) ||
         report.checkpoint !== checkpoint || !Array.isArray(edits) || !edits.length ||
-        !edits.every(edit => typeof edit?.oldString === "string" && edit.oldString === edit.newString) ||
+        (!anchorRejected && !edits.every(edit => typeof edit?.oldString === "string" && edit.oldString === edit.newString)) ||
         !isDeepStrictEqual(part.state.input, { ...route, privateDraft: { ...identity, edits } })) return
   }
   const localEdit = edits && focus
@@ -149,7 +152,8 @@ export function privateDraftContinuation(
       ...verifier, inputSchema,
       execute: (args: unknown, options: Parameters<typeof execute>[1]) => execute(inputSchema.parse(args), options),
     } },
-    instruction: (focus ? (edits && part.state.status === "completed" ? "The approved edit copied the source unchanged. " : "") +
+    instruction: (focus ? (anchorRejected ? "The previous edit anchor did not match a unique span. Use the exact oldString from this checked page. " :
+      edits && part.state.status === "completed" ? "The approved edit copied the source unchanged. " : "") +
       "Replace the checked rendering statement with a different implementation. Create the surrounding elements and assign the complete field value to their text for every input. Preserve the control, its associations and its event wiring. " +
       "This candidate produced the following accessible name and parsed children for the required literal text. " +
       JSON.stringify(focus) + ". " :

@@ -18,11 +18,15 @@ export const parentAssertion = Effect.fn("Sovereign.parentAssertion")(function* 
   const { checkedSource: checked, contract, exit } = part.state.metadata
   if (!checked || checked.root !== root || checked.command !== command || !Number.isSafeInteger(exit) ||
       exit === 0 || checked.exit !== exit || typeof contract?.failure !== "string" || contract.failure !== checked.failure) return
-  if (!/\bexpected:/i.test(contract.failure) || !/\bactual:/i.test(contract.failure)) return
   const sites = contract.sites
   if (!Array.isArray(sites) || sites.length !== 1) return
   const site = sites[0]
   if (!site || typeof site.file !== "string" || typeof site.text !== "string" || !Number.isSafeInteger(site.line) || site.line < 1) return
+  const comparison = /\bexpected:/i.test(contract.failure) && /\bactual:/i.test(contract.failure)
+  // Evaluating an operand can throw before the assertion compares its values.
+  const operandFailure = /^error:\s*\S/i.test(contract.failure) && /^assert(?:\.\w+)?\s*\(/.test(site.text) &&
+    Object.hasOwn(pins, site.file) && contract.progress?.file === site.file
+  if (!comparison && !operandFailure) return
   const owners = plan.branches.filter(b => b.context.includes(site.file) && plan.plans[b.name]?.join(" ") === command)
   if (!permitted(site.file, false)) return
   const result = "Public check result: " + contract.failure + "\nRead-only assertion: " + site.file + ":" + site.line

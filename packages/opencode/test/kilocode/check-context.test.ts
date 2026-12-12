@@ -49,6 +49,20 @@ test("TAP assertion keeps multiline comparison and the outer workspace caller", 
   expect(index.fullyRepeated("impl","other")).toBe(false)
 })
 
+test("a TAP error keeps its own frame and excludes the next subtest's comparison", () => {
+  const root = process.cwd()
+  const file = pathToFileURL(path.join(root, "request.mjs")).href
+  const first = ["not ok 1 - list records", "  error: 'Unexpected end of JSON input'", "  stack: |-",
+    "    at Test (" + file + ":15:22)"]
+  const second = ["not ok 2 - add a record", "  error: |-", "    Expected values to be strictly equal:",
+    "  expected: 201", "  actual: 200", "  stack: |-", "    at Test (" + file + ":34:12)"]
+  for (const boundary of [["  ...", "# Subtest: add a record"], []]) {
+    expect(checkFault("test", [...first, ...boundary, ...second].join("\n"), root)).toMatchObject({
+      detail: "error: 'Unexpected end of JSON input'", requirement: "list records", line: 15,
+    })
+  }
+})
+
 test("TAP deep comparison quotes the actual empty collection and multiline expected value", () => {
   const file = pathToFileURL(path.resolve(process.cwd(),"check.mjs")).href
   const output = ["not ok 1 - retained values", "  error: |-", "    Values differ:",

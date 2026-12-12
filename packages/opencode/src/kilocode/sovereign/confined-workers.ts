@@ -1057,7 +1057,7 @@ export function confinedWorkers(
       const receiptHome = () => outputPath(ctx.sessionID)
       const session = ctx.sessionID
       if (resume && !prior) throw new Error("No retained worker evidence matches this session, root and policy")
-      const failures: { branch: string; model: string; diagnostic: string; command?: string; draftPath?: string }[] = []
+      const failures: { branch: string; model: string; diagnostic: string; command?: string; draftPath?: string; rejectedDraftAnchor?: boolean }[] = []
       const drafts: Draft[] = []
       const results = yield* Effect.forEach(
         branches,
@@ -1150,6 +1150,7 @@ export function confinedWorkers(
             let diagnosticCandidate = draft?.diagnosticCandidate
             let checkedBy = draft?.checkedBy
             let latestCheck = draft?.latestCheck
+            let rejectedDraftAnchor = false
             let rejectedEdit = draft?.rejectedEdit
             let rejectedStatement = draft?.rejectedStatement
             const observations = [...(draft?.observations ?? [])]
@@ -1714,8 +1715,10 @@ export function confinedWorkers(
                 diagnosticReceipt = attemptReceipt
                 diagnosticCandidate = attemptCandidate
                 diagnostic = String(error).slice(-2400)
-                if (error instanceof engine.RejectedAnchor && error instanceof Error && "rejectedEdit" in error)
+                if (error instanceof engine.RejectedAnchor && error instanceof Error && "rejectedEdit" in error) {
                   rejectedEdit = error.rejectedEdit
+                  rejectedDraftAnchor = !!manual
+                }
                 await event("attempt-failed", {
                   checkpoint, candidate: attemptCandidate, receipt: attemptReceipt,
                   branch: branch.name,
@@ -1777,6 +1780,9 @@ export function confinedWorkers(
                 throw new Error("Worker read authority changed before reporting private verification")
               const rejected = observations.findLast((row) => row.historicalCheck)?.historicalCheck
               diagnostic = [
+                ...(rejectedDraftAnchor && manual ? [
+                  `The parent edit to ${JSON.stringify(manual.file)} failed before verification. Its oldString must match one unique span of the checked private source.`,
+                ] : []),
                 describePrivateCheck("retained", latestCheck, canRead),
                 ...(rejected && rejected.snapshot !== latestCheck.snapshot
                   ? [describePrivateCheck("rejected", rejected, canRead)]
@@ -1784,7 +1790,8 @@ export function confinedWorkers(
                 "The checked source is private. Its revision and page action appear above.",
               ].join("\n")
             }
-            failures.push({ branch: branch.name, model: finalModel, diagnostic, command: latestCheck?.command, draftPath })
+            failures.push({ branch: branch.name, model: finalModel, diagnostic, command: latestCheck?.command, draftPath,
+              ...(rejectedDraftAnchor && { rejectedDraftAnchor }) })
             return undefined
           }),
         { concurrency: 2 },

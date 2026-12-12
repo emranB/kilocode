@@ -27,7 +27,11 @@ export function checkFault(check: string, output: string, root: string, checkpoi
   }
   const index = lines.findIndex(line => /^\s*(?:error:\s*\S|(?:\w*Error|Exception)(?:\s+\[[\w.-]+\])?:\s+\S|(?:locator|page)\.\w+:\s+\S)/i.test(line))
   if (index < 0) return
-  const block = lines.slice(index, index + 36)
+  const block = []
+  for (const line of lines.slice(index, index + 36)) {
+    if (/^\s*(?:\.\.\.\s*$|# Subtest:|(?:not )?ok \d+\b)/.test(line)) break
+    block.push(line)
+  }
   const detail = block[0].trim()
   let comparison = block.filter(s => /^\s*(?:expected:|actual:)/i.test(s)).slice(0, 2).map(s => s.trim())
   const diffIndex = block.findIndex(s => /^\s*\+ actual - expected\s*$/.test(s))
@@ -72,7 +76,6 @@ export function checkFault(check: string, output: string, root: string, checkpoi
   }
   let result: CheckFault | undefined
   for (const line of block.slice(1)) {
-    if (/^\s*(?:\.\.\.|# Subtest:|not ok \d+)/.test(line)) break
     const frame = line.match(/(?:^|\s|\()((?:file:\/\/\/|[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^()\n]*?):(\d+):\d+\)?\s*\{?\s*$/)
     if (!frame) continue
     let src = frame[1]
