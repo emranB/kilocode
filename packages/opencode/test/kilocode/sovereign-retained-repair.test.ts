@@ -896,6 +896,7 @@ test
             const call = (await reply.json()).choices[0].message.tool_calls[0].function
             expect(call.name).toBe("background_process")
             const correction = Schema.decodeUnknownSync(PrivateDraftRequest)(JSON.parse(call.arguments).privateDraft)
+            if (!correction.edits) throw new Error("Expected an edit of the checked private draft")
             const repair = (actor: Tool.Context, checkpoint = correction.checkpoint) =>
               confinedWorkers(actor, undefined, undefined, false, {...correction, checkpoint})
             expect((await Effect.runPromiseExit(repair(parent, "old checkpoint")))._tag).toBe("Failure")

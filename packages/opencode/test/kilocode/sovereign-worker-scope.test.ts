@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
-import { validateWorkerPlan, workerFile, workerModel, type WorkerPlan } from "@/kilocode/sovereign/worker-scope"
+import { Schema } from "effect"
+import type { MessageV2 } from "@/session/message-v2"
+import { PrivateDraftRequest, validateWorkerPlan, workerFile, workerModel, type WorkerPlan } from "@/kilocode/sovereign/worker-scope"
 
 const plan: WorkerPlan = {
   branches: ["api", "ui"].map((name) => ({
@@ -36,4 +38,28 @@ test("parent tier is the default and explicit model selections remain within the
   for (const input of [{ model: "other" }, { model: "installed-only" }, { model: "low", tier: "higher" as const }])
     expect(() => select(input)).toThrow()
   expect(() => workerModel({ tier: "higher" }, "high", allow, "high")).toThrow()
+})
+
+test("the native tool rejects a mixed private page and edit before it can request approval", async () => {
+  const saved = process.env.SOVEREIGN_SAVED_DRAFT_MESSAGES
+  let mixed = {
+    branch: "ui", file: "ui.js", candidate: "a".repeat(64), checkpoint: "b".repeat(64),
+    offset: 257, edits: [{ oldString: "old", newString: "new" }],
+  }
+  if (saved) {
+    const history: MessageV2.WithParts[] = await Bun.file(saved).json()
+    const call = history.at(-1)?.parts.find(part => part.type === "tool" && part.tool === "background_process")
+    if (call?.type !== "tool" || call.state.status !== "error") throw new Error("Expected a rejected private edit")
+    expect(call.state.metadata?.parallel?.status).toBe("authorizing")
+    expect(call.state.error).toContain("rejected permission")
+    mixed = call.state.input.privateDraft
+  }
+  const { offset, edits, ...target } = mixed
+  expect(Number.isSafeInteger(offset)).toBe(true)
+  expect(edits.length).toBeGreaterThan(0)
+  const decode = Schema.decodeUnknownSync(PrivateDraftRequest)
+  expect(() => decode(mixed)).toThrow()
+  for (const request of [target, { ...target, offset }, { ...target, edits }]) {
+    expect(decode(request)).toEqual(request)
+  }
 })

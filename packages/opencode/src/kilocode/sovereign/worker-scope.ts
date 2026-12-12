@@ -125,14 +125,21 @@ export function workerModel(
   }
 }
 
-export const PrivateDraftRequest = Schema.Struct({
+const draftTarget = {
   branch: Schema.String,
   file: Schema.String,
   candidate: Schema.optional(Schema.String),
   checkpoint: Schema.optional(Schema.String),
-  offset: Schema.optional(Schema.Int),
-  edits: Schema.optional(Schema.Array(Schema.Struct({ oldString: Schema.String, newString: Schema.String }))),
-})
+}
+export const PrivateDraftRequest = Schema.Union([
+  Schema.Struct({ ...draftTarget, offset: Schema.optional(Schema.Int), edits: Schema.optionalKey(Schema.Never) })
+    .annotate({ description: "Read a checked private page at the optional offset." }),
+  Schema.Struct({
+    ...draftTarget,
+    edits: Schema.Array(Schema.Struct({ oldString: Schema.String, newString: Schema.String })),
+    offset: Schema.optionalKey(Schema.Never),
+  }).annotate({ description: "Apply exact replacements to the checked private file. Omit the page offset." }),
+])
 export type PrivateDraftRequest = Schema.Schema.Type<typeof PrivateDraftRequest>
 
 export function privateBatchStatus(report: {
