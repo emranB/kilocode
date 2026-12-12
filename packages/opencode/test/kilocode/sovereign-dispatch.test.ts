@@ -351,7 +351,8 @@ if (!sovereign) {
     { scenario: "edit correction accepted", count: 3, reason: "Checklist blocked" },
     { scenario: "edit correction missing target", count: 3, reason: "filePath" },
     { scenario: "edit correction outside scope", count: 3, reason: "outside the current approved checklist item" },
-    { scenario: "missing startLine after syntax rejection", count: 4, reason: "Checklist blocked" },
+    { scenario: "missing startLine after syntax rejection", count: 4, reason: "Checklist blocked", endLine: 5 },
+    { scenario: "missing startLine with end past EOF after syntax rejection", count: 4, reason: "Checklist blocked", endLine: 6 },
     { scenario: "scoped proposal with selector", count: 4, reason: "endLine" },
     { scenario: "selector write unchanged", count: 4, reason: "checked write did not change" },
     { scenario: "missing selectors across tools", count: 4, reason: "Checklist blocked" },
@@ -416,7 +417,7 @@ if (!sovereign) {
     { scenario: "anchor range denied", count: 4, reason: "denied" },
   ])(
     "approved Code checklist replay: $scenario",
-    async ({ scenario, count, reason, line }) => {
+    async ({ scenario, count, reason, line, endLine }) => {
       const handoff = scenario === "first handoff asks for exact modifications"
       const correction = scenario.startsWith("edit correction")
       const anchor = scenario.startsWith("anchor ")
@@ -436,7 +437,7 @@ if (!sovereign) {
       const replaceAll = scenario.startsWith("replaceAll ")
       const objective = scenario === "current objective after reads and duplicate draft"
       const unchanged = scenario === "selector write unchanged"
-      const omitted = scenario === "missing startLine after syntax rejection"
+      const omitted = endLine !== undefined
       const malformed = scenario === "scoped proposal with selector"
       const selector = scenario === "missing selectors across tools" || unchanged || omitted || malformed || !!line
       const additive = scenario.startsWith("additive edit ")
@@ -600,7 +601,7 @@ if (!sovereign) {
               const proposal = n === 4
                 ? { name: "propose_file", arguments: { ...(malformed && { endLine: 5 }),
                     content: unchanged ? files[file] : files[file] + "// model-supplied correction\n" } }
-                : { name: n === 2 ? "edit" : "edit_lines", arguments: { ...target, ...(omitted && { endLine: 5 }), newString: unchanged ? "export default 42" : selectorFixture.newString } }
+                : { name: n === 2 ? "edit" : "edit_lines", arguments: { ...target, ...(omitted && { endLine }), newString: unchanged ? "export default 42" : selectorFixture.newString } }
               return { tool_calls: [{ function: proposal }] }
             }
             if (scoped) {

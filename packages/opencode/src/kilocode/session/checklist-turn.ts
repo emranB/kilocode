@@ -159,10 +159,12 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
     const line = call.tool === "edit_lines" && lineEditInputError(input)
     const rejectedRange = line ? error === new InvalidArgumentsError({ tool: call.tool, detail: line }).message :
       call.tool === "edit" && metadata?.checklistRejection === "arguments" && ("startLine" in input || "endLine" in input)
+    // The full-file proposal discards both selectors. A positive endpoint past EOF
+    // cannot identify a line to edit, but does not invalidate the complete read.
     if (small && rejectedRange && typeof input.newString === "string" &&
         (input.startLine === undefined || input.endLine === undefined) &&
         Object.keys(input).every(key => ["filePath", "startLine", "endLine", "newString"].includes(key)) &&
-        [input.startLine, input.endLine].every(n => n === undefined || (Number.isSafeInteger(n) && n >= page.start && n <= page.end)))
+        [input.startLine, input.endLine].every(n => n === undefined || (Number.isSafeInteger(n) && n >= 1)))
       return { ...proposal, kind: "selector" as const, tool: "write", file, page }
     if (call.tool === "edit_lines") return
     const fields = [...new Set<string>(metadata?.checklistFields ?? [])]
