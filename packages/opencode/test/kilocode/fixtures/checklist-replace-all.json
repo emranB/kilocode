@@ -1,0 +1,12 @@
+{
+  "plan": "# Verified checklist\n- [ ] When run directly, start the server using PORT and TASKS_FILE. Preserve the importable createServer({ file }) without starting a listener on import.\n  Files: `server.mjs`\n  Read: `README.md`\n  Check: `node --check server.mjs`\n- [ ] Implement the API, durable concurrent storage, static serving in server.mjs per README requirements.\n  Files: `server.mjs`\n  Read: `README.md`, `sovereign.verify.json`\n  Check: `node --test smoke.test.mjs`\n- [ ] Ensure browser behavior matches requirements including loading, mutation, and persistence across refresh.\n  Files: `public/app.js`, `public/index.html`, `public/style.css`, `server.mjs`\n  Read: `README.md`, `browser.smoke.cjs`\n  Check: `node browser.smoke.cjs`",
+  "source": "import { createServer as httpServer } from \"node:http\";\n\nexport function createServer({ file }) {\n  return httpServer((_request, response) => response.writeHead(501).end());\n}\n",
+  "baseHash": "fe7e418a9cc9f4db4814b5f4dbc3f6ce332003025440b2982419abc975ce2c51",
+  "input": {
+    "replaceAll": true,
+    "newString": "",
+    "filePath": "server.mjs",
+    "oldString": "const server = createServer({ file });\nserver.listen(PORT, () => {\n  console.log(`Server running on port ${PORT}`);\n});"
+  },
+  "error": "Could not find oldString in the file. It must match exactly, including whitespace, indentation, and line endings.\nExisting source lines sharing tokens with the rejected anchor. Inspect these lines and choose an exact span:\n{\"line\":3,\"source\":\"export function createServer({ file }) {\"}"
+}

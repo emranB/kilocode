@@ -186,7 +186,7 @@ function correction(retry: Rejection) {
       `${retry.error}\nAuthorized read ${retry.page.receipt}, lines ${retry.page.start}-${retry.page.end}, SHA-256 ${retry.page.sourceHash}. ` +
       "Choose the inclusive startLine and endLine for the intended change from that page. Submit one checked line edit " +
       "(edit_lines on the native interface) with filePath, startLine, endLine and your own newString. " +
-      "Alternatively submit edit with a different unique exact oldString copied from that page. Use the same filePath."
+      "Alternatively submit edit with a different unique exact oldString copied from that page. Use the same filePath and omit replaceAll."
   const page = retry.page
   const observation = page && `Authorized read ${page.receipt} of ${JSON.stringify(retry.file)}, lines ${page.start}-${page.end}, SHA-256 ${page.sourceHash}.\n` +
     (page.complete && page.text.length <= 4096 && page.end <= 80
@@ -383,6 +383,8 @@ export const run = Effect.fnUntraced(function* (input: {
             if (typeof filePath !== "string" || path.resolve(state.root, filePath) !== retry.file)
               throw new Error("The correction must target the file from the rejected edit.")
           }
+          if (proposal.replaceAll === true)
+            throw new Error("A checklist correction cannot use global replacement. Choose one exact span or checked line range.")
           if (retry.kind === "draft") {
             if (proposal.restoreChecked !== undefined ||
                 (proposal.expectedSourceHash !== undefined && proposal.expectedSourceHash !== retry.base))
@@ -390,10 +392,13 @@ export const run = Effect.fnUntraced(function* (input: {
             return execute({ ...proposal, expectedSourceHash: retry.base }, options)
           }
           if (retry.kind === "anchor") {
-            const { oldString, replaceAll } = proposal
+            const { oldString } = proposal
             if (oldString !== undefined && (typeof oldString !== "string" || !oldString || oldString === retry.anchor ||
-                replaceAll || !retry.page.text.includes(oldString.replaceAll("\r\n", "\n"))))
+                !retry.page.text.includes(oldString.replaceAll("\r\n", "\n"))))
               throw new Error("Choose a different exact anchor from the authorized read or submit a checked line edit.")
+            if (proposal.expectedSourceHash !== undefined && proposal.expectedSourceHash !== retry.page.sourceHash)
+              throw new Error("The correction must use the source revision from the authorized read.")
+            return execute({ ...proposal, expectedSourceHash: retry.page.sourceHash }, options)
           }
           return execute(args, options)
         },

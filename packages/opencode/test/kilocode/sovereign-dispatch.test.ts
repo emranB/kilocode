@@ -9,11 +9,13 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { Instance } from "@/kilocode/instance"
 import syntaxFixture from "./fixtures/checklist-syntax.json"
+import anchorFixture from "./fixtures/checklist-replace-all.json"
 import fieldFixture from "./fixtures/checklist-fields.json"
 import * as Checklist from "@/kilocode/sovereign/checklist"
 import { PlanFollowup } from "@/kilocode/plan-followup"
 import { Permission } from "@/permission"
 import { ToolRegistry } from "@/tool/registry"
+import type { MessageV2 } from "@/session/message-v2"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { TestInstance, tmpdir } from "../fixture/fixture"
 import { Server } from "@/server/server"
@@ -257,6 +259,8 @@ if (!sovereign) {
     { scenario: "syntax denied", count: 3, reason: "failed" },
     { scenario: "syntax stale write", count: 3, reason: "expectedSourceHash does not match" },
     { scenario: "syntax different file", count: 3, reason: "must target the file" },
+    { scenario: "replaceAll checked lines", count: 3, reason: "Outstanding public check: node --check server.mjs" },
+    { scenario: "replaceAll global correction", count: 3, reason: "global replacement" },
     { scenario: "unobserved anchor", count: 1, reason: "Could not find oldString" },
     { scenario: "anchor ambiguous", count: 4, reason: "Checklist blocked" },
     { scenario: "anchor range accepted", count: 3, reason: "Checklist blocked" },
@@ -274,15 +278,16 @@ if (!sovereign) {
       const direct = scenario === "anchor range accepted"
       const syntax = scenario.startsWith("syntax ")
       const fields = scenario === "missing fields then checked lines"
-      const recorded = syntax || fields
+      const replaceAll = scenario.startsWith("replaceAll ")
+      const recorded = syntax || fields || replaceAll
       const saved = fields ? fieldFixture : syntaxFixture
-      const accepted = fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
+      const accepted = scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
       const model = handoff || correction || anchor || recorded ? "nemotron-nano:9b-v2-q4_K_M" : small
-      const plan = recorded ? saved.plan :
+      const plan = replaceAll ? anchorFixture.plan : recorded ? saved.plan :
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
         "\n- [ ] Inspect the display\n  Files: `display.js`\n  Check: `node check.js`"
       const items = Checklist.parseChecklist(plan, process.cwd(), "plan.md")
-      const current = recorded ? 1 : 0
+      const current = syntax || fields ? 1 : 0
       const item = items[current]
       const file = item.files[0]
       const manifest = recorded ? syntaxFixture.manifest : JSON.stringify({ success: { test: item.check } })
@@ -307,7 +312,7 @@ if (!sovereign) {
       const files = {
         "plan.md": plan,
         "sovereign.verify.json": manifest,
-        [file]: recorded ? saved.source : "export default 0",
+        [file]: replaceAll ? anchorFixture.source : recorded ? saved.source : "export default 0",
         [item.read[0]]: recorded ? syntaxFixture.reference : "Export one." + (handoff ? "\nDetail.".repeat(39) + "\nBeyond first page." : ""),
       }
       await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(box.path, file), text)))
@@ -363,7 +368,16 @@ if (!sovereign) {
           if (scenario === "syntax stale write" && n === 3) await writeFile(path.join(box.path, file), saved.source + "// newer\n")
           const message = () => {
             if (n === 1 && handoff) return { content: "Could you provide the exact modifications needed?" }
-            if ((n === 1 && scenario !== "unobserved anchor") || (n === 3 && scenario === "repeated read")) return read(item.files[0])
+            if ((n === 1 && scenario !== "unobserved anchor") || (n === 3 && scenario === "repeated read")) return read(replaceAll ? path.join(box.path, file) : file)
+            if (replaceAll) {
+              const filePath = path.join(box.path, file)
+              const proposal = n === 2
+                ? { name: "edit", arguments: { ...anchorFixture.input, filePath } }
+                : accepted
+                  ? { name: "edit_lines", arguments: { filePath, startLine: 4, endLine: 4, newString: "  return httpServer();" } }
+                  : { name: "edit", arguments: { filePath, oldString: "httpServer", newString: "serve", replaceAll: true } }
+              return { tool_calls: [{ function: proposal }] }
+            }
             if (fields) {
               const proposal = n === 4
                 ? { name: "edit_lines", arguments: { filePath: file, startLine: 16, endLine: 16, newString: "      response.end('[]');" } }
@@ -423,7 +437,7 @@ if (!sovereign) {
           agent: "code",
           messageID,
           parts: [
-            handoff ? { type: "text", synthetic: true, text: Checklist.instruction(item) }
+            handoff || replaceAll ? { type: "text", synthetic: true, text: Checklist.instruction(item) }
               : { type: "text", text: "Continue checklist" },
           ],
         })
@@ -441,7 +455,7 @@ if (!sovereign) {
           expect(await Bun.file(path.join(box.path, file)).text()).toBe(expected)
           await request("/question/" + question.id + "/reply", { answers: [[answer]] })
         }
-        if (anchor || syntax || scenario === "unobserved anchor") await authorize()
+        if (replaceAll || anchor || syntax || scenario === "unobserved anchor") await authorize()
         if (syntax && scenario !== "syntax different file") await authorize()
         if (scenario === "anchor range denied") await authorize("Deny")
         if ((accepted && !syntax) || scenario === "anchor stale read") await authorize()
@@ -452,6 +466,7 @@ if (!sovereign) {
             expect(diff.metadata.observedRange).toMatchObject({ startLine: 16, endLine: 16, oldString: "      // Read and return tasks array" })
             expect(diff.metadata.diff).toMatch(/^\+ +response\.end\('\[\]'\);$/m)
           }
+          if (replaceAll) expect(diff.metadata.observedRange).toMatchObject({ startLine: 4, endLine: 4 })
           if (direct) expect(diff.metadata.observedRange).toMatchObject({ startLine: 1, endLine: 1, oldString: files[file] })
           expect(diff.metadata.expectedSourceHash).toBe(sha(files[file]))
           expect(await Bun.file(path.join(box.path, file)).text()).toBe(files[file])
@@ -525,6 +540,28 @@ if (!sovereign) {
           const expected = accepted ? saved.source.replace("handleTasks(request, response);", "response.end('[]');") :
             scenario === "syntax stale write" ? saved.source + "// newer\n" : saved.source
           expect(await Bun.file(path.join(box.path, file)).text()).toBe(expected)
+          return
+        }
+        if (replaceAll) {
+          const messages = await Server.Default().app.request("/session/" + id + "/message", { headers: { "x-kilo-directory": box.path } })
+          const parts = (await messages.json() as MessageV2.WithParts[]).flatMap(row => row.parts)
+          const target = path.join(box.path, file)
+          const read = parts.find(p => p.type === "tool" && p.tool === "read" && p.state.input.filePath === target)
+          const failed = parts.find(p => p.type === "tool" && p.tool === "edit" && p.state.status === "error")
+          expect(read?.id).toBeDefined()
+          expect(failed).toMatchObject({ state: { input: { ...anchorFixture.input, filePath: target }, error: anchorFixture.error,
+            metadata: { missingAnchorRead: read!.id } } })
+          const prompt = calls[2].at(-1)?.content
+          expect(prompt).toContain("Authorized read " + read!.id + ", lines 1-5, SHA-256 " + anchorFixture.baseHash)
+          expect(prompt).toContain(anchorFixture.error)
+          expect(catalogs[2].sort()).toEqual(["edit", "edit_lines"])
+          expect(await Bun.file(target).text()).toBe(accepted
+            ? anchorFixture.source.replace("httpServer((_request, response) => response.writeHead(501).end())", "httpServer()")
+            : anchorFixture.source)
+          const state = await Checklist.load(id)
+          expect(state?.reason).toContain(reason)
+          expect(state?.items.map(i => i.status)).toEqual(["current", "planned", "planned"])
+          expect(state?.items[0].receipt).toBeUndefined()
           return
         }
         if (anchor) {

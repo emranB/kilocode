@@ -268,7 +268,9 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
         // The checked revision matched the bound bytes before replacement was attempted.
         const ambiguous = ctx.extra?.checklist === true && !spec && id === "edit" && error instanceof Error &&
           error.message.startsWith("Found multiple matches for oldString.")
-        const read = (missing || ambiguous) && scope && !params.replaceAll && page?.receipt
+        // A failed global match can identify a checked page for checklist recovery.
+        // The correction still goes through the single-edit and approval gates.
+        const read = (missing || ambiguous) && scope && (ctx.extra?.checklist === true || !params.replaceAll) && page?.receipt
         if (stale || selector || read) {
           const hash = stale && (revision ?? sourceDigest(bytes))
           const crlf = !!hash && uniformCRLF(before)
