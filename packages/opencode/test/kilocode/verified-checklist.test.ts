@@ -117,7 +117,10 @@ test("only the current item's exact receipt advances the saved checklist", async
   expect(state.items[0].attempt?.checked?.snapshot).toBe(tree)
   const tool = row.parts[1]
   if (tool.type !== "tool" || tool.state.status !== "completed") throw new Error("Missing completed command")
-  for (const invalid of [{ timedOut: true }, { reused: true }, { permissionDecision: "rule-denied" },
+  // A display-only diagnosis cannot substitute for the retained bytes.
+  const timeout = { exit: 124, timedOut: true, publicObservation: sha("observation"),
+    contract: { failure: "Error: missing", sites: [{ file: "check.cjs", line: 1 }] } }
+  for (const invalid of [timeout, { ...timeout, exit: 0 }, { timedOut: true }, { reused: true }, { permissionDecision: "rule-denied" },
     { byteLength: -1 }, { outputPath: path.join(box.path, "check.cjs") }]) {
     const other = { ...tool, state: { ...tool.state, metadata: { ...tool.state.metadata, ...invalid } } }
     expect(await Checklist.verify(state, { ...row, parts: [row.parts[0], other, row.parts[2]] }, tree)).toBeUndefined()

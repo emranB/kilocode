@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { Effect } from "effect"
@@ -23,7 +24,7 @@ const it = testEffect(AppNodeBuilder.build(LayerNode.group([Session.node, Sessio
 const sha = (text: string) => createHash("sha256").update(text).digest("hex")
 const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 
-for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale"] as const) {
+for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale", "timeout", "timeout-repeat"] as const) {
   it.instance("failed public check continues the current item: " + outcome, Effect.gen(function* () {
     yield* seedProject
     const sessions = yield* Session.Service
@@ -35,8 +36,20 @@ for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale"]
       model: { providerID: model.providerID, modelID: model.id }, time: { created: Date.now() } })
     const file = "entry.mjs"
     const runtime = outcome === "runtime"
-    const command = runtime ? "node " + file : "node --check " + file
-    const item = { title: "Repair the module", files: runtime ? ["other.mjs", file] : [file], read: [], check: command }
+    const deadline = outcome === "timeout" || outcome === "timeout-repeat"
+    const repeat = outcome === "repeat" || outcome === "timeout-repeat"
+    const driver = "consumer.mjs"
+    const doc = "Keep the exported openMeter() factory. Its caller starts the meter."
+    const consumer = [
+      'import { openMeter } from "./entry.mjs"',
+      'import { test } from "node:test"',
+      'test("meter can start", () => {',
+      '  const meter = openMeter()',
+      '  meter.start()',
+      '})',
+    ].join("\n")
+    const command = deadline ? "node " + driver : runtime ? "node " + file : "node --check " + file
+    const item = { title: "Repair the module", files: runtime ? ["other.mjs", file] : [file], read: deadline ? ["README.md", driver] : [], check: command }
     const prior = { sessionID, messageID: MessageID.ascending(), partID: PartID.ascending(), command: "node check.cjs",
       call: "prior", turn: "old", exit: 0, sha256: sha("passed"), snapshot: "older", workdir: root, outputPath: "old", outputBytes: 6 }
     const state: Checklist.Checklist = { root, session: sessionID, owner: sessionID, turn: user.id, status: "running",
@@ -45,8 +58,8 @@ for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale"]
         { ...item, status: "current" }, { ...item, title: "Next task", status: "planned" }] }
     yield* Effect.promise(() => Checklist.save(state))
     const retries = new Set<string>()
-    const broken = runtime ? "throw Error('unavailable')\n" : "\n".repeat(34) + "const value = Number(//missing argument)\nif (value) console.log(value)\n"
-    const fixed = runtime ? "export const value = 42\n" : broken.replace("//missing argument", "42")
+    const broken = deadline ? "export function openMeter() { setInterval(() => {}, 1000) }\n" : runtime ? "throw Error('unavailable')\n" : "\n".repeat(34) + "const value = Number(//missing argument)\nif (value) console.log(value)\n"
+    const fixed = deadline ? "export function openMeter() { return { start() {} } }\n" : runtime ? "export const value = 42\n" : broken.replace("//missing argument", "42")
     const target = path.join(root, file)
     yield* Effect.promise(() => Bun.write(target, broken))
     const assistant = () => sessions.updateMessage({ id: MessageID.ascending(), sessionID, parentID: user.id,
@@ -56,9 +69,20 @@ for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale"]
     const tool = (id: MessageID, name: string, input: Record<string, unknown>, metadata: Record<string, unknown>, output = "") =>
       sessions.updatePart({ ...part(id), type: "tool", tool: name, callID: crypto.randomUUID(),
         state: { status: "completed", input, metadata, output, title: name, time: { start: 1, end: 2 } } })
+    const history: MessageV2.WithParts[] = [{ info: user, parts: [] }]
+    if (deadline) {
+      for (const [name, text] of [["README.md", doc], [driver, consumer]]) {
+        const filePath = path.join(root, name)
+        yield* Effect.promise(() => Bun.write(filePath, text))
+        const read = yield* assistant()
+        yield* tool(read.id, "read", { filePath }, { display: { type: "file", path: filePath, sourceHash: sha(text),
+          lineStart: 1, lineEnd: text.split("\n").length, text } }, text)
+        history.push(yield* MessageV2.get({ sessionID, messageID: read.id }))
+      }
+    }
     const first = yield* assistant()
     yield* tool(first.id, "edit", { filePath: target }, { filepath: target, committedWrite: { after: sha(broken) } })
-    const history: MessageV2.WithParts[] = [{ info: user, parts: [] }, yield* MessageV2.get({ sessionID, messageID: first.id })]
+    history.push(yield* MessageV2.get({ sessionID, messageID: first.id }))
     const placeholder = { inputSchema: jsonSchema({ type: "object" }) }
     const tools = { read: placeholder, edit: placeholder, bash: placeholder }
     const snapshot = () => Effect.promise(async () => sha(await Bun.file(target).text()))
@@ -75,18 +99,20 @@ for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale"]
     const check = Effect.fnUntraced(function* () {
       const msg = yield* assistant()
       const tree = yield* snapshot()
-      const result = Bun.spawnSync(command.split(" "), { cwd: root })
-      const output = result.stderr.toString()
-      const artifact = yield* Effect.promise(async () => {
-        const { handle, file } = await createOutput(sessionID)
-        await using stream = handle
-        await stream.writeFile(output)
-        return file
-      })
-      const contract = yield* Effect.promise(() => checkContract(command, output, root, async () => Bun.file(target).text()))
+      const artifact = yield* Effect.promise(() => createOutput(sessionID))
+      const result = spawnSync("node", command.split(" ").slice(1), { cwd: root,
+        stdio: ["ignore", artifact.handle.fd, artifact.handle.fd],
+        ...(deadline && { timeout: 800, killSignal: "SIGKILL" as const,
+          env: { ...process.env, NODE_OPTIONS: "--test-reporter=tap" } }) })
+      yield* Effect.promise(() => artifact.handle.close())
+      const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+      const exit = timedOut ? 124 : result.status
+      const output = yield* Effect.promise(() => Bun.file(artifact.file).text())
+      const contract = yield* Effect.promise(() => checkContract(command, output, root, async file => Bun.file(path.join(root, file)).text()))
       yield* sessions.updatePart({ ...part(msg.id), type: "step-start", snapshot: tree })
-      yield* tool(msg.id, "bash", { command, workdir: root }, { exit: result.exitCode, output, contract,
-        byteLength: Buffer.byteLength(output), outputPath: artifact }, output)
+      yield* tool(msg.id, "bash", { command, workdir: root }, { exit, output, contract,
+        ...(timedOut && { timedOut: true, timeoutMs: 800, publicObservation: sha(output) }),
+        byteLength: Buffer.byteLength(output), outputPath: artifact.file }, output)
       yield* sessions.updatePart({ ...part(msg.id), type: "step-finish", reason: "tool-calls", cost: 0, tokens, snapshot: tree })
       return yield* step(msg, input => Effect.sync(() => {
         if (!runtime || history.length > 2) expect(input.localBuild?.input).toEqual({ command, workdir: root })
@@ -95,12 +121,12 @@ for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale"]
     })
     expect(yield* check()).toBe("retry")
     const current = (yield* Effect.promise(() => Checklist.load(sessionID)))!
-    expect(current.items[1].attempt).toMatchObject({ exit: 1, checked: { snapshot: sha(broken) } })
+    expect(current.items[1].attempt).toMatchObject({ exit: deadline ? 124 : 1, checked: { snapshot: sha(broken) } })
     expect(current.items[1].receipt).toBeUndefined()
     expect(current.items[0].receipt).toEqual(prior)
     if (outcome === "stale") yield* Effect.promise(() => Bun.write(target, fixed))
     const read = yield* assistant()
-    const offset = runtime ? 1 : 26
+    const offset = runtime || deadline ? 1 : 26
     const rows = broken.trimEnd().split("\n").slice(offset - 1)
     yield* tool(read.id, "read", { filePath: target, offset, limit: 40 }, { display: {
       type: "file", path: target, sourceHash: sha(broken), lineStart: offset, lineEnd: offset + rows.length - 1, text: rows.join("\n"),
@@ -123,9 +149,10 @@ for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale"]
     }
     const result = yield* step(repair, input => Effect.sync(() => {
       const prompt = String(input.messages.at(-1)?.content)
-      for (const value of [command, ...(runtime ? ["Error: unavailable"] : ["Unexpected token 'if'", "^^"]), sha(broken), prior.command, prior.snapshot, "edit_lines"])
+      for (const value of [command, ...(deadline ? ["Cannot read properties of undefined (reading 'start')", doc,
+        driver + ":4   const meter = openMeter()", driver + ":5   meter.start()"] : runtime ? ["Error: unavailable"] : ["Unexpected token 'if'", "^^"]), sha(broken), prior.command, prior.snapshot, "edit_lines"])
         expect(prompt).toContain(value)
-      expect(prompt).toContain(runtime ? "1 | throw Error" : "35 | const value = Number(//missing argument)")
+      expect(prompt).toContain(deadline ? "1 | export function openMeter" : runtime ? "1 | throw Error" : "35 | const value = Number(//missing argument)")
       expect(input.tools).toBe(tools)
       return "continue" as const
     }))
@@ -133,17 +160,18 @@ for (const outcome of ["pass", "runtime", "repeat", "decision", "stop", "stale"]
       expect(result).toBe(outcome === "stop" ? "interrupted" : "error")
     } else {
       expect(result).toBe("retry")
-      yield* Effect.promise(() => Bun.write(target, outcome === "repeat" ? broken + "// unrelated\n" : fixed))
-      expect(yield* check()).toBe(outcome === "pass" || runtime ? "done" : "error")
+      yield* Effect.promise(() => Bun.write(target, repeat ? broken + "// unrelated\n" : fixed))
+      expect(yield* check()).toBe(outcome === "pass" || runtime || outcome === "timeout" ? "done" : "error")
     }
     const end = (yield* Effect.promise(() => Checklist.load(sessionID)))!
-    if (outcome === "pass" || runtime) {
+    expect(end.items[0].receipt).toEqual(prior)
+    if (outcome === "pass" || runtime || outcome === "timeout") {
       expect(end.items[1].receipt).toMatchObject({ exit: 0, snapshot: sha(fixed) })
       expect(end.items[0].status).toBe("current")
     } else {
       expect(end.status).toBe("blocked")
       expect(end.items[1].receipt).toBeUndefined()
-      expect(end.reason).toContain({ stop: "interrupted", decision: "decision", repeat: "repeated evidence" }[outcome])
+      expect(end.reason).toContain({ stop: "interrupted", decision: "decision", repeat: "repeated evidence", "timeout-repeat": "repeated evidence" }[outcome])
     }
   }))
 }

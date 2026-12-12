@@ -224,13 +224,15 @@ function failedCheck(prior: MessageV2.WithParts[], item: Checklist.Checklist["it
   const index = prior.findIndex(row => row.parts.some(p => p.id === attempt.part))
   const call = prior[index]?.parts.find(p => p.id === attempt.part)
   if (call?.type !== "tool" || call.tool !== "bash" || call.state.status !== "completed") return
-  const sites: { file: string; line: number }[] = call.state.metadata.contract?.sites ?? []
+  const contract = call.state.metadata.contract
+  const sites: { file: string; line: number }[] = contract?.sites ?? []
   const site = sites.find(s => item.files.includes(s.file) && Number.isSafeInteger(s.line) && s.line > 0)
   const edit = prior.slice(0, index).flatMap(row => row.parts).findLast(p =>
     p.type === "tool" && p.state.status === "completed" && p.state.metadata.committedWrite &&
     Checklist.allowed(item, p.tool, p.state.input, root))
   const file = site?.file ?? (edit?.type === "tool" ? path.relative(root, path.resolve(root, edit.state.input.filePath)) : item.files[0])
-  return { ...attempt.checked, exit: attempt.exit, call: call.callID, index, file, offset: Math.max(1, (site?.line ?? 1) - 10),
+  return { ...attempt.checked, exit: attempt.exit, call: call.callID, index, file, sites,
+    requirement: contract?.requirement, detail: contract?.failure, offset: Math.max(1, (site?.line ?? 1) - 10),
     output: typeof call.state.metadata.output === "string" ? call.state.metadata.output : call.state.output }
 }
 
@@ -308,7 +310,9 @@ export const run = Effect.fnUntraced(function* (input: {
         if (awaitsModeDecision(visibleText(row.parts))) return yield* finish("Checklist paused for a decision.", "error")
         const earlier = prior.filter(row => row.parts.some(p =>
           p.type === "tool" && p.tool === "bash" && p.state.status === "completed" && p.state.input.command === item.check))
-        if (failure && (failure.snapshot === snapshot || failure.sha256 === attempt.checked.sha256))
+        const diagnostic = attempt.checked.diagnostic
+        if (failure && (failure.snapshot === snapshot || failure.sha256 === attempt.checked.sha256 ||
+            (diagnostic && failure.diagnostic === diagnostic)))
           return yield* finish("Checklist blocked. The public check repeated evidence: " + item.check, "error")
         if (earlier.length >= 2)
           return yield* finish("Checklist blocked. The public check reached its repair limit: " + item.check, "error")
@@ -364,10 +368,21 @@ export const run = Effect.fnUntraced(function* (input: {
     const page = observedPage(input.prior, state.root, path.resolve(state.root, failure.file))
     const passes = state.items.flatMap(i => i.receipt ? [{ title: i.title, command: i.check, snapshot: i.receipt.snapshot,
       part: i.receipt.partID }] : [])
+    const references = item.read.flatMap(file => {
+      const ref = observedPage(input.prior, state.root, path.resolve(state.root, file))
+      if (!ref) return []
+      const lines = ref.text.split("\n")
+      const site = failure.sites.find(s => s.file === file && s.line >= ref.start && s.line <= ref.end)
+      const index = site ? site.line - ref.start : lines.findIndex(line => failure.requirement && line.includes(failure.requirement))
+      const start = Math.max(0, index - 3)
+      return lines.slice(start, start + 8).map((line, i) => `${file}:${ref.start + start + i} ${line.slice(0, 320)}`)
+    })
     const output = failure.output
     directions.push([
       `Public check ${item.check} exited with ${failure.exit} at checkpoint ${failure.snapshot} (call ${failure.call}, output SHA-256 ${failure.sha256}).`,
       output.length > 8192 ? output.slice(0, 4096) + "\n[…]\n" + output.slice(-4096) : output,
+      failure.detail && "Checked failure: " + failure.detail,
+      references.length && "Preserve the public contract from the approved reads:\n" + references.join("\n").slice(0, 4096),
       "Historical passing checks (preserve their behavior): " + JSON.stringify(passes),
       page && `Current source ${failure.file}, SHA-256 ${page.sourceHash}, authorized read ${page.receipt}, lines ${page.start}-${page.end}.`,
       page && page.text.length <= 4096 && page.text.split("\n").map((line, i) => `${page.start + i} | ${line}`).join("\n"),

@@ -3,9 +3,11 @@ import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { Global } from "@opencode-ai/core/global"
+import { MAX_BYTES } from "@/tool/truncate"
 import type { MessageV2 } from "@/session/message-v2"
 import { relative, protectedName } from "./filesystem"
 import { outputRoot } from "./output"
+import { checkFault } from "./check-context"
 import { workerCommands } from "./worker-turn"
 
 export type Item = { title: string; files: string[]; read: string[]; check: string }
@@ -133,7 +135,10 @@ async function checked(
     !allowed(item, part.tool, part.state.input, root)
   )
     return
-  if (part.state.metadata.checks || part.state.metadata.timedOut || part.state.metadata.reused || part.state.metadata.permissionDecision) return
+  const { metadata } = part.state
+  if (metadata.checks || metadata.reused || metadata.permissionDecision) return
+  if (metadata.timedOut && (metadata.timedOut !== true || metadata.exit !== 124 ||
+      !/^[a-f0-9]{64}$/.test(metadata.publicObservation ?? "") || !metadata.contract?.failure)) return
   const [check] = workerCommands(row)
   if (
     !check ||
@@ -146,6 +151,20 @@ async function checked(
   await using handle = await open(check.outputPath, "r")
   const stat = await handle.stat()
   if (!stat.isFile() || stat.size !== check.outputBytes) return
+  // A deadline has no final test result. Admit only a projected diagnostic
+  // corroborated by the retained bytes of this same invocation.
+  let diagnostic: string | undefined
+  if (metadata.timedOut) {
+    const prefix = Buffer.alloc(Math.min(MAX_BYTES, stat.size))
+    const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0)
+    const fault = checkFault(item.check, prefix.toString("utf8", 0, bytesRead), root)
+    if (!fault || fault.detail !== metadata.contract.failure ||
+        ![...item.read, ...item.files].includes(fault.file) ||
+        !Array.isArray(metadata.contract.sites) ||
+        !metadata.contract.sites.some((s: { file: string; line: number }) => s.file === fault.file && s.line === fault.line)) return
+    // Elapsed times can change the TAP bytes even when every checked site and error repeats.
+    diagnostic = createHash("sha256").update(JSON.stringify(metadata.contract)).digest("hex")
+  }
   const hash = createHash("sha256")
   const buffer = Buffer.alloc(65536)
   for (;;) {
@@ -153,7 +172,7 @@ async function checked(
     if (!bytesRead) break
     hash.update(buffer.subarray(0, bytesRead))
   }
-  return { ...check, snapshot: tree, call: part.callID, turn, sha256: hash.digest("hex") }
+  return { ...check, snapshot: tree, call: part.callID, turn, sha256: hash.digest("hex"), ...(diagnostic && { diagnostic }) }
 }
 
 type Receipt = NonNullable<Awaited<ReturnType<typeof checked>>>
@@ -171,7 +190,7 @@ export type Checklist = {
   items: (Item & {
     status: "planned" | "current" | "completed"
     receipt?: Receipt
-    attempt?: { part: string; call: string; turn: string; exit?: number; checked?: { snapshot: string; sha256: string } }
+    attempt?: { part: string; call: string; turn: string; exit?: number; checked?: Pick<Receipt, "snapshot" | "sha256" | "diagnostic"> }
   })[]
 }
 
@@ -247,7 +266,8 @@ export async function verify(state: Checklist, row: MessageV2.WithParts, tree: s
   const receipt = await checked(item, state.turn, state.session, state.root, row, tree)
   if (!receipt) return
   if (receipt.exit !== 0) {
-    if (item.attempt) item.attempt.checked = { snapshot: receipt.snapshot, sha256: receipt.sha256 }
+    if (item.attempt) item.attempt.checked = { snapshot: receipt.snapshot, sha256: receipt.sha256,
+      ...(receipt.diagnostic && { diagnostic: receipt.diagnostic }) }
     return
   }
   item.receipt = receipt
