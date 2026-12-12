@@ -3,7 +3,7 @@ import { diffLines } from "diff"
 import { exactReplacementPresent } from "@/kilocode/session/exact-replacement"
 import { mutationFiles } from "@/kilocode/sovereign/verification-progress"
 import { captureFile } from "@/kilocode/sovereign/worker-checkpoint"
-import { observedPage } from "@/kilocode/sovereign/observed-lines"
+import { observedPage, permissionErrorText } from "@/kilocode/sovereign/observed-lines"
 import type { ObservedSelectorError } from "@/kilocode/sovereign/source-edit"
 import type { MessageV2 } from "@/session/message-v2"
 
@@ -162,6 +162,7 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
     if (message.info.role !== "assistant" || message.info.parentID !== user) continue
     for (const [index, part] of message.parts.entries()) {
       if (part.type !== "tool") continue
+      if (part.state.status === "error" && part.state.metadata?.staleEditReplay) continue
       latest = part.id
       // A submitted replacement can come from another checkout. Only a workspace read locates its lines.
       if (part.state.status === "completed" && !["read", "glob", "grep", "ls"].includes(part.tool)) reads.clear()
@@ -199,7 +200,7 @@ export function pendingEdits(messages: MessageV2.WithParts[], user: string, cwd:
       // A selector rejection quotes arbitrary source and replacement text below its diagnostic.
       const selector = state.status === "error" && !state.metadata?.permissionDecision ? state.metadata?.observedSelector : undefined
       const reason = state.status === "error" ? (selector ? state.error.split("\n", 1)[0] : state.error) : ""
-      const denied = state.status === "error" && (state.metadata?.permissionDecision || /permission|user (?:rejected|denied)|operator policy declined|filesystem operation denied/i.test(reason))
+      const denied = state.status === "error" && (state.metadata?.permissionDecision || /permission|user (?:rejected|denied)|operator policy declined|filesystem operation denied/i.test(selector ? reason : permissionErrorText(part.tool, state)))
       if (part.tool === "glob") {
         for (const item of pending) {
           if (!item.search || item.search.path !== state.input.path || item.search.pattern !== state.input.pattern) continue

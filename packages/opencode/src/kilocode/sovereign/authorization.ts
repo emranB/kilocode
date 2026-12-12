@@ -16,9 +16,9 @@ import { InvalidArgumentsError, Tool } from "@/tool/tool"
 import { scopedEditAllowed } from "@/kilocode/session/mode-continuity"
 import { assertMutablePath } from "@/kilocode/agent-manager/protection"
 import { Parameters as edit, buildFileDiff, trimDiff } from "@/tool/edit"
-import { ObservedSelectorError, replaceSource } from "./source-edit"
+import { ObservedSelectorError, replaceSource, sourceDigest, uniformCRLF } from "./source-edit"
 import { observedDraftRead } from "./confined-workers"
-import { checkedEditRevision, observedPage, replaceObservedLines } from "./observed-lines"
+import { checkedEditRevision, editRevisionKey, observedPage, replaceObservedLines } from "./observed-lines"
 import { inspectCModule } from "./module-fragment"
 import { requestsPublicTest } from "./edit-build"
 import { checkPythonRepair } from "./python-edit"
@@ -222,8 +222,17 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           if (read) throw new Error("The submitted text was observed in a checked private draft. To inspect it, call background_process with " +
             JSON.stringify(read) + ". Review the returned page before submitting a separate private correction.")
         }
-        if (error instanceof ObservedSelectorError)
-          yield* ctx.metadata({ metadata: { observedSelector: error.selector } })
+        const selector = error instanceof ObservedSelectorError ? error.selector : undefined
+        const stale = ctx.filesystem.editCheckpoint && !spec && params.oldString && error instanceof Error &&
+          error.message.startsWith("Could not find oldString") && typeof ctx.extra?.workerAuthority === "string"
+        if (stale || selector) {
+          const hash = stale && (revision ?? sourceDigest(bytes))
+          const crlf = !!hash && uniformCRLF(before)
+          yield* ctx.metadata({ metadata: {
+            ...(selector && { observedSelector: selector }),
+            ...(hash && { rejectedAnchor: { file: name, hash, crlf, key: editRevisionKey(name, hash, params, crlf), authority: ctx.extra?.workerAuthority } }),
+          } })
+        }
         throw error
       }
       yield* Effect.tryPromise(async () => {

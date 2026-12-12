@@ -1111,8 +1111,18 @@ it.instance("loop continues when finish is tool-calls", () =>
 )
 
 // kilocode_change start - exercise pending verification through the prompt loop without inference
-for (const ending of ["denied", "repeated"] as const) {
-  const steps = ["worker", "length", ...(ending === "denied" ? ["denied"] : ["other", "stop"])]
+const pendingEndings = {
+  denied: ["denied"],
+  repeated: ["other", "stop"],
+  replay: ["replay", "replay", "replay"],
+  checked: ["check", "stop"],
+  cancelled: ["wait"],
+  limit: [],
+  structured: ["stop"],
+}
+for (const [ending, tail] of Object.entries(pendingEndings)) {
+  const steps = ending === "structured" ? tail : ["worker", "length", ...tail]
+  let waiting: Deferred.Deferred<void>
   const requests: string[] = []
   const processor = LayerNode.make({
     service: SessionProcessor.Service,
@@ -1129,15 +1139,32 @@ for (const ending of ["denied", "repeated"] as const) {
             const step = steps[requests.length]
             if (!step) return yield* Effect.die("Unexpected additional model step")
             requests.push(JSON.stringify(input.messages.at(-1)))
+            if (step === "wait") {
+              yield* Deferred.succeed(waiting, undefined)
+              return yield* Effect.never
+            }
             const ids = { sessionID, messageID: msg.id }
             const time = { start: 1, end: 2 }
-            msg.finish = step === "worker" || step === "denied" ? "tool-calls" : step
+            msg.finish = ["worker", "denied", "check", "replay"].includes(step) ? "tool-calls" : step
             msg.time.completed = Date.now()
             yield* sessions.updateMessage(msg)
             if (step === "worker") yield* sessions.updatePart({
               ...ids, id: PartID.ascending(), type: "tool", tool: "background_process", callID: "worker",
               state: { status: "completed", title: "Branch failed", output: "Check failed", input: { action: "verify_parallel" },
                 time, metadata: { parallel: { status: "branch-failed", directory: msg.path.cwd, commands: ["check palette"] } } },
+            })
+            if (step === "stop" && ending === "checked") yield* sessions.updatePart({
+              ...ids, id: PartID.ascending(), type: "text", text: "The palette check passed.",
+            })
+            if (step === "check") yield* sessions.updatePart({
+              ...ids, id: PartID.ascending(), type: "tool", tool: "bash", callID: "check",
+              state: { status: "completed", title: "Passed", output: "ok", input: { command: "check palette" }, time, metadata: { exit: 0 } },
+            })
+            if (step === "replay") yield* sessions.updatePart({
+              ...ids, id: PartID.ascending(), type: "tool", tool: "edit", callID: "retry-" + requests.length,
+              state: { status: "error", input: { filePath: "palette.ts", oldString: "old", newString: "blue" }, time,
+                error: "Repeated stale edit skipped. Original selector correction: " + JSON.stringify({ oldString: "return red", newString: "return blue" }),
+                metadata: { staleEditReplay: "original-anchor" } },
             })
             if (step === "denied") yield* sessions.updatePart({
               ...ids, id: PartID.ascending(), type: "tool", tool: "edit", callID: "edit",
@@ -1156,7 +1183,8 @@ for (const ending of ["denied", "repeated"] as const) {
     [SessionProcessor.node, processor], [SessionSummary.node, summary], [MCP.node, makeMcp()], [LSP.node, lsp],
     [KiloSessions.node, KiloSessions.testLayer], [RuntimeFlags.node, runtimeFlags],
   ]))
-  suite.instance("pending worker checks continue after a cap and close unfinished when " + ending, () =>
+  const name = ending === "structured" ? "an assistant error returned normally closes the turn as an error" : "pending worker checks after a capped reply: " + ending
+  suite.instance(name, () =>
     Effect.gen(function* () {
       requests.length = 0
       const { chat, prompt } = yield* boot()
@@ -1164,17 +1192,37 @@ for (const ending of ["denied", "repeated"] as const) {
       yield* Effect.acquireRelease(Effect.sync(() => Bus.subscribe(KiloSession.Event.TurnClose, event => {
         if (event.properties.sessionID === chat.id) Deferred.doneUnsafe(close, Effect.succeed(event.properties.reason))
       })), off => Effect.sync(off))
-      const result = yield* prompt.prompt({ sessionID: chat.id, agent: "code",
+      waiting = yield* Deferred.make<void>()
+      const fiber = yield* prompt.prompt({ sessionID: chat.id, agent: "code",
+        format: ending === "structured" ? new SessionV1.OutputFormatJsonSchema({ type: "json_schema", schema: { type: "object" }, retryCount: 0 }) : undefined,
         model: { ...ref, providerID: ProviderV2.ID.make("ollama") },
-        parts: [{ type: "text", text: "Implement the palette and run the public checks." }] })
+        parts: [{ type: "text", text: "Implement the palette and run the public checks." }] }).pipe(Effect.forkChild)
+      if (ending === "cancelled") {
+        yield* awaitWithTimeout(Deferred.await(waiting), "repair did not resume before Stop")
+        yield* prompt.cancel(chat.id)
+      }
+      const result = yield* Fiber.join(fiber)
       expect(requests).toHaveLength(steps.length)
-      expect(requests[2]).toContain("Run the approved checks")
+      if (ending === "structured") expect(result.info.role === "assistant" && result.info.error?.name).toBe("StructuredOutputError")
+      else if (ending !== "limit") expect(requests[2]).toContain("Run the approved checks")
       const report = result.parts.flatMap(p => p.type === "text" ? [p.text] : []).join(" ")
-      expect(report).toContain(ending === "denied" ? "check-blocked" : "repeated-failure")
-      expect(report).toContain("source-A")
-      expect(yield* awaitWithTimeout(Deferred.await(close), "missing close")).toBe("error")
-    }), { config: { snapshot: false, enabled_providers: ["ollama"], provider: { ollama: { ...cfg.provider.test, id: "ollama" } } } })
+      if (["denied", "repeated", "limit"].includes(ending)) {
+        expect(report).toContain(ending === "repeated" ? "repeated-failure" : "check-blocked")
+        expect(report).toContain("source-A")
+        if (ending === "limit") expect(report).toContain("step limit")
+      }
+      if (ending === "replay") {
+        expect(requests[3]).toContain("Original selector correction")
+        expect(report).toContain("repeated-failure")
+        expect(report).toContain('"oldString":"return red"')
+        expect(report).toContain("source-A")
+      }
+      const expected = ending === "cancelled" ? "interrupted" : ending === "checked" ? "completed" : "error"
+      expect(yield* awaitWithTimeout(Deferred.await(close), "missing close")).toBe(expected)
+    }), { config: { snapshot: false, agent: ending === "limit" ? { code: { steps: 2 } } : undefined,
+      enabled_providers: ["ollama"], provider: { ollama: { ...cfg.provider.test, id: "ollama" } } } })
 }
+
 // kilocode_change end
 
 it.instance("loop continues when finish is unknown", () =>

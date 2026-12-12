@@ -2581,6 +2581,11 @@ export const layer = Layer.effect(
           const tools = yield* SessionTools.resolve({
             onWorkerPublication:r=>{publication=r},
             checkedRepair: repairSite,
+            // kilocode_change start - bind native replay suppression to the current work turn
+            editCheckpoint: sovereign && process.platform === "linux" && controlledMode === "code" && requestsWorkspaceWork(taskText) &&
+              !request && !GoalState.active(sessionID)
+              ? snapshots.track({ sessionID, messageID: handle.message.id, snapshotInitialization: "wait" }) : undefined,
+            // kilocode_change end
             filesystem: sovereign ? { intent: request, question } : undefined, // kilocode_change
             diagnosticChecks: diagnosing || (controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length) ? declared : undefined,
             approvedScope: controlledMode === "debug" && approvedDebugUser === lastUser.id && approvedDebugFiles.length ? { directory: ctx.directory, files: approvedDebugFiles } : undefined,
@@ -2990,9 +2995,13 @@ export const layer = Layer.effect(
                   Permission.resolve("edit", relative, agent.permission, session.permission ?? []).action !== "deny")
               })).pipe(Effect.provideService(Config.Service, config), Effect.provideService(Database.Service, database),
                 Effect.provideService(InstanceRef, ctx), Effect.catch(() => Effect.succeed(undefined))))
+          const checkedFailureContext = (tree?: string) => directFailure && directFeedback && directFailure.snapshot === tree
+            ? [directFeedback, assertion, pending && editGuidance(pending)].filter(Boolean).join("\n") : undefined
           const draftContinuation = allowedParentChecks && (directFailure || lastTool?.state.input.privateDraft?.edits) && !request && !ownedStop && !localBuild && !rewrite
             ? privateDraftContinuation(lastTool, ctx.directory, selectedDraft?.privateRepair, tools.background_process, turnTools.at(-2)) : undefined
+          const staleAnchor = pending && turnTools.some(p => p.id === pending.failureReceipt && p.state.status === "error" && p.state.metadata?.rejectedAnchor)
           const feedback = draftContinuation?.instruction ?? [assertion, denialGuidance, priorRepair, compilerGuidance, continuity ?? guidance, governed && !continuity && evidence.workerGuidance(),
+            staleAnchor && "The last anchor did not match. Use a different exact anchor from the current source.",
             noChangeGuidance !== correction && noChangeGuidance, packageGuidance, ...serviceFailures,
             pending && !editReview?.rejections.has(pending.failureReceipt) && !continuity && !compilerGuidance && editGuidance(pending), actionRetry, directFeedback, rewriteGuidance, outcomeStatus,
             repairState?.needsInspection && repairDirection(repairState.site)].filter(Boolean).join("\n")
@@ -3834,21 +3843,42 @@ export const layer = Layer.effect(
           const workspaceTask = controlledMode === "code" && requestsWorkspaceWork(taskText)
           const review = (guidedMode || (workspaceTask && !terminal && !outcomeReviewOffered)) && !isLastStep && result === "continue"
           const nativeStop = workspaceTask && result === "stop"
-          const reviewParts = (review || nativeStop) && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)
+          const reviewParts = (review || nativeStop || (workspaceTask && isLastStep && !terminal && result === "continue")) && !handle.message.error && !KiloSessionPromptQueue.hasFollowup(sessionID)
             ? yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database)) : undefined
           const workerVerdict = reviewParts && workspaceTask
             ? pendingWorkerChecks([...msgs, {info:handle.message, parts:reviewParts}], lastUser.id, ctx.directory) : undefined
           const pendingWorker = reviewParts && pendingWorkerExit(workerVerdict, result, handle.message.finish, reviewParts)
-          if (pendingWorker?.blocked) {
+          const failedCall = nativeStop && reviewParts?.findLast(p => p.type === "tool" && p.state.status === "error")
+          if (pendingWorker?.blocked || failedCall || (pendingWorker && isLastStep)) {
             terminal = "check-blocked"
-            candidate = pendingWorker.snapshot
-            reason = "A tool request was denied or cancelled. The project remains unverified. Outstanding checks: " + pendingWorker.commands.join(", ")
+            candidate = reviewParts?.findLast(p => p.type === "step-finish")?.snapshot
+            reason = failedCall && failedCall.type === "tool" && failedCall.state.status === "error"
+              ? "The processor stopped. Last failed tool call: " + failedCall.tool + " (" + failedCall.callID + "). " + failedCall.state.error
+              : pendingWorker?.blocked ? "A tool request was denied or cancelled." : "The configured step limit was reached."
+            if (workerVerdict) reason += " Outstanding checks: " + workerVerdict.commands.join(", ")
             return "break" as const
           }
           // kilocode_change end
           if (review && reviewParts) { // kilocode_change
             const parts = reviewParts // kilocode_change
             const lastTool = parts.findLast(p => p.type === "tool")
+            // kilocode_change start - retain the rejected action and its alternative across model handoffs
+            if (workspaceTask && lastTool?.type === "tool" && lastTool.tool === "edit" && lastTool.state.status === "error" && lastTool.state.metadata?.staleEditReplay &&
+                !parts.some(p => p.type === "tool" && p.state.status === "completed")) {
+              const tree = parts.findLast(p => p.type === "step-finish")?.snapshot
+              const route = yield* parentRepairRoute(lastUser.model)
+              const action = route.fail(JSON.stringify(["stale edit replay", tree, lastTool.state.metadata.staleEditReplay]))
+              if (action !== "stalled") {
+                actionRetry = lastTool.state.error
+                return "continue" as const
+              }
+              terminal = tree ? "repeated-failure" : "check-blocked"
+              candidate = tree
+              reason = ["The available model route kept submitting the rejected edit after correction guidance.",
+                lastTool.state.error, checkedFailureContext(tree)].filter(Boolean).join("\n")
+              return "break" as const
+            }
+            // kilocode_change end
             const revision = sovereign && controlledMode === "code" && !GoalState.active(sessionID) && lastTool?.type === "tool" &&
               rejectedEditRevision([...msgs, { info: handle.message, parts }], ctx.directory, lastTool)
             if (revision) {
@@ -4119,10 +4149,11 @@ export const layer = Layer.effect(
                 } else if (pendingWorker?.cached) {
                   reason = "The available model route stopped with a saved worker receipt and outstanding project checks: " + pendingWorker.commands.join(", ")
                 } else if (pendingWorker) {
-                  reason = "The model exhausted its repair attempts. The project remains unverified. Outstanding checks: " + pendingWorker.commands.join(", ")
+                  reason = "The available model route repeatedly returned without a native action. Outstanding checks: " + pendingWorker.commands.join(", ")
                 } else {
                   reason = "The model repeatedly described a tool call in text. The requested change remains unverified."
                 }
+                if (observed) reason += "\n" + checkedFailureContext(observed.snapshot)
                 // kilocode_change end
                 return "break" as const
               }
@@ -4939,9 +4970,10 @@ export const layer = Layer.effect(
       }
 
       // kilocode_change start
+      if ((terminal ? terminal !== "verified" : stoppedEdit || stoppedNoChange || stoppedInvalidTool || workflowStalled) &&
+          !closeReasons.has(sessionID)) closeReasons.set(sessionID, "error")
       if (terminal) {
         const last = yield* lastAssistant(sessionID)
-        if (terminal !== "verified" && !closeReasons.has(sessionID)) closeReasons.set(sessionID, "error")
         yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: terminal, checkpoint: candidate, buildable })
         yield* sessions.updatePart({ id: PartID.ascending(), sessionID, messageID: last.info.id, type: "text",
           text: terminal === "verified" ? verifiedWorkerReport ?? "All required project checks passed." :

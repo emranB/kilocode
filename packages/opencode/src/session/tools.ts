@@ -5,6 +5,7 @@ import type { Question } from "@/question" // kilocode_change
 import type { Intent } from "@/kilocode/sovereign/filesystem" // kilocode_change
 import { sovereign, choose } from "@/kilocode/sovereign/authorization" // kilocode_change
 import type { Check } from "@/kilocode/sovereign/evidence"
+import { dispatchEdit } from "@/kilocode/sovereign/stale-edit" // kilocode_change
 import { workerCheckScope, type workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { Agent } from "@/agent/agent"
 import { KiloSessionPrompt } from "@/kilocode/session/prompt" // kilocode_change
@@ -63,6 +64,7 @@ const SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES = new Set([
 
 export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   filesystem?: { intent?: Intent; question: Question.Interface } // kilocode_change
+  editCheckpoint?: Effect.Effect<string | undefined> // kilocode_change
   verifiedCheck?: (name: string, command: string) => Effect.Effect<Check | undefined>
   parallelModelContexts?: Record<string, number>
   workerCatalog?: Record<string, { id: string; context: number }> // kilocode_change
@@ -182,6 +184,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       // kilocode_change start
       filesystem: input.filesystem && {
         root: input.session.directory,
+        editCheckpoint: input.editCheckpoint,
         scope: input.approvedScope,
         read: (file: string) => {
           const relative = path.relative(location?.worktree && location.worktree !== "/" ? location.worktree : input.session.directory, file)
@@ -296,7 +299,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
               { args },
             )
             // kilocode_change start
-            const execute = item.execute(args, ctx)
+            const execute = item.id === "edit" && input.editCheckpoint
+              ? dispatchEdit(toRecord(args), ctx, () => item.execute(args, ctx)) : item.execute(args, ctx)
             const worker = input.workerCheck
             const scope = worker && workerCheckScope(item.id, args, worker.checks, worker.directory)
             const guarded = worker && scope ? worker.guard(worker.checkpoint, execute, scope, worker.directory) : execute

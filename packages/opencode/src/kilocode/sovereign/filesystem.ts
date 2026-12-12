@@ -29,6 +29,7 @@ export function removal(op: Operation): op is Removal {
 export type Intent = { operation: Operation; leaf: string; parent?: string; confirm?: boolean }
 
 export type Authority = {
+  readonly editCheckpoint?: Effect.Effect<string | undefined>
   readonly root: string
   readonly intent?: Intent
   readonly scope?: { directory: string; files: string[] }

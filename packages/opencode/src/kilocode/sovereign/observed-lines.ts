@@ -4,6 +4,14 @@ import { sourceDigest } from "./source-edit"
 
 type Page = { receipt: string; sourceHash: string; start: number; end: number; text: string }
 
+// Missing-anchor diagnostics quote arbitrary source and replacement text. A quoted
+// denial is not a native permission decision.
+export function permissionErrorText(tool: string, state: Extract<MessageV2.ToolPart["state"], { status: "error" }>) {
+  const meta = state.metadata
+  return tool === "edit" && !meta?.permissionDecision && (meta?.rejectedAnchor || meta?.staleEditReplay)
+    ? "" : state.error
+}
+
 export function observedPage(messages: MessageV2.WithParts[], root: string, target: string): Page | undefined {
   return findPage(messages, root, target, false)
 }
@@ -28,7 +36,7 @@ function findPage(messages: MessageV2.WithParts[], root: string, target: string,
         if (s.status === "completed") {
           if (!beforeEdit) return
         } else if (s.metadata?.permissionDecision ||
-          (!s.metadata?.observedSelector && /denied|rejected permission|policy declined|user dismissed/i.test(s.error))) return
+          (!s.metadata?.observedSelector && /denied|rejected permission|policy declined|user dismissed/i.test(permissionErrorText(part.tool, s)))) return
         continue
       }
       if (s.status !== "completed") return
@@ -92,6 +100,13 @@ const staleSuppliedRevision = "The supplied expectedSourceHash does not match th
 const differsFromRead = (hash: string) => "The supplied expectedSourceHash differs from the authorized read (" + hash +
   "). Prepare a new edit from the read only if that revision meets the user's requirements."
 
+// Keep the entire selector. Two replacements can have the same diff while targeting different occurrences.
+export function editRevisionKey(name: string, hash: string, input: Record<string, unknown>, crlf = false) {
+  const exact = (s: unknown) => crlf && typeof s === "string" ? s.replaceAll("\r\n", "\n") : s
+  return sourceDigest(Buffer.from(JSON.stringify([name, hash, input.expectedSourceHash ?? hash,
+    exact(input.oldString), exact(input.newString), input.startLine, input.endLine, input.replaceAll ?? false])))
+}
+
 export function rejectedEditRevision(messages: MessageV2.WithParts[], root: string, part: MessageV2.ToolPart) {
   const state = part.state
   if (!["edit", "edit_lines"].includes(part.tool) || state.status !== "error" || state.metadata?.permissionDecision ||
@@ -122,8 +137,7 @@ export function rejectedEditRevision(messages: MessageV2.WithParts[], root: stri
       ? state.input.startLine : page.start
   const offset = Math.max(1, line - 4)
   const limit = Math.min(48, Math.max(12, line - offset + anchor.split("\n").length + 4))
-  const key = sourceDigest(Buffer.from(JSON.stringify([name, page.sourceHash, state.input.expectedSourceHash,
-    state.input.oldString, state.input.newString, state.input.startLine, state.input.endLine, state.input.replaceAll])))
+  const key = editRevisionKey(name, page.sourceHash, state.input)
   return { filePath, key, page, read: available ? undefined : { filePath, offset, limit }, accepted: accepted?.id }
 }
 

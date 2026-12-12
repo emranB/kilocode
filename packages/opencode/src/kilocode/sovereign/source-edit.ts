@@ -125,12 +125,16 @@ function indentationMismatch(source: string, before: string, replacement: string
   )
 }
 
+export function uniformCRLF(source: string) {
+  return source.includes("\r\n") && !/(?<!\r)\n/.test(source)
+}
+
 export function replaceSource(source: string, oldString: string, newString: string, replaceAll = false, observation?: Observation) {
   if (!oldString) throw new Error("oldString cannot be empty. Supply the exact source to replace.")
   // Native reads present line breaks as LF. Preserve the convention of uniform
   // CRLF files, and require exact line endings in files with mixed conventions.
   const submitted = newString
-  if (source.includes("\r\n") && !/(?<!\r)\n/.test(source)) {
+  if (uniformCRLF(source)) {
     oldString = oldString.replace(/\r?\n/g, "\r\n")
     newString = newString.replace(/\r?\n/g, "\r\n")
   }

@@ -357,6 +357,14 @@ test("published worker verification stays bound to its turn, root and last works
   expect(pending(edit,publication({commands:["node extra.cjs"]}))?.commands).toEqual([...commands,"node extra.cjs"])
   expect(pending(edit,publication())).toBeUndefined()
   const boundary = {type: "step-finish", snapshot: "declined-source"} as MessageV2.Part
+  for (const metadata of [{ rejectedAnchor: { file: "app.js" } }, { staleEditReplay: "rejected" }]) {
+    const quoted = structuredClone(denied)
+    const part = quoted.parts[0]
+    if (part.type !== "tool" || part.state.status !== "error") throw new Error("Expected edit failure")
+    part.state.metadata = metadata
+    part.state.error = 'Original selector correction: {"newString":"permission denied"}'
+    expect(pending(edit, quoted)?.blocked).toBe(false)
+  }
   const blocked = pending(edit, denied)
   expect(pendingWorkerExit(blocked, "stop", "tool-calls", [...denied.parts, boundary])).toMatchObject({
     blocked: true, commands, snapshot: "declined-source",

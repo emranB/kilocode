@@ -29,6 +29,7 @@ import {
   readable,
   openReadable,
 } from "@/kilocode/sovereign/filesystem"
+import { dispatchEdit } from "@/kilocode/sovereign/stale-edit"
 import { mutation } from "@/kilocode/sovereign/authorization"
 import { revertedGuidance, revertedPatches, sourceCheckpoint } from "@/kilocode/sovereign/checked-source"
 import { sourceDigest } from "@/kilocode/sovereign/source-edit"
@@ -80,8 +81,10 @@ function invoke(
       ...options.filesystem,
     },
   }
+  const args = { filePath, ...proposal }
+  const execute = () => mutation(id, args, ctx)
   return Effect.runPromise(
-    mutation(id, { filePath, ...proposal }, ctx).pipe(
+    (id === "edit" && ctx.filesystem?.editCheckpoint ? dispatchEdit(args, ctx, execute) : execute()).pipe(
       Effect.provideService(InstanceRef, {
         directory: root,
         worktree: root,
@@ -938,3 +941,79 @@ test.if(process.platform === "linux" && !!process.env.SOVEREIGN_WORKSPACE_SOCKET
     expect(await readFile(target, "utf8")).toBe(before)
   },
 )
+
+test.if(process.platform === "linux")("skip an equivalent stale edit before target approval and allow the exact alternative", async () => {
+  await using box = await fixture()
+  const file = "palette.txt"
+  const target = path.join(box.root, file)
+  const original = "  palette = red\n  return palette"
+  const source = original.replaceAll("\n", "\r\n") + "\r\n"
+  const hash = sourceDigest(Buffer.from(source))
+  await writeFile(target, source)
+  const sessionID = SessionID.make("session")
+  const user = MessageID.make("msg_repair")
+  type Row = Tool.Context["messages"][number]
+  const messages: Row[] = [{ info: { role: "user", id: user, sessionID } as Row["info"], parts: [] }]
+  const turn = (parts: unknown[]) => messages.push({
+    info: { role: "assistant", parentID: user, sessionID } as Row["info"], parts: parts as Row["parts"],
+  })
+  const page = { type: "tool", id: "read", tool: "read", state: { status: "completed", input: { filePath: target },
+    metadata: { display: { type: "file", path: target, text: original, sourceHash: hash, lineStart: 1, lineEnd: 2 } } } }
+  turn([page])
+  let checkpoint = "tree"
+  let targets = 0
+  let diffs = 0
+  let metadata: Record<string, unknown> = {}
+  const options = {
+    messages, extra: { workerAuthority: "grant" },
+    metadata: (v: { metadata?: Record<string, unknown> }) => Effect.sync(() => { metadata = v.metadata ?? {} }),
+    filesystem: {
+      editCheckpoint: Effect.sync(() => checkpoint), packageWrite: () => true,
+      choose: () => Effect.sync(() => { targets++; return "Authorize this target" }),
+    },
+    ask: () => Effect.sync(() => { diffs++ }),
+  }
+  const proposal = { oldString: "palette = red\nreturn palette", newString: "  return blue" }
+  const edit = (args: typeof proposal & { expectedSourceHash?: string; replaceAll?: boolean }, name = file) =>
+    invoke(box.root, "", name, options, "edit", args)
+  let failure = ""
+  await rejects(edit(proposal), (error: Error) => {
+    failure = error.message
+    return failure.includes("these arguments:")
+  })
+  const record = (id: string, error: string) => turn([{ type: "step-start", snapshot: "tree" },
+    { type: "tool", tool: "edit", id, state: { status: "error", input: { filePath: file, ...proposal }, error, metadata } },
+    { type: "step-finish", snapshot: "tree" }])
+  record("original", failure)
+  turn([page])
+  const equivalent = { newString: proposal.newString, replaceAll: false, expectedSourceHash: hash, oldString: proposal.oldString.replaceAll("\n", "\r\n") }
+  for (const id of ["retry-1", "retry-2"]) {
+    let warning = ""
+    await rejects(edit(equivalent, target), (error: Error) => {
+      warning = error.message
+      return warning.includes("Repeated stale edit skipped") && warning.includes("original") && warning.includes(failure)
+    })
+    expect(metadata.staleEditReplay).toBe("original")
+    record(id, warning)
+  }
+  expect([targets, diffs]).toEqual([1, 0])
+  checkpoint = "new-tree"
+  await rejects(edit(proposal), /these arguments:/)
+  checkpoint = "tree"
+  options.extra.workerAuthority = "revised grant"
+  await rejects(edit(proposal), /these arguments:/)
+  options.extra.workerAuthority = "grant"
+  expect(targets).toBe(3)
+  const alternate = JSON.parse(failure.split("\n").at(-1)!)
+  await edit(alternate)
+  expect(await readFile(target, "utf8")).toBe(proposal.newString + "\r\n")
+  expect([targets, diffs]).toEqual([4, 1])
+
+  // Even when a workspace snapshot omits the file, its live bytes decide eligibility.
+  await writeFile(target, proposal.oldString)
+  turn([{ ...page, state: { ...page.state, metadata: { display: { ...page.state.metadata.display,
+    text: proposal.oldString, sourceHash: sourceDigest(Buffer.from(proposal.oldString)) } } } }])
+  await edit(proposal)
+  expect(await readFile(target, "utf8")).toBe(proposal.newString)
+  expect(diffs).toBe(2)
+})

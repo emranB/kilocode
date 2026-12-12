@@ -6,6 +6,7 @@ import z from "zod"
 import { Hash } from "@opencode-ai/core/util/hash"
 import { Permission } from "@/permission"
 import { mutationTools, unchangedPath } from "./unchanged-mutations"
+import { permissionErrorText } from "@/kilocode/sovereign/observed-lines"
 import { workerCommands } from "@/kilocode/sovereign/worker-turn"
 import { readOnlyBash } from "@/kilocode/agent"
 import type { MessageV2 } from "@/session/message-v2"
@@ -179,7 +180,7 @@ function lastParentResult(history: MessageV2.WithParts[], user: MessageV2.User, 
       const part = turn.parts[j]
       if (part.type !== "tool") continue
       const state = part.state
-      if (state.status === "error" && (state.metadata?.permissionDecision || /user rejected|permission[^\n]*denied|cancell?ed|aborted/i.test(state.error))) return
+      if (state.status === "error" && (state.metadata?.permissionDecision || /user rejected|permission[^\n]*denied|cancell?ed|aborted/i.test(permissionErrorText(part.tool, state)))) return
       if (state.status !== "completed" && part.tool === "background_process" && state.input.action === "verify_parallel" &&
           state.input.privateDraft && state.input.privateDraft.edits === undefined) return
       if (state.status !== "completed") continue
@@ -280,7 +281,7 @@ export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: stri
       if (part.type !== "tool") continue
       const state = part.state
       if (state.status === "error" && pending && state.metadata?.permissionDecision !== "policy-denied" &&
-          /user rejected|permission[^\n]*denied|cancelled|aborted/i.test(state.error)) pending.blocked = true
+          /user rejected|permission[^\n]*denied|cancelled|aborted/i.test(permissionErrorText(part.tool, state))) pending.blocked = true
       if (state.status !== "completed" && state.status !== "error") continue
       if (state.status === "completed" && part.tool === "background_process" && state.input.action === "verify_parallel") {
         const verdict = state.metadata?.parallel
@@ -384,7 +385,7 @@ export function parentRepairTarget(
   for (const part of parts.slice(check + 1)) {
     const state = part.state
     if (state.status !== "error" || !["edit", "edit_lines"].includes(part.tool)) continue
-    if (state.metadata?.permissionDecision || /denied|cancelled|aborted|user rejected/i.test(state.error)) return
+    if (state.metadata?.permissionDecision || /denied|cancelled|aborted|user rejected/i.test(permissionErrorText(part.tool, state))) return
     if (typeof state.input.filePath !== "string") continue
     const file = path.relative(root, path.resolve(root, state.input.filePath)).split(path.sep).join("/")
     if (owners[0].files.includes(file)) attempted.add(file)

@@ -595,13 +595,18 @@ export namespace KiloSessionPrompt {
   export function resolveCloseReason(input: {
     sessionID: string
     closeReasons: Map<string, KiloSession.CloseReason>
-    exit: Exit.Exit<any, any>
+    exit: Exit.Exit<MessageV2.WithParts, unknown>
   }): KiloSession.CloseReason {
     const explicit = input.closeReasons.get(input.sessionID)
     input.closeReasons.delete(input.sessionID)
     if (explicit) return explicit
     if (Exit.isFailure(input.exit)) {
       return Cause.hasInterruptsOnly(input.exit.cause) ? "interrupted" : "error"
+    }
+    const message = input.exit.value.info
+    if (message.role === "assistant") {
+      if (MessageV2.AbortedError.isInstance(message.error)) return "interrupted"
+      if (message.error || message.finish === "error" || message.finish === "content-filter") return "error"
     }
     return "completed"
   }
