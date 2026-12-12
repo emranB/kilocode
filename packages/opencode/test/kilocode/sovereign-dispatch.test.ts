@@ -256,6 +256,10 @@ if (!sovereign) {
     { scenario: "edit correction outside scope", count: 3, reason: "outside the current approved checklist item" },
     { scenario: "selector write unchanged", count: 4, reason: "checked write did not change" },
     { scenario: "missing selectors across tools", count: 4, reason: "Checklist blocked" },
+    { scenario: "selector omitted targets", count: 4, reason: "Checklist blocked", line: {} },
+    { scenario: "selector malformed target", count: 3, reason: "filePath must be a string", line: { filePath: null } },
+    { scenario: "selector different target", count: 3, reason: "Missing required startLine, endLine", line: { filePath: "README.md" } },
+    { scenario: "selector ambiguous target", count: 3, reason: "Missing required filePath, startLine, endLine", line: {} },
     { scenario: "missing fields then checked lines", count: 4, reason: "Checklist blocked" },
     { scenario: "current objective after reads and duplicate draft", count: 3, reason: "same rejected file" },
     { scenario: "syntax accepted", count: 3, reason: "Checklist blocked" },
@@ -276,7 +280,7 @@ if (!sovereign) {
     { scenario: "anchor range denied", count: 4, reason: "denied" },
   ])(
     "approved Code checklist replay: $scenario",
-    async ({ scenario, count, reason }) => {
+    async ({ scenario, count, reason, line }) => {
       const handoff = scenario === "first handoff asks for exact modifications"
       const correction = scenario.startsWith("edit correction")
       const anchor = scenario.startsWith("anchor ")
@@ -286,12 +290,13 @@ if (!sovereign) {
       const replaceAll = scenario.startsWith("replaceAll ")
       const objective = scenario === "current objective after reads and duplicate draft"
       const unchanged = scenario === "selector write unchanged"
-      const selector = scenario === "missing selectors across tools" || unchanged
+      const selector = scenario === "missing selectors across tools" || unchanged || !!line
       const recorded = syntax || fields || replaceAll || objective || selector
       const saved = fields ? fieldFixture : syntaxFixture
-      const accepted = selector || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
+      const accepted = (selector && count === 4) || scenario === "replaceAll checked lines" || fields || scenario === "edit correction accepted" || scenario === "anchor exact accepted" || direct || scenario === "anchor ambiguous" || scenario === "syntax accepted"
       const model = handoff || correction || anchor || recorded ? "nemotron-nano:9b-v2-q4_K_M" : small
-      const plan = selector ? selectorFixture.plan : objective ? objectiveFixture.plan : replaceAll ? anchorFixture.plan : recorded ? saved.plan :
+      const plan = scenario === "selector ambiguous target" ? selectorFixture.plan.replace("Files: `server.mjs`", "Files: `server.mjs`, `other.js`") :
+        selector ? selectorFixture.plan : objective ? objectiveFixture.plan : replaceAll ? anchorFixture.plan : recorded ? saved.plan :
         "# Verified checklist\n- [ ] Correct the export\n  Files: `value.js`\n  Read: `contract.md`\n  Check: `node check.js`" +
         "\n- [ ] Inspect the display\n  Files: `display.js`\n  Check: `node check.js`"
       const items = Checklist.parseChecklist(plan, process.cwd(), "plan.md")
@@ -379,9 +384,10 @@ if (!sovereign) {
             if ((n === 1 && scenario !== "unobserved anchor") || (n === 3 && scenario === "repeated read")) return read(replaceAll || objective || selector ? path.join(box.path, file) : file)
             if (selector) {
               const filePath = path.join(box.path, file)
+              const target = n === 2 && line ? {} : line ?? { filePath }
               const proposal = n === 4
                 ? { name: "write", arguments: { filePath, content: unchanged ? files[file] : files[file] + "// model-supplied correction\n" } }
-                : { name: n === 2 ? "edit" : "edit_lines", arguments: { filePath, newString: unchanged ? "export default 42" : selectorFixture.newString } }
+                : { name: n === 2 ? "edit" : "edit_lines", arguments: { ...target, newString: unchanged ? "export default 42" : selectorFixture.newString } }
               return { tool_calls: [{ function: proposal }] }
             }
             if (objective) return { tool_calls: [{ function: {
@@ -554,9 +560,15 @@ if (!sovereign) {
         }
         if (selector) {
           const target = path.join(box.path, file)
+          if (!accepted) {
+            expect(catalogs[2].sort()).toEqual(["edit", "edit_lines"])
+            expect((await Checklist.load(id))?.reason).toContain(reason)
+            expect(await Bun.file(target).text()).toBe(files[file])
+            return
+          }
           expect(calls[2].at(-1)?.content).toContain(JSON.stringify({ filePath: target, startLine: 1, endLine: 5,
             newString: "<your complete updated lines>" }))
-          expect(calls[3].at(-2)?.content).toContain("Missing required startLine, endLine")
+          expect(calls[3].at(-2)?.content).toContain(line ? "Missing required filePath, startLine, endLine" : "Missing required startLine, endLine")
           const prompt = calls[3].at(-1)?.content
           expect(catalogs[3]).toEqual(["write"])
           expect(prompt).toContain(JSON.stringify({ filePath: target, content: "<your complete updated file>" }))

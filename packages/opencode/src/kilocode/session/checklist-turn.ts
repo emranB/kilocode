@@ -124,10 +124,10 @@ function rejectedProposal(parts: MessageV2.Part[], history: MessageV2.WithParts[
   if (call.tool === "edit_lines" || metadata?.checklistRejection === "arguments" || metadata?.checklistRejection === "scope") {
     const target = typeof input.filePath === "string" ? path.resolve(state.root, input.filePath) : undefined
     const file = item.files.map(name => path.resolve(state.root, name)).find(name =>
-      target ? name === target : input.filePath === undefined && item.files.length === 1)
+      target ? name === target : !Object.hasOwn(input, "filePath") && item.files.length === 1)
     const page = file && call.tool !== "write" ? observedPage(history, state.root, file) : undefined
-    // Only a missing selector on an explicit target qualifies. Never discard a supplied precondition.
-    const selector = !!target && !!file && !!page?.complete && page.end <= 80 && page.text.length <= 4096 &&
+    // An omitted target is unambiguous only for a single approved file. Keep every supplied precondition.
+    const selector = !!file && !!page?.complete && page.end <= 80 && page.text.length <= 4096 &&
       typeof input.newString === "string" && Object.keys(input).every(k => k === "filePath" || k === "newString")
     if (call.tool === "edit_lines") {
       const detail = lineEditInputError(input)
