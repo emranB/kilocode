@@ -28,6 +28,7 @@ import { createOutput, outputPath } from "./output"
 import { run, type CheckObserver } from "./process"
 import { applyCheckpoint, candidate, captureFile, type Checkpoint } from "./worker-checkpoint"
 import { readModelRouting, thinkModeEnabled } from "./routing"
+import { applyStandaloneInsertion, standaloneInsertion } from "./standalone-insertion"
 import type { Item } from "./checklist"
 import { itemWorkerPlan, type Worker, WorkerPlan, validateWorkerPlan, workerCheck, workerModel } from "./worker-scope"
 
@@ -1331,7 +1332,11 @@ export function confinedWorkers(
                   ambiguous?.candidate === currentCandidate
                   ? engine.observedAnchor(ambiguous.edit, branch.files, files) : undefined
                 ambiguous = undefined
+                const insertion = item && index === 0 && !resume && !previous && !draft && !latestCheck &&
+                  !manual && !integrationIssue && currentCandidate === starterHash
+                  ? standaloneInsertion(branch, files, currentCandidate) : undefined
                 const modelRequest = {
+                  insertion,
                   ambiguity,
                   currentCandidate,
                   previousFailureCandidate: diagnosticCandidate,
@@ -1448,7 +1453,9 @@ export function confinedWorkers(
                   ? { files: [{ path: manual.file, edits: manual.edits }] }
                   : await engine.ollamaProposal(modelRequest)
                 if (manual) await event("parent-draft-edit", { branch: branch.name, file: manual.file, candidate: currentCandidate })
-                const proposal: { path: string; content: string }[] = statement
+                const proposal: { path: string; content: string }[] = insertion
+                  ? applyStandaloneInsertion(insertion, branch, files, currentCandidate, value, abort)
+                  : statement
                   ? applyPrivateStatement(statement, files, value)
                   : engine.validateProposal(value, branch.files, files, repair, manual || accepted ? undefined : recovery?.rejectedEdit, manual || accepted ? undefined : parserLine, true, accepted || manual ? undefined : ambiguity)
                 if ((repair || integrationIssue || ambiguity) && proposal.every((row) => files[row.path] === row.content)) {
