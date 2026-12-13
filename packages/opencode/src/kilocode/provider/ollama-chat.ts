@@ -2,6 +2,7 @@ import { Log } from "@opencode-ai/core/util/log"
 import { createHash } from "node:crypto"
 import { nativeRequestSession, recordNativeRequest } from "./native-request-evidence"
 import { lineEditInputError, nativeEdits } from "../sovereign/edit-contract"
+import { leakedCallPrefix, leakedToolCall } from "./leaked-tool-call"
 
 // Ollama's /v1 converter omits the native truncate and shift controls. Keep the
 // existing AI SDK client while driving the native runner for local chat calls.
@@ -150,6 +151,28 @@ export async function ollamaChat(
   const id = crypto.randomUUID()
   const created = Math.floor(Date.now() / 1000)
   let toolCount = 0
+  const advertised = new Set<string>(
+    (Array.isArray(body.tools) ? body.tools : []).flatMap((tool: { function?: { name?: unknown } }) =>
+      typeof tool?.function?.name === "string" ? [tool.function.name] : [],
+    ),
+  )
+  // Hold the opening text only while it can still be a serialized call.
+  let held: string | undefined = ""
+  function recover(row: NativeChunk): NativeChunk {
+    if (held === undefined || !advertised.size) return row
+    const text = held + (row.message?.content ?? "")
+    if (row.message?.tool_calls?.length || !leakedCallPrefix(text)) {
+      held = undefined
+      return text ? { ...row, message: { ...row.message, content: text } } : row
+    }
+    if (!row.done) {
+      held = text
+      return { ...row, message: { ...row.message, content: "" } }
+    }
+    held = undefined
+    const call = leakedToolCall(text, advertised)
+    return { ...row, message: { ...row.message, content: call ? "" : text, tool_calls: call ? [call] : undefined } }
+  }
   function convert(row: NativeChunk) {
     if (row.error) throw new Error(row.error)
     const calls = row.message?.tool_calls?.map((call) => ({
@@ -267,7 +290,7 @@ export async function ollamaChat(
     return { ...row, message: { ...row.message, content: publish ? "" : original + extra } }
   }
   if (!request.stream) {
-    const row: NativeChunk = await response.json()
+    const row = recover(await response.json())
     if (!row.done) throw new Error(row.error ?? "Ollama returned an incomplete response")
     return Response.json(convert(await finish(row)))
   }
@@ -277,7 +300,7 @@ export async function ollamaChat(
   async function emit(line: string, controller: TransformStreamDefaultController<string>) {
     if (!line.trim()) return
     if (finished) throw new Error("Ollama sent data after completion")
-    const row: NativeChunk = JSON.parse(line)
+    const row = recover(JSON.parse(line))
     const emitChunk = (value: NativeChunk) => controller.enqueue("data: " + JSON.stringify(convert(value)) + "\n\n")
     emitChunk(await finish(row, content => emitChunk({ model: row.model, message: { content } })))
     finished = !!row.done

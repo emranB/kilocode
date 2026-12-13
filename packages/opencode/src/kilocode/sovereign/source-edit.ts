@@ -11,7 +11,7 @@ export function readDigest(bytes: Buffer, fileSize: number, display: string) {
   return sourceDigest(bytes)
 }
 
-function matchingLines(source: string, anchor: string) {
+export function matchingLines(source: string, anchor: string) {
   if (source.length > 1_000_000 || anchor.length > 4096) return ""
   const tokens = /[A-Za-z_$][\w$]{2,}|\b\d{2,}\b/g
   const words = new Set(anchor.match(tokens) ?? [])

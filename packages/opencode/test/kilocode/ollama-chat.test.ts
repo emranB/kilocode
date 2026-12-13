@@ -162,6 +162,25 @@ test("returns the measured runner overflow and rejects an interrupted stream", a
   await expect(cut.text()).rejects.toThrow("before reporting completion")
 })
 
+test("a streamed Gemma call printed as text becomes a native tool call while prose streams unchanged", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object" } } }]
+  const run = async (pieces: string[]) => {
+    const lines = pieces.map((content, index) =>
+      JSON.stringify({ model: "local", message: { content }, ...(index === pieces.length - 1 ? { done: true, done_reason: "stop" } : {}) }))
+    const response = await ollamaChat(async () => new Response(lines.join("\n") + "\n"), endpoint,
+      { body: JSON.stringify({ model: "local", messages: [], stream: true, tools }) }, 4096, 100)
+    return (await response.text()).split("\n").filter(line => line.startsWith("data: {")).map(line => JSON.parse(line.slice(6)).choices[0])
+  }
+  const leaked = await run(["read{file", 'Path:<|"|>a.py<|"|>,', "limit:5}", "<tool_call|>"])
+  expect(leaked.map(choice => choice.delta.content).join("")).toBe("")
+  expect(leaked.at(-1).delta.tool_calls[0].function).toEqual({ name: "read", arguments: '{"filePath":"a.py","limit":5}' })
+  expect(leaked.at(-1).finish_reason).toBe("tool_calls")
+  const prose = await run(["I", " will read", " a.py{x}"])
+  expect(prose.map(choice => choice.delta.content).join("")).toBe("I will read a.py{x}")
+  expect(prose[1].delta.content).toBe("I will read")
+  expect(prose.at(-1).finish_reason).toBe("stop")
+})
+
 for (const stream of [true, false]) {
   test(`length resumes at the cursor as a single response (stream=${stream})`, async () => {
     const signal = new AbortController().signal
