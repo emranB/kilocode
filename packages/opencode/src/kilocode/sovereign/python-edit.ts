@@ -31,14 +31,15 @@ else:
             print("module-fragment", end="")
 `
 
-// For an explicitly verified repair, preserve a previously parseable Python
-// source. The isolated system parser only receives strings and never imports
-// the project. Existing syntax errors can still be repaired in multiple edits.
-export async function checkPythonRepair(file: string, before: string, after: string, messages: MessageV2.WithParts[]) {
+// For an explicitly verified repair or a delegated worker edit, preserve a
+// previously parseable Python source. The isolated system parser only receives
+// strings and never imports the project. Existing syntax errors can still be
+// repaired in multiple edits.
+export async function checkPythonRepair(file: string, before: string, after: string, messages: MessageV2.WithParts[], worker = false) {
   if (process.platform !== "linux" || path.extname(file) !== ".py" || before === after ||
     before.length > 1_048_576 || after.length > 1_048_576) return
   const user = messages.findLast(message => message.info.role === "user")
-  if (!user?.parts.some(part => part.type === "text" && !part.synthetic && !part.ignored && requestsPublicTest(part.text))) return
+  if (!worker && !user?.parts.some(part => part.type === "text" && !part.synthetic && !part.ignored && requestsPublicTest(part.text))) return
   const result = await (async () => {
     try {
       const proc = Bun.spawn(["/usr/bin/python3", "-I", "-S", "-c", diagnostic], {
@@ -51,7 +52,7 @@ export async function checkPythonRepair(file: string, before: string, after: str
       // Installing a Python interpreter is optional. Native project checks remain authoritative.
     }
   })()
-  if (result === "module-fragment" && user.parts.some(part => part.type === "text" && /\b(?:remove|delete|extract)\b/i.test(part.text))) return
+  if (result === "module-fragment" && user?.parts.some(part => part.type === "text" && /\b(?:remove|delete|extract)\b/i.test(part.text))) return
   if (result === "module-fragment") throw new Error("Proposed complete Python source contains only imports or a docstring and drops all existing definitions. Supply the complete implementation.")
   if (result) throw new Error("Proposed change introduces a Python syntax error in " + file + ": " + result +
     ". The current file is unchanged. Read the enclosing block and preserve its indentation and structure.")

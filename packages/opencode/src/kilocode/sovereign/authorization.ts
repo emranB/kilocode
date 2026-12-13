@@ -220,7 +220,7 @@ export function mutation(id: "mkdir" | "write" | "edit" | FS.Removal, params: Pr
           fragment.start + " through " + fragment.end + ", or write the complete module including those definitions.")
       }
       if (!restored && binding.exists && inputs?.["sovereign.verify.json"])
-        yield* Effect.promise(() => checkPythonRepair(binding.target, before, after, ctx.messages))
+        yield* Effect.promise(() => checkPythonRepair(binding.target, before, after, ctx.messages, ctx.agent === "general"))
       if (!restored) checkSyntax(binding.target, before, after)
       const diff = trimDiff(createTwoFilesPatch(binding.target, binding.target, before, after))
       const filediff = buildFileDiff(binding.target, before, after)

@@ -164,6 +164,7 @@ test.skipIf(process.platform !== "linux")("verified Python repairs preserve a pa
   await checkPythonRepair("convert.py", good, "def convert(value):\n    return 2 * value\n", messages)
   await checkPythonRepair("convert.py", bad, "if True:\n", messages)
   await checkPythonRepair("convert.py", good, bad, [])
+  await expect(checkPythonRepair("convert.py", good, bad, [], true)).rejects.toThrow("line 2")
 })
 
 test("a proposed standalone C function is identified against the previous module", async () => {
