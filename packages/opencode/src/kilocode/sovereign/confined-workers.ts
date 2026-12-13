@@ -1186,6 +1186,9 @@ export function confinedWorkers(
             let evidenceRepairsLeft = draft ? commands.length +
               (priorProgress && !branch.files.includes(priorProgress.file) ? priorProgress.steps.length : 0) : 0
             const starterHash = hash(original)
+            const starterInsertion = item ? standaloneInsertion(branch, original, starterHash) : undefined
+            const command = plan.plans[branch.name]
+            const insertionCheck = starterInsertion ? { command, path: workerCheck(command) } : undefined
             // An absent result is unchecked. A null result means the starter passed every branch check.
             let starterCheck: FailedCheck | null | undefined
             let triedWholeFile = draft?.triedWholeFile ?? false
@@ -1334,9 +1337,10 @@ export function confinedWorkers(
                 ambiguous = undefined
                 const insertion = item && index === 0 && !resume && !previous && !draft && !latestCheck &&
                   !manual && !integrationIssue && currentCandidate === starterHash
-                  ? standaloneInsertion(branch, files, currentCandidate) : undefined
+                  ? starterInsertion : undefined
                 const modelRequest = {
                   insertion,
+                  insertionCheck,
                   ambiguity,
                   currentCandidate,
                   previousFailureCandidate: diagnosticCandidate,

@@ -351,6 +351,8 @@ test.if(process.platform === "linux")(
     expect(await readFile(target, "utf8")).toBe(source)
     await rejects(edit("export function handle() {\n  return await serve()\n}\n"), /would break JavaScript.*await/)
     expect(await readFile(target, "utf8")).toBe(source)
+    await rejects(edit(source.replace("return serve()", "export function nested() {}")), /would break JavaScript.*top level/)
+    expect(await readFile(target, "utf8")).toBe(source)
     const corrected = source.replace("serve()", "serve(42)")
     await edit(corrected)
     expect(await readFile(target, "utf8")).toBe(corrected)

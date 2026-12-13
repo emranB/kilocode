@@ -12,6 +12,7 @@ const modes: Record<string, ParserOptions | undefined> = {
 const structural = new Set([
   "IllegalReturn",
   "IllegalBreakContinue",
+  "UnexpectedImportExport",
   "UnexpectedReservedWord",
   "AwaitNotInAsyncContext",
   "YieldNotInGeneratorFunction",
