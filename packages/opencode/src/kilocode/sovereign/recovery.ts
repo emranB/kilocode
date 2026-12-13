@@ -417,7 +417,7 @@ export function retryEvidence() {
       // record intact for compaction, promotion and machine verification.
       const observed = repeat.detail.replace(/\s+/g, " ").trim().slice(0, 240)
       return ["Repeated attempt detected", action ?? "Choose a different permitted action from the available tools.",
-        "Observed " + repeat.kind + " " + file + " — " + observed,
+        "Observed " + repeat.kind + " " + file + ": " + observed,
         ...(candidate ? ["Current checkpoint " + candidate] : []), "", context].join("\n")
 
     },

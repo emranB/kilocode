@@ -252,7 +252,7 @@ export function checkContext() {
         const outer = failure.outer
         const read = reads.get(outer.file)
         const use = (read?.approved || read?.checkpoint === candidate) && read.lines.get(outer.line)
-        out.push("Outer public call " + outer.file + ":" + outer.line + (use ? " — " + use.trim() : ". Read this call as well as the assertion."))
+        out.push("Outer public call " + outer.file + ":" + outer.line + (use ? ": " + use.trim() : ". Read this call as well as the assertion."))
         if (use) {
           const matches = matchingSource(reads, outer.file, use, candidate, detail)
           if (matches.length) out.push("Current implementation lines matching public call literals:", ...matches)
@@ -304,7 +304,7 @@ export function checkContext() {
           if (!/\.(?:md|rst|txt)$/i.test(doc)) continue
           const contract = [...read.lines].find(([,s]) => s.includes(imported.name))
           if (contract) {
-            out.push("Project instruction previously read from " + doc + ":" + contract[0] + " — " + contract[1].trim())
+            out.push("Project instruction previously read from " + doc + ":" + contract[0] + ": " + contract[1].trim())
             break
           }
         }
