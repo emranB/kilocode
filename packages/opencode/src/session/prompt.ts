@@ -3288,6 +3288,29 @@ export const layer = Layer.effect(
             yield* sessions.updateMessage(handle.message)
             return "break" as const
           }
+          // Local subagents end a loop that repeats one failed call.
+          if (!controlledMode && session.parentID && model.providerID === "ollama" && result === "continue" && !handle.message.error) {
+            const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
+            const failed = parts.findLast(part => part.type === "tool" && part.state.status === "error")
+            if (failed?.type === "tool" && failed.state.status === "error") {
+              const key = JSON.stringify(["subagent", failed.tool, failed.state.input, failed.state.error])
+              const attempts = (modeFailures.get(key) ?? 0) + 1
+              modeFailures.set(key, attempts)
+              if (attempts >= 3) {
+                const now = Date.now()
+                yield* Effect.logInfo("sovereign terminal", { "session.id": sessionID, reason: "repeated-failure", mode: "subagent" })
+                yield* sessions.updatePart({ type: "text", id: PartID.ascending(), sessionID, messageID: handle.message.id,
+                  text: "Stopped after the same " + failed.tool + " call failed three times. " + failed.state.error,
+                  time: { start: now, end: now } })
+                handle.message.finish = "stop"
+                handle.message.time.completed = now
+                yield* sessions.updateMessage(handle.message)
+                return "break" as const
+              }
+              if (attempts === 2)
+                actionRetry = "The same " + failed.tool + " call failed twice with the same error. Do not repeat it. Use a different permitted action or report the blocker."
+            }
+          }
           // kilocode_change end
           // Debug investigates with the original tool permissions and returns to the user for diagnosis approval.
           if (controlledMode && (guidedMode || (!terminal && !outcomeReviewOffered && requestsWorkspaceWork(taskText))) &&
