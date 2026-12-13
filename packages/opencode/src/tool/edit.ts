@@ -713,12 +713,19 @@ function numberedLines(input: string) {
   const lines = input.split(/\r?\n/)
   const trailing = lines.at(-1) === ""
   if (trailing) lines.pop()
+  // Models often copy a span starting mid-line, dropping only the first label.
   const first = /^(\d+): /.exec(lines[0] ?? "")
-  if (!first) return undefined
-  const start = Number(first[1])
+  const second = first ? undefined : /^(\d+): /.exec(lines[1] ?? "")
+  const marker = first ?? second
+  if (!marker) return undefined
+  const start = Number(marker[1]) - (first ? 0 : 1)
   if (!Number.isSafeInteger(start) || start < 1) return undefined
   const text: string[] = []
   for (const [index, line] of lines.entries()) {
+    if (index === 0 && !first) {
+      text.push(line)
+      continue
+    }
     const label = `${start + index}: `
     if (!line.startsWith(label)) return undefined
     text.push(line.slice(label.length))

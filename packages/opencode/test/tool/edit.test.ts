@@ -586,6 +586,13 @@ test("preserves literal prefixes, and rejects stale numbered edits", () => {
   expect(() => replace("first\nsecond\n", "2: second", "2: changed", true)).toThrow("before using replaceAll")
 })
 
+test("recovers a Read excerpt whose first line lost its label", () => {
+  const source = "mode sample(int t) {\n    (void)t;\n    return 0;\n}\n"
+  expect(replace(source, "mode sample(int t) {\n2:     (void)t;\n3:     return 0;", "mode sample(int t) {\n    return t;"))
+    .toBe("mode sample(int t) {\n    return t;\n}\n")
+  expect(() => replace(source, "mode other(int t) {\n2:     (void)t;", "x")).toThrow("numbered edit no longer matches")
+})
+
 test("recovers multiline Read excerpts and accepts plain replacement text", () => {
   expect(replace("first\nsecond\nthird", "2: second\n3: third", "updated\nlast"))
     .toBe("first\nupdated\nlast")
