@@ -10,7 +10,7 @@ export interface ModelSuite {
 }
 
 const presets = {
-  gemma: ["ollama/gemma4:e4b-it-q4_K_M", "ollama/gemma4:26b-a4b-it-qat", "ollama/gemma4:31b-it-qat"],
+  gemma: ["ollama/gemma4:e4b-it-q4_K_M", "ollama/nemotron-nano:9b-v2-q4_K_M", "ollama/gemma4:26b-a4b-it-qat"],
   qwen: ["ollama/qwen3.5:4b"],
 }
 

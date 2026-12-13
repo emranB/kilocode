@@ -9,7 +9,7 @@ import { Server } from "@/server/server"
 import { disposeAllInstances, provideTestInstance, tmpdir } from "../fixture/fixture"
 import { resetDatabase } from "../fixture/db"
 
-const tiers = ["gemma4:e4b-it-q4_K_M", "gemma4:26b-a4b-it-qat", "gemma4:31b-it-qat"]
+const tiers = ["gemma4:e4b-it-q4_K_M", "nemotron-nano:9b-v2-q4_K_M", "gemma4:26b-a4b-it-qat"]
 
 test("fresh scoped retry receives the rejected scratch edit only on its failing checkpoint", async () => {
   await using dir = await tmpdir()

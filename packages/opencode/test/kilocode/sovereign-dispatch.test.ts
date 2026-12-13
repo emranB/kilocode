@@ -28,7 +28,7 @@ if (!sovereign) {
   const small = "gemma4:e4b-it-q4_K_M"
   const cases: { model: string; prompt: string; tool: string; accept: boolean; deny?: "edit" | "bash" }[] = [
     ...(process.platform === "linux"
-      ? [small, "gemma4:31b-it-qat"].map((model) => ({
+      ? [small, "gemma4:26b-a4b-it-qat"].map((model) => ({
           model,
           prompt: "Create a folder report under notes",
           tool: "mkdir",
@@ -240,7 +240,7 @@ if (!sovereign) {
       const permission = yield* Permission.Service
       const sessionID = SessionID.make("ses_authorization")
       const rules = Permission.fromConfig({ "*": "allow" })
-      for (const [index, model] of ["gemma4:e4b-it-q4_K_M", "gemma4:31b-it-qat", "gpt-5"].entries()) {
+      for (const [index, model] of ["gemma4:e4b-it-q4_K_M", "gemma4:26b-a4b-it-qat", "gpt-5"].entries()) {
         const catalog = yield* tools.tools({
           providerID: ProviderV2.ID.make(index === 2 ? "openai" : "ollama"),
           modelID: ModelV2.ID.make(model),

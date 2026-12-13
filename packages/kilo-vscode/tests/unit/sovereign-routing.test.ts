@@ -3,8 +3,8 @@ import { handoffOrder, inModelSuite, modelSuite } from "@opencode-ai/core/util/s
 
 const local = (modelID: string) => ({ providerID: "ollama", modelID })
 const light = local("gemma4:e4b-it-q4_K_M")
-const standard = local("gemma4:26b-a4b-it-qat")
-const heavy = local("gemma4:31b-it-qat")
+const standard = local("nemotron-nano:9b-v2-q4_K_M")
+const heavy = local("gemma4:26b-a4b-it-qat")
 const qwen = local("qwen3.5:4b")
 const remote = { providerID: "private", modelID: "team/large" }
 
