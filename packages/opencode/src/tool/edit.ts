@@ -708,7 +708,9 @@ export function trimDiff(diff: string): string {
   return trimmedLines.join("\n")
 }
 
-// kilocode_change start - recognize verified line annotations copied from Read
+// kilocode_change start - recognize verified line annotations copied from Read.
+// A copied span may drop only its first label. That unlabeled line stays text,
+// and the next label supplies the span start.
 function numberedLines(input: string) {
   const lines = input.split(/\r?\n/)
   const trailing = lines.at(-1) === ""

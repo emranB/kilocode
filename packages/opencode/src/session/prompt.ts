@@ -3288,7 +3288,8 @@ export const layer = Layer.effect(
             yield* sessions.updateMessage(handle.message)
             return "break" as const
           }
-          // Local subagents end a loop that repeats one failed call.
+          // A local worker that repeats one failed call does not change strategy.
+          // Warn on the second identical failure and stop the session on the third.
           if (!controlledMode && session.parentID && model.providerID === "ollama" && result === "continue" && !handle.message.error) {
             const parts = yield* MessageV2.parts(handle.message.id).pipe(Effect.provideService(Database.Service, database))
             const failed = parts.findLast(part => part.type === "tool" && part.state.status === "error")

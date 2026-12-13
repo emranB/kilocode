@@ -14,30 +14,39 @@ const presets = {
   qwen: ["ollama/qwen3.5:4b"],
 }
 
+function recordField(value: object, key: string): unknown {
+  if (!Object.prototype.hasOwnProperty.call(value, key)) return undefined
+  return (value as Record<string, unknown>)[key]
+}
+
 export function modelSuite(value?: unknown, auto = true): ModelSuite {
-  const input = value && typeof value === "object" ? (value as Partial<ModelSuite>) : {}
-  const suite = input.suite === "qwen" || input.suite === "custom" ? input.suite : "gemma"
-  const models = Array.isArray(input.models)
+  const input = value !== null && typeof value === "object" ? value : {}
+  const suiteValue = recordField(input, "suite")
+  const suite = suiteValue === "qwen" || suiteValue === "custom" ? suiteValue : "gemma"
+  const listed = recordField(input, "models")
+  const models = Array.isArray(listed)
     ? [
         ...new Set(
-          input.models.filter(
+          listed.filter(
             (id): id is string => typeof id === "string" && /^[^/\s]+\/[^\s]+$/.test(id) && id.length <= 256,
           ),
         ),
       ]
     : []
   // Older custom settings chose a strongest model separately from the list order.
-  const previous = input.strongest
-  const ordered = previous && models.includes(previous) && models.at(-1) !== previous
-    ? [...models.filter((key) => key !== previous).slice(0, 2), previous]
+  const previous = recordField(input, "strongest")
+  const strongestID = typeof previous === "string" ? previous : undefined
+  const ordered = strongestID && models.includes(strongestID) && models.at(-1) !== strongestID
+    ? [...models.filter((key) => key !== strongestID).slice(0, 2), strongestID]
     : models.slice(0, 3)
   const strongest = ordered.at(-1) ?? ""
+  const escalation = recordField(input, "autoEscalation")
   return {
     suite,
     models: ordered,
     strongest,
-    thinkMode: input.thinkMode === true,
-    autoEscalation: typeof input.autoEscalation === "boolean" ? input.autoEscalation : auto,
+    thinkMode: recordField(input, "thinkMode") === true,
+    autoEscalation: typeof escalation === "boolean" ? escalation : auto,
   }
 }
 

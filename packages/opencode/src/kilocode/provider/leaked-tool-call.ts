@@ -83,11 +83,8 @@ function gemmaArguments(source: string): Value | undefined {
     const match = /^[^,{}[\]]+/.exec(source.slice(i)) ?? fail()
     i += match[0].length
     const token = match[0].trim()
-    try {
-      return JSON.parse(token) as Value
-    } catch {
-      return token
-    }
+    const scalar = jsonScalar(token)
+    return scalar === undefined ? token : scalar
   }
   try {
     const result = value()
@@ -98,16 +95,42 @@ function gemmaArguments(source: string): Value | undefined {
   }
 }
 
+function isValue(value: unknown): value is Value {
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return true
+  if (Array.isArray(value)) return value.every(isValue)
+  if (typeof value === "object") return Object.values(value).every(isValue)
+  return false
+}
+
+function jsonScalar(token: string): Value | undefined {
+  try {
+    const parsed: unknown = JSON.parse(token)
+    return isValue(parsed) && !Array.isArray(parsed) && (parsed === null || typeof parsed !== "object") ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function jsonObject(source: string): { [key: string]: Value } | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(source)
+  } catch {
+    parsed = gemmaArguments(source)
+  }
+  if (!isValue(parsed) || !parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined
+  return parsed
+}
+
+/**
+ * Recovers one complete leaked call as a native tool call.
+ * Returns undefined unless the name is advertised and the arguments parse fully.
+ */
 export function leakedToolCall(text: string, tools: ReadonlySet<string>) {
   const body = strip(text.trim()).replace(/\s*<(?:\/tool_call|tool_call\|)>$/i, "")
   const match = /^([\w-]+)\s*(\{[\s\S]*\})$/.exec(body)
   if (!match || !tools.has(match[1])) return
-  let args: unknown
-  try {
-    args = JSON.parse(match[2])
-  } catch {
-    args = gemmaArguments(match[2])
-  }
-  if (!args || typeof args !== "object" || Array.isArray(args)) return
+  const args = jsonObject(match[2])
+  if (!args) return
   return { id: crypto.randomUUID(), function: { name: match[1], arguments: args } }
 }
