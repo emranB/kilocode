@@ -20,7 +20,7 @@ import { workerVerification } from "@/kilocode/sovereign/worker-verification"
 import { thinkModeEnabled } from "@/kilocode/sovereign/routing"
 import { workerRequest, workerTurn } from "@/kilocode/sovereign/worker-turn"
 import { editReceipts } from "@/kilocode/sovereign/edit-receipts"
-import { codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
+import { announcedAction, codingPolicyRefusal, APPLY_DIAGNOSIS, DECLINE_DIAGNOSIS, decisionQuestion, awaitsModeDecision, debugApproval, narratedInspections, pendingDiagnosis, pendingWorkerChecks, requestsWorkspaceWork, simulatedTool, turnEvidence, visibleText } from "@/kilocode/session/mode-continuity"
 import { debugShellDenial, nextDebugInspection, openingDebugLookup, unansweredDebugReceipt } from "@/kilocode/session/debug-investigation"
 import * as Sovereign from "@/kilocode/sovereign/recovery" // kilocode_change
 import { Snapshot } from "@/snapshot" // kilocode_change
@@ -3453,6 +3453,14 @@ export const layer = Layer.effect(
               actionRetry = (actionRetry ? actionRetry + "\n" : "") + "Project rules denied that exact shell command. Use permitted native search and read tools for inspection. " +
                 "Put progress updates in assistant text." + (allowed.length ? "\nAllowed registered checks:\n" + allowed.join("\n") : "")
             } else if (handle.message.finish === "stop") {
+              // kilocode_change start - an announced next step gets two prompts to become a real call
+              const nudge = ["announced-1", "announced-2"].map(key => key + ":" + lastUser.id).find(key => !debugRetries.has(key))
+              if (controlledMode === "code" && nudge && requestsWorkspaceWork(taskText) && announcedAction(parts)) {
+                debugRetries.add(nudge)
+                actionRetry = "Your reply described the next step but made no tool call, so nothing ran. Perform that step now with a native tool call and complete arguments. Do not describe it first."
+                return "continue" as const
+              }
+              // kilocode_change end
               const answer = visibleText(parts)
               const simulated = controlledMode === "code" && requestsWorkspaceWork(taskText) && simulatedTool(parts, new Set(Object.keys(tools)))
               const pendingWorker = controlledMode === "code" && requestsWorkspaceWork(taskText) && !parts.some(p => p.type === "tool")

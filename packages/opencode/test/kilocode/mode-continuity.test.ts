@@ -4,7 +4,17 @@ import { PartID, SessionID, MessageID } from "@/session/schema"
 import { Permission } from "@/permission"
 import { planAllowlistExceptions } from "@/kilocode/agent"
 import { codingPolicyRefusal, debugApproval, decisionQuestion, namedWorkspaceFiles, narratedInspections, pendingDiagnosis, scopedEditAllowed, awaitsModeDecision, debugFixApproved, diagnosticCommandAllowed, availableDuringDiagnosis, turnEvidence } from "@/kilocode/session/mode-continuity"
-import { pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+import { announcedAction, pendingWorkerChecks, simulatedTool } from "@/kilocode/session/mode-continuity"
+
+test("an announced next step without a tool call is detected", () => {
+  const parts = (text: string) => message("assistant", "a", text).parts
+  expect(announcedAction(parts("The build failed. Let me update monitor.c to implement the state machine."))).toBe(true)
+  expect(announcedAction(parts("vite is missing.\n\n**Action:** Re-run `npm install` in tests/test_3/e4b."))).toBe(true)
+  expect(announcedAction(parts("I'll implement execute in stockroom.py next."))).toBe(true)
+  expect(announcedAction(parts("All checks passed. The migration is complete."))).toBe(false)
+  const withTool = [...parts("Let me read it."), { type: "tool", tool: "read" }] as MessageV2.Part[]
+  expect(announcedAction(withTool)).toBe(false)
+})
 
 function message(role: string, id: string, text: string, sessionID = "s", parentID = "u") {
   return { info: {role, id, agent: "debug", sessionID, parentID}, parts: [{type:"text", text}] } as MessageV2.WithParts

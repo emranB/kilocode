@@ -31,6 +31,14 @@ export function simulatedTool(parts: MessageV2.Part[], available: ReadonlySet<st
   return match[2]
 }
 
+// A reply that ends by announcing its next step, without a tool call, stopped
+// before acting. Small models often do this instead of emitting the call.
+export function announcedAction(parts: MessageV2.Part[]) {
+  if (parts.some(part => part.type === "tool")) return false
+  const tail = visibleText(parts).trim().slice(-400)
+  return /\b(?:let me|let'?s|let us|i(?:'ll| will| am going to|'m going to)|next step|now i)\b|\baction\s*:/i.test(tail)
+}
+
 // Keep the commands even after they pass. A later applied change in the same
 // turn needs fresh checks. Reads and denied or unchanged edits preserve receipts.
 export function pendingWorkerChecks(history: MessageV2.WithParts[], userID: string, root: string) {
