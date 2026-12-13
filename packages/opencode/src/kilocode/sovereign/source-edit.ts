@@ -33,6 +33,14 @@ export function matchingLines(source: string, anchor: string) {
   )
 }
 
+// A stale anchor often targets text an earlier edit already replaced. When no
+// line resembles it, show a small file in full so the next anchor is current.
+export function currentSource(source: string) {
+  if (!source || source.length > 8000) return ""
+  const rows = source.replace(/\r?\n$/, "").split(/\r?\n/)
+  return "\nThe current file content follows. Copy an exact span of these lines:\n" + rows.map((row, i) => `${i + 1}: ${row}`).join("\n")
+}
+
 // Keep persisted read receipts numbered for the UI and checkpoint evidence. Only
 // reformat a complete native content block with consecutive presentation labels.
 export function modelReadOutput(output: string) {
@@ -80,7 +88,7 @@ export function replaceSource(source: string, oldString: string, newString: stri
       "Could not find oldString in the file. It must match exactly, including whitespace, indentation, and line endings." +
         hint +
         observation +
-        (observation ? "" : matchingLines(source, oldString)),
+        (observation ? "" : matchingLines(source, oldString) || currentSource(source)),
     )
   }
   if (!replaceAll && at !== source.lastIndexOf(oldString)) {

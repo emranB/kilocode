@@ -23,7 +23,7 @@ import { ConfigValidation } from "../kilocode/config-validation" // kilocode_cha
 import * as EncodedIO from "../kilocode/tool/encoded-io" // kilocode_change
 import * as Encoding from "../kilocode/encoding" // kilocode_change
 import { exactReplacementPresent } from "@/kilocode/session/exact-replacement"
-import { matchingLines } from "@/kilocode/sovereign/source-edit" // kilocode_change
+import { currentSource, matchingLines } from "@/kilocode/sovereign/source-edit" // kilocode_change
 import { assertMutablePath } from "../kilocode/agent-manager/protection" // kilocode_change
 
 const MAX_DIFF_CONTENT = 500_000 // kilocode_change
@@ -825,7 +825,7 @@ export function replace(content: string, oldString: string, newString: string, r
     throw new Error(
       "Could not find oldString in the file. It must match exactly, including whitespace, indentation, and line endings." +
         observation +
-        (observation ? "" : matchingLines(content, oldString)), // kilocode_change
+        (observation ? "" : matchingLines(content, oldString) || currentSource(content)), // kilocode_change
     )
   }
   throw new Error("Found multiple matches for oldString. Provide more surrounding context to make the match unique.")

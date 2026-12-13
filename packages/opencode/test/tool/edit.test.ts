@@ -593,6 +593,13 @@ test("recovers a Read excerpt whose first line lost its label", () => {
   expect(() => replace(source, "mode other(int t) {\n2:     (void)t;", "x")).toThrow("numbered edit no longer matches")
 })
 
+test("a stale anchor with no similar line shows the current small file", () => {
+  const source = "def execute(database, request):\n    return {}\n"
+  expect(() => replace(source, '    raise NotImplementedError("todo")', "    pass")).toThrow(
+    "The current file content follows. Copy an exact span of these lines:\n1: def execute(database, request):\n2:     return {}",
+  )
+})
+
 test("recovers multiline Read excerpts and accepts plain replacement text", () => {
   expect(replace("first\nsecond\nthird", "2: second\n3: third", "updated\nlast"))
     .toBe("first\nupdated\nlast")
